@@ -1,0 +1,8 @@
+{
+  "name": "TeleTube",
+  "description": "Standalone native Android Kotlin \u0026 Jetpack Compose media downloader, organizer, and player with a YouTube + Telegram hybrid icon, personal Telegram cloud backup, in-app streaming, and local/auto-delete storage settings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

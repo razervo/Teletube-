@@ -1,0 +1,402 @@
+package com.teletube.app.model
+
+import android.net.Uri
+import java.io.File
+
+enum class DownloadMode(val label: String) {
+    SINGLE("Single Video"),
+    PLAYLIST("Entire Playlist")
+}
+
+enum class MediaCategory(val label: String) {
+    VIDEO("Video (MP4)"),
+    AUDIO("Audio (MP3 / M4A)")
+}
+
+enum class MediaSourceType(val label: String) {
+    VIDEO("Video"),
+    PLAYLIST("Playlist"),
+    SPOTIFY_TRACK("Music track"),
+    SPOTIFY_ALBUM("Album"),
+    SPOTIFY_PLAYLIST("Music playlist")
+}
+
+enum class OutputPreset(
+    val id: String,
+    val label: String,
+    val category: MediaCategory,
+    val extension: String,
+    val formatSelector: String? = null,
+    val audioFormat: String? = null,
+    val audioQuality: String? = null
+) {
+    VIDEO_BEST(
+        id = "video_best",
+        label = "Best MP4",
+        category = MediaCategory.VIDEO,
+        extension = "mp4",
+        formatSelector = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+    ),
+    VIDEO_1080P(
+        id = "video_1080p",
+        label = "1080p MP4",
+        category = MediaCategory.VIDEO,
+        extension = "mp4",
+        formatSelector = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]"
+    ),
+    VIDEO_720P(
+        id = "video_720p",
+        label = "720p MP4",
+        category = MediaCategory.VIDEO,
+        extension = "mp4",
+        formatSelector = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]"
+    ),
+    VIDEO_480P(
+        id = "video_480p",
+        label = "480p MP4",
+        category = MediaCategory.VIDEO,
+        extension = "mp4",
+        formatSelector = "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]"
+    ),
+    AUDIO_MP3_320(
+        id = "audio_mp3_320",
+        label = "MP3 320",
+        category = MediaCategory.AUDIO,
+        extension = "mp3",
+        audioFormat = "mp3",
+        audioQuality = "320K"
+    ),
+    AUDIO_MP3_192(
+        id = "audio_mp3_192",
+        label = "MP3 192",
+        category = MediaCategory.AUDIO,
+        extension = "mp3",
+        audioFormat = "mp3",
+        audioQuality = "192K"
+    ),
+    AUDIO_M4A(
+        id = "audio_m4a",
+        label = "M4A",
+        category = MediaCategory.AUDIO,
+        extension = "m4a",
+        audioFormat = "m4a",
+        audioQuality = "0"
+    );
+
+    companion object {
+        fun byId(id: String?): OutputPreset =
+            entries.firstOrNull { it.id == id } ?: VIDEO_1080P
+    }
+}
+
+sealed interface EngineState {
+    data object Initializing : EngineState
+    data class Ready(
+        val ytdlpVersion: String,
+        val ffmpegReady: Boolean,
+        val aria2cReady: Boolean
+    ) : EngineState
+    data class Error(val message: String) : EngineState
+}
+
+enum class EngineUpdateState {
+    IDLE,
+    UPDATING,
+    UPDATED,
+    ALREADY_UP_TO_DATE,
+    FAILED
+}
+
+enum class LocalRetentionPolicy(val title: String, val subtitle: String) {
+    KEEP_LOCAL(
+        title = "Keep local copy after Telegram upload",
+        subtitle = "Save files both in Downloads/TeleTube/ and your Telegram Saved Messages."
+    ),
+    AUTO_DELETE_AFTER_VERIFIED_UPLOAD(
+        title = "Auto-delete local file after Telegram upload",
+        subtitle = "Remove the local copy only after TDLib verifies the uploaded message and file size."
+    )
+}
+
+enum class SearchTab(val label: String) {
+    YOUTUBE("YouTube & Links"),
+    TELEGRAM("Telegram")
+}
+
+enum class TelegramSearchScope(val label: String) {
+    MY_CHATS_AND_SAVED("My Chats & Saved"),
+    GLOBAL("Global")
+}
+
+enum class TelegramMediaFilter(val label: String) {
+    ALL("All"),
+    AUDIO("MP3 / Audio"),
+    VIDEO("Video")
+}
+
+enum class LibraryViewMode(val label: String) {
+    FOLDERS("Folders"),
+    PLAYLISTS("Playlists")
+}
+
+enum class FolderSortMode(val label: String) {
+    MANUAL("Custom Order"),
+    NEWEST("Newest"),
+    NAME("Name"),
+    SIZE("Size")
+}
+
+data class TelegramUserProfile(
+    val userId: Long,
+    val displayName: String,
+    val username: String?,
+    val maskedPhone: String
+)
+
+sealed interface TelegramAuthState {
+    data object Initializing : TelegramAuthState
+    data object UnconfiguredBuild : TelegramAuthState
+    data object WaitPhoneNumber : TelegramAuthState
+    data class WaitCode(
+        val maskedPhone: String,
+        val codeLength: Int = 5,
+        val resendTimeoutSec: Int = 60
+    ) : TelegramAuthState
+    data class WaitPassword(
+        val passwordHint: String = ""
+    ) : TelegramAuthState
+    data class Ready(val profile: TelegramUserProfile) : TelegramAuthState
+    data class Error(val message: String, val fallbackState: TelegramAuthState? = null) : TelegramAuthState
+}
+
+data class TelegramIndexRecord(
+    val id: String,
+    val fileName: String,
+    val extension: String,
+    val sizeBytes: Long,
+    val mimeType: String,
+    val fileId: Int,
+    val remoteFileId: String,
+    val messageId: Long,
+    val chatId: Long,
+    val uploadedAt: Long,
+    val verified: Boolean,
+    val durationSeconds: Long? = null,
+    val folderId: String? = null,
+    val tags: List<String> = emptyList(),
+    val cachedLocalPath: String? = null
+)
+
+data class TelegramMediaResult(
+    val id: String,
+    val chatId: Long,
+    val chatTitle: String,
+    val messageId: Long,
+    val fileId: Int,
+    val remoteFileId: String,
+    val title: String,
+    val performerOrChannel: String,
+    val fileName: String,
+    val extension: String,
+    val mimeType: String,
+    val isVideo: Boolean,
+    val durationSeconds: Long?,
+    val sizeBytes: Long,
+    val dateEpochSeconds: Long,
+    val isInSavedMessages: Boolean,
+    val alreadyInLibrary: Boolean = false
+)
+
+data class MediaFormatOption(
+    val formatId: String,
+    val label: String,
+    val extension: String,
+    val isVideo: Boolean,
+    val resolution: String?,
+    val approxSizeBytes: Long?,
+    val streamUrl: String?,
+    val preset: OutputPreset
+)
+
+data class PlaylistEntryPreview(
+    val id: String,
+    val index: Int,
+    val title: String,
+    val channel: String,
+    val durationSeconds: Long?,
+    val url: String,
+    val thumbnailUrl: String?
+)
+
+data class SpotifyTrack(
+    val title: String,
+    val artist: String,
+    val album: String,
+    val coverUrl: String? = null,
+    val durationMs: Long? = null
+) {
+    val searchQuery: String
+        get() = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ") + " audio"
+
+    val videoSearchQuery: String
+        get() = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ")
+}
+
+data class SearchResult(
+    val id: String,
+    val title: String,
+    val channel: String,
+    val durationSeconds: Long?,
+    val thumbnailUrl: String?,
+    val url: String
+)
+
+data class MediaPreview(
+    val url: String,
+    val title: String,
+    val uploader: String,
+    val thumbnailUrl: String?,
+    val sourceType: MediaSourceType,
+    val isPlaylist: Boolean,
+    val playlistCount: Int,
+    val durationSeconds: Long?,
+    val directStreamUrl: String? = null,
+    val directAudioUrl: String? = null,
+    val selectableFormats: List<MediaFormatOption> = emptyList(),
+    val playlistEntries: List<PlaylistEntryPreview> = emptyList(),
+    val spotifyTracks: List<SpotifyTrack> = emptyList()
+)
+
+enum class DownloadJobSource(val label: String) {
+    YOUTUBE_LINK("YouTube / Link"),
+    TELEGRAM_MEDIA("Telegram"),
+    TELEGRAM_UPLOAD("Saved Messages Sync")
+}
+
+enum class DownloadJobStatus(val label: String) {
+    QUEUED("Queued"),
+    RUNNING("Downloading"),
+    PAUSED("Paused"),
+    VERIFYING("Verifying"),
+    COMPLETED("Completed"),
+    FAILED("Failed"),
+    CANCELLED("Cancelled")
+}
+
+data class DownloadJob(
+    val id: String,
+    val source: DownloadJobSource,
+    val title: String,
+    val urlOrRef: String,
+    val isVideo: Boolean,
+    val preset: OutputPreset = OutputPreset.VIDEO_1080P,
+    val customFormatId: String? = null,
+    val targetFolderId: String? = null,
+    val targetPlaylistId: String? = null,
+    val telegramChatId: Long? = null,
+    val telegramMessageId: Long? = null,
+    val telegramFileId: Int? = null,
+    val localFilePath: String? = null,
+    val useAria2c: Boolean = true,
+    val spotifyTrack: SpotifyTrack? = null,
+    val progressPercent: Float = 0f,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = 0L,
+    val etaSeconds: Long = -1L,
+    val statusLine: String = "Waiting in queue...",
+    val status: DownloadJobStatus = DownloadJobStatus.QUEUED,
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class MediaFolder(
+    val id: String,
+    val name: String,
+    val parentId: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val sortMode: FolderSortMode = FolderSortMode.MANUAL,
+    val manualItemOrder: List<String> = emptyList()
+)
+
+data class CustomPlaylist(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val trackIds: List<String> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class AppUpdateInfo(
+    val versionCode: Int,
+    val versionName: String,
+    val changelog: String,
+    val minSdk: Int,
+    val abi: String,
+    val downloadUrl: String,
+    val sizeBytes: Long,
+    val sha256: String
+)
+
+sealed interface AppUpdateState {
+    data object Idle : AppUpdateState
+    data object NotConfigured : AppUpdateState
+    data object Checking : AppUpdateState
+    data class UpToDate(val currentVersion: String) : AppUpdateState
+    data class UpdateAvailable(val info: AppUpdateInfo) : AppUpdateState
+    data class Error(val message: String) : AppUpdateState
+}
+
+sealed interface LibraryEntry {
+    val id: String
+    val name: String
+    val lastModified: Long
+
+    data class MediaFile(
+        override val id: String,
+        override val name: String,
+        override val lastModified: Long,
+        val extension: String,
+        val sizeBytes: Long,
+        val mimeType: String,
+        val file: File?,
+        val contentUri: Uri?,
+        val durationSeconds: Long? = null,
+        val tags: List<String> = emptyList(),
+        val folderId: String? = null,
+        val telegramRecord: TelegramIndexRecord? = null,
+        val remoteStreamUrl: String? = null,
+        val isCloudOnly: Boolean = false,
+        val isCachedLocally: Boolean = false
+    ) : LibraryEntry {
+        val isVideo: Boolean get() = extension.lowercase() == "mp4"
+    }
+}
+
+enum class RepeatModeState(val label: String) {
+    OFF("Repeat Off"),
+    ALL("Repeat All"),
+    ONE("Repeat One")
+}
+
+data class PlaybackUiState(
+    val currentItem: LibraryEntry.MediaFile? = null,
+    val queue: List<LibraryEntry.MediaFile> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val isOnlinePreview: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatModeState = RepeatModeState.OFF,
+    val streamingFromCloud: Boolean = false,
+    val errorMessage: String? = null
+)
+
+enum class ThemePreference(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark")
+}

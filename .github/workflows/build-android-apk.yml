@@ -1,0 +1,197 @@
+name: Build & Release TeleTube APKs
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+    paths:
+      - "android-project/**"
+      - ".github/workflows/build-android-apk.yml"
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Build type (release or debug)"
+        required: false
+        default: "release"
+      version_name:
+        description: "Override version name (e.g. 1.0.0)"
+        required: false
+        default: ""
+      changelog:
+        description: "Release notes shown in update.json & download page"
+        required: false
+        default: "Media3 player, Library organizer, Telegram Drive sync, and storage improvements."
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android API 35 SDK & build-tools
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_MANAGER" ]; then
+            SDK_MANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDK_MANAGER" --licenses > /dev/null || true
+          "$SDK_MANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Resolve version & signing mode
+        id: meta
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          ALIAS_NAME: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "${{ inputs.version_name }}" ]; then
+            VNAME="${{ inputs.version_name }}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VNAME="${GITHUB_REF#refs/tags/v}"
+          else
+            VNAME="$(grep '^VERSION_NAME=' android-project/gradle.properties | cut -d'=' -f2)"
+          fi
+          VCODE="$GITHUB_RUN_NUMBER"
+          echo "version_name=$VNAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VCODE" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$ALIAS_NAME" ] && [ -n "$KEY_PASS" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Decoding persistent release keystore from GitHub Secrets..."
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/teletube-release.jks"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secrets detected; falling back to debug signing for installable test APKs."
+          fi
+
+          if [ -z "${{ secrets.TELEGRAM_API_ID }}" ] || [ -z "${{ secrets.TELEGRAM_API_HASH }}" ]; then
+            echo "::warning::TELEGRAM_API_ID or TELEGRAM_API_HASH secret is not configured. The APK will build, but users will see 'Build Configuration Needed' on the Telegram OTP gate until those secrets are added."
+          fi
+
+      - name: Build Debug APKs (branch push without release tag or manual debug)
+        if: (steps.meta.outputs.signed != 'true' && github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.build_type == 'debug')
+        working-directory: android-project
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace \
+            -PVERSION_NAME="${{ steps.meta.outputs.version_name }}" \
+            -PVERSION_CODE="${{ steps.meta.outputs.version_code }}" \
+            -PAPP_ID="${{ vars.APP_ID || 'com.teletube.app' }}" \
+            -PTELEGRAM_API_ID="${TELEGRAM_API_ID:-0}" \
+            -PTELEGRAM_API_HASH="${TELEGRAM_API_HASH:-}"
+
+      - name: Build R8 Release APKs (multi-ABI + universal)
+        if: (steps.meta.outputs.signed == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && !(github.event_name == 'workflow_dispatch' && inputs.build_type == 'debug')
+        working-directory: android-project
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/teletube-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          gradle assembleRelease --no-daemon --stacktrace \
+            -PVERSION_NAME="${{ steps.meta.outputs.version_name }}" \
+            -PVERSION_CODE="${{ steps.meta.outputs.version_code }}" \
+            -PALLOW_DEBUG_SIGNING="${{ steps.meta.outputs.signed != 'true' }}" \
+            -PAPP_ID="${{ vars.APP_ID || 'com.teletube.app' }}" \
+            -PUPDATE_MANIFEST_URL="${{ vars.UPDATE_MANIFEST_URL || '' }}" \
+            -PDISTRIBUTION_BASE_URL="${{ vars.DISTRIBUTION_BASE_URL || '' }}" \
+            -PTELEGRAM_API_ID="${TELEGRAM_API_ID:-0}" \
+            -PTELEGRAM_API_HASH="${TELEGRAM_API_HASH:-}"
+
+      - name: Generate SHA-256 checksums, update.json & static download portal
+        if: (steps.meta.outputs.signed == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && !(github.event_name == 'workflow_dispatch' && inputs.build_type == 'debug')
+        env:
+          VNAME: ${{ steps.meta.outputs.version_name }}
+          VCODE: ${{ steps.meta.outputs.version_code }}
+          BASE_URL: ${{ vars.DISTRIBUTION_BASE_URL || 'https://YOUR-DOMAIN.EXAMPLE' }}
+          CHANGELOG: ${{ inputs.changelog || 'Media3 player, Library organizer, Telegram Drive sync, and storage improvements.' }}
+        run: |
+          mkdir -p dist-site/apks
+          cp android-project/distribution/index.html dist-site/index.html
+          cp android-project/app/build/outputs/apk/release/*.apk dist-site/apks/
+
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+
+          vname = os.environ["VNAME"]
+          vcode = int(os.environ["VCODE"]) * 10
+          base = os.environ["BASE_URL"].rstrip("/")
+          changelog = os.environ["CHANGELOG"]
+          apks_dir = pathlib.Path("dist-site/apks")
+
+          abi_map = {}
+          sha_lines = []
+          for apk in sorted(apks_dir.glob("*.apk")):
+              stem = apk.stem
+              abi = "universal"
+              for candidate in ["arm64-v8a", "armeabi-v7a", "x86_64", "x86", "universal"]:
+                  if f"-{candidate}" in stem:
+                      abi = candidate
+                      break
+              target_name = f"TeleTube-v{vname}-{abi}.apk"
+              target_path = apks_dir / target_name
+              if apk != target_path:
+                  apk.rename(target_path)
+              data = target_path.read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              sha_lines.append(f"{digest}  {target_name}")
+              abi_map[abi] = {
+                  "fileName": target_name,
+                  "url": f"{base}/apks/{target_name}",
+                  "sizeBytes": len(data),
+                  "sha256": digest,
+              }
+
+          manifest = {
+              "appName": "TeleTube",
+              "versionCode": vcode,
+              "versionName": vname,
+              "minSdk": 24,
+              "changelog": changelog,
+              "apks": abi_map,
+          }
+          pathlib.Path("dist-site/update.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          pathlib.Path("dist-site/SHA256SUMS.txt").write_text("\n".join(sha_lines) + "\n")
+          PY
+
+      - name: Upload Debug APKs artifact
+        if: (steps.meta.outputs.signed != 'true' && github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.build_type == 'debug')
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeleTube-debug-apks
+          path: android-project/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release Portal Bundle (APKs + update.json + SHA256SUMS + Download Page)
+        if: (steps.meta.outputs.signed == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && !(github.event_name == 'workflow_dispatch' && inputs.build_type == 'debug')
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeleTube-v${{ steps.meta.outputs.version_name }}-release-portal
+          path: dist-site/
+          if-no-files-found: error
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/teletube-release.jks"

@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">TeleTube</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_player">Player</string>
+    <string name="nav_settings">Settings</string>
+</resources>

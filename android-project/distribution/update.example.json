@@ -1,0 +1,21 @@
+{
+  "appName": "TeleTube",
+  "versionCode": 10,
+  "versionName": "1.0.0",
+  "minSdk": 24,
+  "changelog": "TeleTube launch: hybrid icon, built-in Media3 player with background playback, library organizer, personal Telegram Drive cloud sync, and keep/auto-delete local copy toggle.",
+  "apks": {
+    "arm64-v8a": {
+      "fileName": "TeleTube-v1.0.0-arm64-v8a.apk",
+      "url": "https://your-domain.example/apks/TeleTube-v1.0.0-arm64-v8a.apk",
+      "sizeBytes": 56000000,
+      "sha256": "REPLACE_WITH_CI_GENERATED_SHA256"
+    },
+    "universal": {
+      "fileName": "TeleTube-v1.0.0-universal.apk",
+      "url": "https://your-domain.example/apks/TeleTube-v1.0.0-universal.apk",
+      "sizeBytes": 172000000,
+      "sha256": "REPLACE_WITH_CI_GENERATED_SHA256"
+    }
+  }
+}

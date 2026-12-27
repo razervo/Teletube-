@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matte charcoal launch window theme; 100% of UI is rendered with Jetpack Compose Material 3 -->
+    <style name="Theme.TeleTube" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/charcoal_bg</item>
+        <item name="android:statusBarColor">@color/charcoal_bg</item>
+        <item name="android:navigationBarColor">@color/charcoal_bg</item>
+    </style>
+
+    <style name="Theme.TeleTube.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/charcoal_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.TeleTube</item>
+    </style>
+</resources>

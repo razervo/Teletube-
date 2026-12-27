@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TeleTube — Download for Android</title>
+    <meta name="description" content="Direct Android APK downloads for TeleTube — media downloader, organizer, built-in player, and personal Telegram cloud drive." />
+    <meta name="theme-color" content="#0F0F0F" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='26' fill='%23FF0033'/%3E%3Cpath d='M32 27.5C32 24.8 35 23.1 37.4 24.5L78.4 48.6C81.2 50.3 81.2 54.3 78.4 56L37.4 80.1C35 81.5 32 79.8 32 77.1L40.6 55.4L65 52.3L40.6 49.2L32 27.5Z' fill='%23FFFFFF'/%3E%3Cpath d='M36.5 39L65 52.3L40.6 49.2L36.5 39Z' fill='%232AABEE'/%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      :root {
+        --bg: #0f0f0f;
+        --surface: #212121;
+        --border: #303030;
+        --red: #ff0033;
+        --red-hover: #e0002d;
+        --tg-blue: #2aabee;
+        --ink: #f1f1f1;
+        --muted: #aaaaaa;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: "DM Sans", system-ui, sans-serif;
+        line-height: 1.55;
+      }
+      .wrap {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 48px 20px 64px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 36px;
+      }
+      .brand {
+        font-family: "Plus Jakarta Sans", sans-serif;
+        font-size: 24px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      h1 {
+        font-family: "Plus Jakarta Sans", sans-serif;
+        font-size: clamp(28px, 5vw, 40px);
+        line-height: 1.15;
+        margin: 0 0 12px;
+        letter-spacing: -0.03em;
+      }
+      .lead {
+        color: var(--muted);
+        margin: 0 0 28px;
+        max-width: 58ch;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 22px;
+        margin-bottom: 18px;
+      }
+      .primary-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        background: var(--red);
+        color: #ffffff;
+        font-weight: 600;
+        text-decoration: none;
+        padding: 13px 22px;
+        border-radius: 999px;
+        font-size: 14px;
+        transition: background 0.15s ease;
+      }
+      .primary-btn:hover { background: var(--red-hover); }
+      .meta {
+        font-family: "JetBrains Mono", monospace;
+        font-size: 12px;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+      .abi-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 0;
+        border-top: 1px solid var(--border);
+      }
+      .abi-row:first-of-type { border-top: 0; padding-top: 6px; }
+      .abi-link {
+        color: var(--tg-blue);
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .abi-link:hover { text-decoration: underline; }
+      .sha {
+        display: block;
+        margin-top: 4px;
+        font-family: "JetBrains Mono", monospace;
+        font-size: 11px;
+        color: var(--muted);
+        word-break: break-all;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <svg width="38" height="38" viewBox="0 0 108 108" fill="none" aria-hidden="true">
+          <rect width="108" height="108" rx="26" fill="#FF0033" />
+          <path d="M32 27.5C32 24.8 35 23.1 37.4 24.5L78.4 48.6C81.2 50.3 81.2 54.3 78.4 56L37.4 80.1C35 81.5 32 79.8 32 77.1L40.6 55.4L65 52.3L40.6 49.2L32 27.5Z" fill="#FFFFFF" />
+          <path d="M36.5 39L65 52.3L40.6 49.2L36.5 39Z" fill="#2AABEE" />
+          <path d="M40.6 55.4L65 52.3L37.8 62.6L40.6 55.4Z" fill="#D9D9D9" />
+        </svg>
+        <span class="brand">TeleTube</span>
+      </header>
+
+      <h1>Download, organize, play &amp; back up to your private Telegram Drive.</h1>
+      <p class="lead">
+        Save MP4, MP3, or M4A directly into Downloads/TeleTube/, play locally or stream from your private Telegram channel with built-in Media3 controls, and choose whether to keep or auto-delete local copies after verified backup.
+      </p>
+
+      <div class="card" id="latest-card">
+        <p class="meta" id="version-meta">Loading latest release from update.json…</p>
+        <p id="changelog" style="margin: 10px 0 18px; font-size: 14px;"></p>
+        <a id="recommended-btn" class="primary-btn" href="#all-apks">Download APK</a>
+      </div>
+
+      <div class="card" id="all-apks">
+        <h2 style="font-family: 'Plus Jakarta Sans', sans-serif; font-size: 16px; margin: 0 0 8px;">All Versions &amp; Checksums</h2>
+        <div id="apk-list" class="meta">Waiting for update.json…</div>
+      </div>
+
+      <p class="meta" style="margin-top: 24px;">
+        Android 7.0 (API 24) or newer required.
+      </p>
+    </div>
+
+    <script>
+      const fmtSize = (b) => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1024).toFixed(0) + ' KB';
+      fetch('./update.json')
+        .then((r) => r.json())
+        .then((m) => {
+          document.getElementById('version-meta').textContent =
+            `Version ${m.versionName} (code ${m.versionCode}) · Android API ${m.minSdk}+`;
+          document.getElementById('changelog').textContent = m.changelog || '';
+          const rec = m.apks['arm64-v8a'] || m.apks['universal'];
+          if (rec) {
+            const btn = document.getElementById('recommended-btn');
+            btn.href = `./apks/${rec.fileName}`;
+            btn.textContent = `Download ${m.apks['arm64-v8a'] ? 'for modern Android (arm64)' : 'Universal APK'} · ${fmtSize(rec.sizeBytes)}`;
+          }
+          const list = document.getElementById('apk-list');
+          list.innerHTML = '';
+          Object.entries(m.apks).forEach(([abi, info]) => {
+            const row = document.createElement('div');
+            row.className = 'abi-row';
+            row.innerHTML = `
+              <div>
+                <div style="color: #f1f1f1; font-weight: 600;">${abi} · ${fmtSize(info.sizeBytes)}</div>
+                <span class="sha">SHA-256: ${info.sha256}</span>
+              </div>
+              <a class="abi-link" href="./apks/${info.fileName}">Download</a>
+            `;
+            list.appendChild(row);
+          });
+        })
+        .catch(() => {
+          document.getElementById('version-meta').textContent =
+            'Upload update.json and APKs alongside this page to activate direct downloads.';
+        });
+    </script>
+  </body>
+</html>
