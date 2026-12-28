@@ -168,7 +168,7 @@ jobs:
               "appName": "TeleTube",
               "versionCode": vcode,
               "versionName": vname,
-              "minSdk": 24,
+              "minSdk": 26,
               "changelog": changelog,
               "apks": abi_map,
           }

@@ -33,7 +33,7 @@ object AppUpdateChecker {
             val remoteVersionCode = json.getInt("versionCode")
             val remoteVersionName = json.getString("versionName")
             val changelog = json.optString("changelog", "Bug fixes and improvements.")
-            val minSdk = json.optInt("minSdk", 24)
+            val minSdk = json.optInt("minSdk", 26)
             val assets = json.optJSONObject("apks") ?: error("No APK entries found in manifest.")
 
             val deviceAbis = Build.SUPPORTED_ABIS.toList()

@@ -56,7 +56,7 @@ android {
 
     defaultConfig {
         applicationId = appId
-        minSdk = 24
+        minSdk = 26
         targetSdk = 35
         versionCode = baseVersionCode
         versionName = appVersionName
