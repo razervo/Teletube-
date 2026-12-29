@@ -3,6 +3,7 @@ package com.teletube.app.player
 import android.content.ComponentName
 import android.content.Context
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -86,7 +87,7 @@ class TeleTubePlayerController(context: Context) {
             val future = MediaController.Builder(appContext, token).buildAsync()
             future.addListener(
                 { mediaController = runCatching { future.get() }.getOrNull() },
-                appContext.mainExecutor
+                ContextCompat.getMainExecutor(appContext)
             )
         }
 
