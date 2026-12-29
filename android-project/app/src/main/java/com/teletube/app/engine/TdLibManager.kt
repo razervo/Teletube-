@@ -195,6 +195,7 @@ object TdLibManager {
         require(cleaned.length >= 7) { "Enter a valid phone number with country code (e.g. +1...)." }
         val settings = TdApi.PhoneNumberAuthenticationSettings()
         send<TdApi.Ok>(TdApi.SetAuthenticationPhoneNumber(cleaned, settings))
+        Unit
     }.onFailure { err ->
         _authState.value = TelegramAuthState.Error(
             message = humanizeTdError(err.message),
@@ -206,6 +207,7 @@ object TdLibManager {
         val cleaned = code.trim()
         require(cleaned.length >= 4) { "Enter the verification code sent by Telegram." }
         send<TdApi.Ok>(TdApi.CheckAuthenticationCode(cleaned))
+        Unit
     }.onFailure { err ->
         val current = _authState.value
         _authState.value = TelegramAuthState.Error(
@@ -216,11 +218,13 @@ object TdLibManager {
 
     suspend fun resendCode(): Result<Unit> = runCatching {
         send<TdApi.Ok>(TdApi.ResendAuthenticationCode())
+        Unit
     }
 
     suspend fun submitTwoFactorPassword(password: String): Result<Unit> = runCatching {
         require(password.isNotEmpty()) { "Enter your Telegram cloud password." }
         send<TdApi.Ok>(TdApi.CheckAuthenticationPassword(password))
+        Unit
     }.onFailure { err ->
         _authState.value = TelegramAuthState.Error(
             message = humanizeTdError(err.message),
@@ -273,26 +277,26 @@ object TdLibManager {
                 val messages = if (scopeMode == TelegramSearchScope.MY_CHATS_AND_SAVED) {
                     val found = send<TdApi.FoundMessages>(
                         TdApi.SearchMessages().apply {
-                            chatList = TdApi.ChatListMain()
-                            query = query.trim()
-                            offset = ""
-                            limit = perFilterLimit
-                            filter = tdFilter
-                            minDate = 0
-                            maxDate = 0
+                            this.chatList = TdApi.ChatListMain()
+                            this.query = query.trim()
+                            this.offset = ""
+                            this.limit = perFilterLimit
+                            this.filter = tdFilter
+                            this.minDate = 0
+                            this.maxDate = 0
                         }
                     )
                     found.messages.toList()
                 } else {
                     val found = send<TdApi.FoundMessages>(
                         TdApi.SearchMessages().apply {
-                            chatList = null
-                            query = query.trim()
-                            offset = ""
-                            limit = perFilterLimit
-                            filter = tdFilter
-                            minDate = 0
-                            maxDate = 0
+                            this.chatList = null
+                            this.query = query.trim()
+                            this.offset = ""
+                            this.limit = perFilterLimit
+                            this.filter = tdFilter
+                            this.minDate = 0
+                            this.maxDate = 0
                         }
                     )
                     found.messages.toList()
@@ -456,16 +460,20 @@ object TdLibManager {
 
             val content = if (isVideo) {
                 TdApi.InputMessageVideo().apply {
-                    video = inputFile
-                    supportsStreaming = true
+                    this.video = TdApi.InputVideo().apply {
+                        this.video = inputFile
+                        this.supportsStreaming = true
+                    }
                     this.caption = caption
-                    hasSpoiler = false
+                    this.hasSpoiler = false
                 }
             } else {
                 TdApi.InputMessageAudio().apply {
-                    audio = inputFile
-                    title = localFile.nameWithoutExtension
-                    performer = ""
+                    this.audio = TdApi.InputAudio().apply {
+                        this.audio = inputFile
+                        this.title = localFile.nameWithoutExtension
+                        this.performer = ""
+                    }
                     this.caption = caption
                 }
             }

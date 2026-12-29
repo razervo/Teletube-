@@ -98,7 +98,8 @@ object SpotifyMetadataResolver {
                 val trackList = entity.optJSONArray("trackList") ?: JSONArray()
                 for (i in 0 until trackList.length()) {
                     val item = trackList.optJSONObject(i) ?: continue
-                    val trackTitle = item.optString("title").ifBlank { continue }
+                    val trackTitle = item.optString("title")
+                    if (trackTitle.isBlank()) continue
                     val trackArtist = item.optString("subtitle").replace('\u00A0', ' ').trim()
                     val durationMs = item.optLong("duration", -1L).takeIf { it > 0 }
                     tracks += SpotifyTrack(

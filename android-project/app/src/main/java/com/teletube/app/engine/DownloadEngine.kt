@@ -185,7 +185,8 @@ object DownloadEngine {
                 for (i in 0 until entries.length()) {
                     val item = entries.optJSONObject(i) ?: continue
                     val id = item.optString("id").ifBlank { "res_$i" }
-                    val title = item.optString("title").ifBlank { continue }
+                    val title = item.optString("title")
+                    if (title.isBlank()) continue
                     val channel = item.optString("channel")
                         .ifBlank { item.optString("uploader") }
                         .ifBlank { "Unknown channel" }
