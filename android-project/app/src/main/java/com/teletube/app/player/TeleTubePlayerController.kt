@@ -154,17 +154,21 @@ class TeleTubePlayerController(context: Context) {
         queue: List<LibraryEntry.MediaFile> = listOf(item),
         isOnlinePreview: Boolean = false
     ) {
-        val uri = when {
-            item.contentUri != null -> item.contentUri
-            item.file?.exists() == true -> android.net.Uri.fromFile(item.file)
-            item.telegramRecord?.cachedLocalPath?.let { File(it).exists() } == true ->
-                android.net.Uri.fromFile(File(item.telegramRecord.cachedLocalPath!!))
-            item.telegramRecord != null -> TdLibStreamDataSource.buildUri(item.telegramRecord.fileId)
-            !item.remoteStreamUrl.isNullOrBlank() -> android.net.Uri.parse(item.remoteStreamUrl)
-            else -> {
-                _state.update { it.copy(errorMessage = "No playable source available for ${item.name}.") }
-                return
+        val uri = runCatching {
+            when {
+                item.contentUri != null -> item.contentUri
+                item.file?.exists() == true -> android.net.Uri.fromFile(item.file)
+                item.telegramRecord?.cachedLocalPath?.let { File(it).exists() } == true ->
+                    android.net.Uri.fromFile(File(item.telegramRecord.cachedLocalPath!!))
+                item.telegramRecord != null -> TdLibStreamDataSource.buildUri(item.telegramRecord.fileId)
+                !item.remoteStreamUrl.isNullOrBlank() -> android.net.Uri.parse(item.remoteStreamUrl)
+                else -> null
             }
+        }.getOrNull()
+
+        if (uri == null) {
+            _state.update { it.copy(errorMessage = "No playable source available for \"${item.name}\". File may have been moved or deleted.") }
+            return
         }
 
         val normalizedQueue = if (queue.any { it.id == item.id }) queue else listOf(item) + queue
