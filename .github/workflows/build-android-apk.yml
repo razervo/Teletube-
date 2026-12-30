@@ -7,9 +7,6 @@ on:
   push:
     branches: [main, master]
     tags: ["v*"]
-    paths:
-      - "android-project/**"
-      - ".github/workflows/build-android-apk.yml"
   workflow_dispatch:
     inputs:
       build_type:
