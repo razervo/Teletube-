@@ -812,7 +812,7 @@ object TdLibManager {
                     this.limit = 10
                 }
             )
-        }.getOrNull()?.chatIds.orEmpty()
+        }.getOrNull()?.chatIds?.toList().orEmpty()
 
         for (cid in foundExisting) {
             val chat = runCatching { sendOn<TdApi.Chat>(accountId, TdApi.GetChat(cid)) }.getOrNull() ?: continue
