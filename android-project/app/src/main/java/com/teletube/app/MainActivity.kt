@@ -212,6 +212,8 @@ class MainActivity : ComponentActivity() {
                                     onQueryChanged = viewModel::onQueryChanged,
                                     onSubmitOmnibox = viewModel::submitOmnibox,
                                     onRetryTelegramSearch = viewModel::retryTelegramSearch,
+                                    onLoadMoreTelegram = viewModel::loadMoreTelegramSearch,
+                                    onUpdateEngine = viewModel::updateExtractorEngineAndRetry,
                                     onPlaySavedItem = { item -> viewModel.playerController.playItem(item, uiState.allItems) },
                                     onStreamTelegram = viewModel::streamTelegramResult,
                                     onToggleTelegramSelection = viewModel::toggleTelegramSelection,

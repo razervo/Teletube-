@@ -22,6 +22,7 @@
 
 # Jackson & Apache Commons dependencies used internally by youtubedl-android
 -keep class com.fasterxml.jackson.** { *; }
+-keep class org.apache.commons.compress.** { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 -dontwarn com.fasterxml.jackson.**
 -dontwarn org.apache.commons.io.**
@@ -34,8 +35,9 @@
 -keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
 -dontwarn coil.**
 
-# AndroidX FileProvider and TeleTube services
+# AndroidX FileProvider and TeleTube application & services
 -keep class androidx.core.content.FileProvider { *; }
+-keep class com.teletube.app.TeleTubeApp { *; }
 -keep class com.teletube.app.engine.DownloadForegroundService { *; }
 -keep class com.teletube.app.player.TeleTubePlaybackService { *; }
 

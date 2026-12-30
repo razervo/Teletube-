@@ -56,12 +56,13 @@ export interface TelegramSearchItem {
   id: string;
   title: string;
   chatTitle: string;
-  extension: 'mp3' | 'm4a' | 'mp4';
+  extension: 'mp3' | 'm4a' | 'mp4' | 'flac' | 'mkv';
   isVideo: boolean;
   durationSeconds: number;
   sizeBytes: number;
   isSavedMessages: boolean;
   isPublicChannel?: boolean;
+  isDocumentMedia?: boolean;
   thumbnail?: string;
 }
 
@@ -293,6 +294,57 @@ export const SAMPLE_TELEGRAM_RESULTS: TelegramSearchItem[] = [
     isSavedMessages: false,
     isPublicChannel: true,
     thumbnail: STUDIO_THUMB,
+  },
+  {
+    id: 'tg_5',
+    title: 'Velvet Horizon (Lossless Master)',
+    chatTitle: 'Hi-Res Music Archive',
+    extension: 'flac',
+    isVideo: false,
+    durationSeconds: 256,
+    sizeBytes: 34_200_000,
+    isSavedMessages: false,
+    isPublicChannel: true,
+    isDocumentMedia: true,
+    thumbnail: URBAN_THUMB,
+  },
+  {
+    id: 'tg_6',
+    title: 'Kyoto Rain Walk — 4K Ambience',
+    chatTitle: 'Ambient Cinema Vault',
+    extension: 'mkv',
+    isVideo: true,
+    durationSeconds: 420,
+    sizeBytes: 214_000_000,
+    isSavedMessages: false,
+    isPublicChannel: true,
+    isDocumentMedia: true,
+    thumbnail: SAMPLE_DRONE_THUMB,
+  },
+  {
+    id: 'tg_7',
+    title: 'Midnight Rhodes Session Take 2',
+    chatTitle: 'Late Night Vinyl Hub',
+    extension: 'flac',
+    isVideo: false,
+    durationSeconds: 288,
+    sizeBytes: 29_800_000,
+    isSavedMessages: false,
+    isPublicChannel: true,
+    isDocumentMedia: true,
+    thumbnail: STUDIO_THUMB,
+  },
+  {
+    id: 'tg_8',
+    title: 'Glacier Sunrise Acoustic Film',
+    chatTitle: 'Live Session Channel',
+    extension: 'mp4',
+    isVideo: true,
+    durationSeconds: 205,
+    sizeBytes: 76_400_000,
+    isSavedMessages: false,
+    isPublicChannel: true,
+    thumbnail: SAMPLE_DRONE_THUMB,
   },
 ];
 

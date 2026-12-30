@@ -16,7 +16,12 @@ import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,43 +29,197 @@ import java.io.File
 
 object DownloadEngine {
 
+    data class EngineErrorInfo(
+        val message: String,
+        val likelyOutdated: Boolean,
+        val initFailed: Boolean
+    )
+
     private val playlistProgressRegex =
         Regex("""Downloading (?:item|video) (\d+) of (\d+)""", RegexOption.IGNORE_CASE)
 
-    suspend fun initialize(context: Context): EngineState = withContext(Dispatchers.IO) {
-        val appContext = context.applicationContext
-        try {
-            YoutubeDL.getInstance().init(appContext)
-            val ffmpegReady = runCatching {
-                FFmpeg.getInstance().init(appContext)
-                true
-            }.getOrDefault(false)
-            val aria2cReady = runCatching {
-                Aria2c.getInstance().init(appContext)
-                true
-            }.getOrDefault(false)
-            val version = YoutubeDL.getInstance().versionName(appContext)
-                ?: YoutubeDL.getInstance().version(appContext)
-                ?: "Installed"
+    private val initMutex = Mutex()
+    private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var initialized: Boolean = false
+
+    @Volatile
+    private var lastEngineVersion: String? = null
+
+    @Volatile
+    private var ffmpegReady: Boolean = false
+
+    @Volatile
+    private var aria2cReady: Boolean = false
+
+    fun registerContext(context: Context) {
+        if (appContext == null) {
+            appContext = context.applicationContext
+        }
+    }
+
+    fun warmUpAsync(context: Context) {
+        registerContext(context)
+        warmScope.launch {
+            initialize(context.applicationContext)
+        }
+    }
+
+    suspend fun ensureInitialized(
+        context: Context? = appContext,
+        forceRetry: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val ctx = (context ?: appContext)?.applicationContext
+            ?: return@withContext Result.failure(
+                IllegalStateException("Extraction engine context is not ready yet. Restart TeleTube and try again.")
+            )
+        appContext = ctx
+
+        initMutex.withLock {
+            if (!forceRetry && initialized) {
+                return@withLock Result.success(Unit)
+            }
+            try {
+                YoutubeDL.getInstance().init(ctx)
+                ffmpegReady = runCatching {
+                    FFmpeg.getInstance().init(ctx)
+                    true
+                }.getOrDefault(ffmpegReady)
+                aria2cReady = runCatching {
+                    Aria2c.getInstance().init(ctx)
+                    true
+                }.getOrDefault(aria2cReady)
+                lastEngineVersion = runCatching {
+                    YoutubeDL.getInstance().versionName(ctx)
+                        ?: YoutubeDL.getInstance().version(ctx)
+                }.getOrNull() ?: lastEngineVersion ?: "Installed"
+                initialized = true
+                Result.success(Unit)
+            } catch (t: Throwable) {
+                // Some versions throw if init() is invoked more than once in the same process.
+                if (t.message?.contains("already initialized", ignoreCase = true) == true) {
+                    initialized = true
+                    Result.success(Unit)
+                } else {
+                    initialized = false
+                    Result.failure(t)
+                }
+            }
+        }
+    }
+
+    fun isNotInitializedError(t: Throwable?): Boolean {
+        val msg = generateSequence(t) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase()
+        return msg.contains("instance not initialized") ||
+            msg.contains("not initialized") ||
+            msg.contains("youtubedl must be initialized") ||
+            msg.contains("call init")
+    }
+
+    fun isOutdatedExtractorError(t: Throwable?): Boolean {
+        val msg = generateSequence(t) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase()
+        return msg.contains("http error 403") ||
+            msg.contains("403: forbidden") ||
+            msg.contains("sign in to confirm") ||
+            msg.contains("nsig") ||
+            msg.contains("signature extraction") ||
+            msg.contains("unable to extract") ||
+            msg.contains("player response") ||
+            msg.contains("requested format is not available") ||
+            msg.contains("unsupported url") ||
+            msg.contains("uploader id") ||
+            msg.contains("js player") ||
+            msg.contains("outdated") ||
+            msg.contains("update your yt-dlp") ||
+            msg.contains("please update")
+    }
+
+    fun classifyError(t: Throwable?): EngineErrorInfo {
+        if (isNotInitializedError(t)) {
+            return EngineErrorInfo(
+                message = "The extraction engine is still starting up. Tap retry or Update Engine if this continues.",
+                likelyOutdated = true,
+                initFailed = true
+            )
+        }
+        if (isOutdatedExtractorError(t)) {
+            return EngineErrorInfo(
+                message = "Extraction engine looks outdated — tap Update Engine to refresh and try again.",
+                likelyOutdated = true,
+                initFailed = false
+            )
+        }
+        return EngineErrorInfo(
+            message = t?.message?.takeIf { it.isNotBlank() } ?: "Unable to process this media right now.",
+            likelyOutdated = false,
+            initFailed = false
+        )
+    }
+
+    private suspend fun <T> executeWithInitRetry(
+        context: Context? = appContext,
+        block: suspend () -> T
+    ): T {
+        val initResult = ensureInitialized(context, forceRetry = false)
+        if (initResult.isFailure) {
+            val retryInit = ensureInitialized(context, forceRetry = true)
+            if (retryInit.isFailure) {
+                throw retryInit.exceptionOrNull()
+                    ?: IllegalStateException("Failed to initialize extraction engine.")
+            }
+        }
+        return try {
+            block()
+        } catch (t: Throwable) {
+            if (isNotInitializedError(t)) {
+                ensureInitialized(context, forceRetry = true).getOrThrow()
+                block()
+            } else {
+                throw t
+            }
+        }
+    }
+
+    suspend fun initialize(context: Context): EngineState = withContext(Dispatchers.IO) {
+        registerContext(context)
+        val result = ensureInitialized(context.applicationContext, forceRetry = false)
+        if (result.isSuccess) {
             EngineState.Ready(
-                ytdlpVersion = version,
+                ytdlpVersion = lastEngineVersion ?: "Installed",
                 ffmpegReady = ffmpegReady,
                 aria2cReady = aria2cReady
             )
-        } catch (t: Throwable) {
-            EngineState.Error(t.message ?: "Failed to initialize extraction engine.")
+        } else {
+            val err = result.exceptionOrNull()
+            EngineState.Error(err?.message ?: "Failed to initialize extraction engine.")
         }
     }
 
     suspend fun updateEngine(context: Context): Pair<EngineUpdateState, String> =
         withContext(Dispatchers.IO) {
+            registerContext(context)
             try {
+                val ctx = context.applicationContext
+                ensureInitialized(ctx, forceRetry = !initialized).getOrThrow()
                 val status = YoutubeDL.getInstance().updateYoutubeDL(
-                    context.applicationContext,
+                    ctx,
                     YoutubeDL.UpdateChannel.STABLE
                 )
-                val version = YoutubeDL.getInstance().versionName(context.applicationContext) ?: "Latest"
+                val version = runCatching {
+                    YoutubeDL.getInstance().versionName(ctx) ?: YoutubeDL.getInstance().version(ctx)
+                }.getOrNull() ?: "Latest"
+                lastEngineVersion = version
+                initialized = true
                 when (status) {
                     YoutubeDL.UpdateStatus.DONE ->
                         EngineUpdateState.UPDATED to "Extraction engine updated to $version."
@@ -73,6 +232,18 @@ object DownloadEngine {
                 EngineUpdateState.FAILED to (t.message ?: "Unable to update extraction engine.")
             }
         }
+
+    suspend fun executeRequest(
+        context: Context,
+        request: YoutubeDLRequest,
+        processId: String,
+        onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        registerContext(context)
+        executeWithInitRetry(context) {
+            YoutubeDL.getInstance().execute(request, processId, onProgress)
+        }
+    }
 
     /**
      * Resolves full preview metadata INCLUDING direct online stream URLs and selectable file/format options
@@ -90,7 +261,7 @@ object DownloadEngine {
                 addOption("--no-warnings")
                 addOption("--flat-playlist")
             }
-            val response = YoutubeDL.getInstance().execute(request)
+            val response = executeWithInitRetry { YoutubeDL.getInstance().execute(request) }
             val raw = response.out.trim()
             val jsonStart = raw.indexOf('{')
             require(jsonStart >= 0) { "No metadata returned for this URL." }
@@ -155,7 +326,7 @@ object DownloadEngine {
                     addOption("--no-playlist")
                     addOption("--no-warnings")
                 }
-                val out = YoutubeDL.getInstance().execute(request).out.trim()
+                val out = executeWithInitRetry { YoutubeDL.getInstance().execute(request) }.out.trim()
                 val firstLine = out.lineSequence().firstOrNull { it.startsWith("http") }
                 require(!firstLine.isNullOrBlank()) { "Unable to open online preview stream." }
                 firstLine
@@ -173,7 +344,7 @@ object DownloadEngine {
                     addOption("--flat-playlist")
                     addOption("--no-warnings")
                 }
-                val response = YoutubeDL.getInstance().execute(request)
+                val response = executeWithInitRetry { YoutubeDL.getInstance().execute(request) }
                 val raw = response.out.trim()
                 val jsonStart = raw.indexOf('{')
                 if (jsonStart < 0) return@runCatching emptyList()

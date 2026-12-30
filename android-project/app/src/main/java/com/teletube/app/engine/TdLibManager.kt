@@ -79,6 +79,11 @@ object TdLibManager {
     private val fileProgressListeners = ConcurrentHashMap<Int, (Long, Long, String?) -> Unit>()
     private val pendingUploads = ConcurrentHashMap<Long, CompletableDeferred<TdApi.Message>>()
     private val chatTitleCache = ConcurrentHashMap<Long, Pair<String, Boolean>>()
+    private val searchCandidateChannels = ConcurrentHashMap<String, List<Long>>()
+    private val searchChannelOffsets = ConcurrentHashMap<String, Long>()
+
+    private val audioDocumentExtensions = setOf("mp3", "m4a", "flac", "wav", "ogg", "opus", "aac", "wma")
+    private val videoDocumentExtensions = setOf("mp4", "mkv", "mov", "webm", "avi", "m4v", "3gp")
 
     const val CLOUD_CHANNEL_NAME = "TeleTube Cloud"
 
@@ -349,12 +354,23 @@ object TdLibManager {
     private suspend fun preloadChats(accountId: String) {
         if (chatsLoadedAccounts[accountId] == true) return
         runCatching {
-            withTimeoutOrNull(6_000L) {
+            withTimeoutOrNull(7_000L) {
                 sendOn<TdApi.Ok>(
                     accountId,
                     TdApi.LoadChats().apply {
                         this.chatList = TdApi.ChatListMain()
-                        this.limit = 50
+                        this.limit = 100
+                    }
+                )
+            }
+        }
+        runCatching {
+            withTimeoutOrNull(5_000L) {
+                sendOn<TdApi.Ok>(
+                    accountId,
+                    TdApi.LoadChats().apply {
+                        this.chatList = TdApi.ChatListArchive()
+                        this.limit = 100
                     }
                 )
             }
@@ -459,16 +475,18 @@ object TdLibManager {
     }
 
     /**
-     * 3-Tier Unified Telegram Media Search:
-     * 1. Preloads joined chats via LoadChats so chats & joined channels are always searchable.
-     * 2. Searches Saved Messages & joined chats/channels via SearchMessages.
-     * 3. Discovers public Telegram channels via SearchPublicChats and scans their audio/video files
-     *    via SearchChatMessages. Surfaces real status & error messages transparently.
+     * Expanded 3-Tier Unified Telegram Media Search with Document Media & Load More:
+     * 1. Preloads Main + Archive chats (100 each) so joined/archived channels are always searchable.
+     * 2. Searches Saved Messages, joined, and archived chats with Audio, Video & Document filters.
+     * 3. Resolves direct @username / t.me/ links, searches server chats (SearchChatsOnServer),
+     *    and scans up to 12 public channels on page 1 (expanding deeper + older offsets on Load More).
      */
     suspend fun searchAllSources(
         query: String,
         filter: TelegramMediaFilter = TelegramMediaFilter.ALL,
-        limitPerSource: Int = 15
+        limitPerSource: Int = 30,
+        page: Int = 1,
+        existingResults: List<TelegramMediaResult> = emptyList()
     ): TelegramSearchState = withContext(Dispatchers.IO) {
         val accountId = activeAccountId
         val ready = accountAuthStates[accountId] is TelegramAuthState.Ready
@@ -482,12 +500,25 @@ object TdLibManager {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext TelegramSearchState()
 
+        val searchKey = "$accountId:${trimmed.lowercase()}"
+        if (page <= 1) {
+            searchCandidateChannels.remove(searchKey)
+            searchChannelOffsets.keys.removeAll { it.startsWith("$searchKey:") }
+        }
+
         val filters = when (filter) {
-            TelegramMediaFilter.AUDIO -> listOf(TdApi.SearchMessagesFilterAudio())
-            TelegramMediaFilter.VIDEO -> listOf(TdApi.SearchMessagesFilterVideo())
+            TelegramMediaFilter.AUDIO -> listOf(
+                TdApi.SearchMessagesFilterAudio(),
+                TdApi.SearchMessagesFilterDocument()
+            )
+            TelegramMediaFilter.VIDEO -> listOf(
+                TdApi.SearchMessagesFilterVideo(),
+                TdApi.SearchMessagesFilterDocument()
+            )
             TelegramMediaFilter.ALL -> listOf(
                 TdApi.SearchMessagesFilterAudio(),
-                TdApi.SearchMessagesFilterVideo()
+                TdApi.SearchMessagesFilterVideo(),
+                TdApi.SearchMessagesFilterDocument()
             )
         }
 
@@ -497,171 +528,280 @@ object TdLibManager {
             .orEmpty()
 
         val errors = mutableListOf<String>()
-        val results = mutableListOf<TelegramMediaResult>()
-        var publicChannelsScanned = 0
+        val results = existingResults.toMutableList()
+        var foundMoreAvailable = false
+        val scannedPublicChannelIds = linkedSetOf<Long>()
 
-        // Tier 1: Ensure main chat list is populated
+        // Tier 1: Ensure main + archive chat lists are populated
         preloadChats(accountId)
 
-        // Tier 2: Joined chats, joined channels & Saved Messages
-        val joinedLimit = (limitPerSource / filters.size).coerceAtLeast(8)
-        for (tdFilter in filters) {
-            val resMain = runCatching {
-                withTimeoutOrNull(8_000L) {
-                    sendOn<TdApi.FoundMessages>(
-                        accountId,
-                        TdApi.SearchMessages().apply {
-                            this.chatList = TdApi.ChatListMain()
-                            this.query = trimmed
-                            this.offset = ""
-                            this.limit = joinedLimit
-                            this.filter = tdFilter
-                            this.minDate = 0
-                            this.maxDate = 0
+        // Tier 2: Saved Messages, Main, Archive & Global accessible chats
+        val joinedLimit = (if (page <= 1) limitPerSource else limitPerSource + 20).coerceIn(20, 50)
+        if (page <= 1) {
+            val listsToSearch = listOf<TdApi.ChatList?>(
+                TdApi.ChatListMain(),
+                TdApi.ChatListArchive(),
+                null
+            )
+            for (chatListScope in listsToSearch) {
+                for (tdFilter in filters) {
+                    val res = runCatching {
+                        withTimeoutOrNull(8_000L) {
+                            sendOn<TdApi.FoundMessages>(
+                                accountId,
+                                TdApi.SearchMessages().apply {
+                                    this.chatList = chatListScope
+                                    this.query = trimmed
+                                    this.offset = ""
+                                    this.limit = joinedLimit
+                                    this.filter = tdFilter
+                                    this.minDate = 0
+                                    this.maxDate = 0
+                                }
+                            )
                         }
-                    )
-                }
-            }
-            resMain.onSuccess { found ->
-                found?.messages?.forEach { msg ->
-                    mapMessageToMediaResult(accountId, msg, existingKeys, isPublicChannel = false)?.let { results += it }
-                }
-            }.onFailure { err ->
-                errors += humanizeTdError(err.message)
-            }
-
-            // Global search across all accessible chats
-            val resAll = runCatching {
-                withTimeoutOrNull(8_000L) {
-                    sendOn<TdApi.FoundMessages>(
-                        accountId,
-                        TdApi.SearchMessages().apply {
-                            this.chatList = null
-                            this.query = trimmed
-                            this.offset = ""
-                            this.limit = joinedLimit
-                            this.filter = tdFilter
-                            this.minDate = 0
-                            this.maxDate = 0
+                    }
+                    res.onSuccess { found ->
+                        if (found != null && found.messages.size >= joinedLimit) {
+                            foundMoreAvailable = true
                         }
-                    )
+                        found?.messages?.forEach { msg ->
+                            mapMessageToMediaResult(
+                                accountId = accountId,
+                                msg = msg,
+                                existingKeys = existingKeys,
+                                isPublicChannel = false,
+                                mediaFilter = filter
+                            )?.let { results += it }
+                        }
+                    }.onFailure { err ->
+                        val msg = humanizeTdError(err.message)
+                        if (!errors.contains(msg)) errors += msg
+                    }
                 }
-            }
-            resAll.onSuccess { found ->
-                found?.messages?.forEach { msg ->
-                    mapMessageToMediaResult(accountId, msg, existingKeys, isPublicChannel = false)?.let { results += it }
-                }
-            }.onFailure { err ->
-                val msg = humanizeTdError(err.message)
-                if (!errors.contains(msg)) errors += msg
             }
         }
 
-        // Tier 3: Public Channel Discovery (SearchPublicChats -> SearchChatMessages inside channels)
+        // Tier 3: Direct @username/t.me/ lookup + Server Chats + Public Channel Discovery
         if (trimmed.length >= 2) {
-            val publicChatsRes = runCatching {
-                withTimeoutOrNull(8_000L) {
-                    sendOn<TdApi.Chats>(
-                        accountId,
-                        TdApi.SearchPublicChats().apply {
-                            this.query = trimmed
+            val allCandidateIds = searchCandidateChannels[searchKey]?.toMutableList() ?: mutableListOf()
+
+            if (page <= 1 || allCandidateIds.isEmpty()) {
+                val collected = linkedSetOf<Long>()
+
+                // 3a. Direct @username or t.me/channel lookup
+                val directUsername = extractTelegramUsername(trimmed)
+                if (!directUsername.isNullOrBlank()) {
+                    val directChat = runCatching {
+                        withTimeoutOrNull(6_000L) {
+                            sendOn<TdApi.Chat>(accountId, TdApi.SearchPublicChat(directUsername))
                         }
-                    )
+                    }.getOrNull()
+                    if (directChat != null) {
+                        collected += directChat.id
+                    }
                 }
+
+                // 3b. Known/server chats matching the query
+                val serverChats = runCatching {
+                    withTimeoutOrNull(7_000L) {
+                        sendOn<TdApi.Chats>(
+                            accountId,
+                            TdApi.SearchChatsOnServer().apply {
+                                this.query = trimmed
+                                this.limit = 20
+                            }
+                        )
+                    }
+                }.getOrNull()?.chatIds?.toList().orEmpty()
+                collected += serverChats
+
+                // 3c. Public global channel discovery (full query + broader first keyword if multi-word)
+                val discoveryQueries = buildList {
+                    add(trimmed)
+                    val firstWord = trimmed.split(Regex("\\s+")).firstOrNull { it.length >= 3 }
+                    if (firstWord != null && !firstWord.equals(trimmed, ignoreCase = true)) {
+                        add(firstWord)
+                    }
+                }
+
+                for (dq in discoveryQueries) {
+                    val publicRes = runCatching {
+                        withTimeoutOrNull(8_000L) {
+                            sendOn<TdApi.Chats>(
+                                accountId,
+                                TdApi.SearchPublicChats().apply {
+                                    this.query = dq
+                                }
+                            )
+                        }
+                    }
+                    publicRes.onSuccess { chats ->
+                        collected += chats?.chatIds?.toList().orEmpty()
+                    }.onFailure { err ->
+                        val msg = humanizeTdError(err.message)
+                        if (!errors.contains(msg)) errors += msg
+                    }
+                }
+
+                allCandidateIds.clear()
+                allCandidateIds += collected
+                searchCandidateChannels[searchKey] = allCandidateIds.toList()
             }
-            publicChatsRes.onSuccess { chats ->
-                val candidateIds = chats?.chatIds?.take(5).orEmpty()
-                for (chatId in candidateIds) {
-                    val info = resolveChatInfo(accountId, chatId)
-                    if (!info.second) continue // focus on public channels / supergroups
-                    publicChannelsScanned++
-                    for (tdFilter in filters) {
-                        val foundChat = runCatching {
+
+            val directUsername = extractTelegramUsername(trimmed)
+            val perPageChannelLimit = if (page <= 1) 12 else 18
+            val channelsToScan = allCandidateIds.take(perPageChannelLimit)
+            if (allCandidateIds.size > perPageChannelLimit) {
+                foundMoreAvailable = true
+            }
+
+            val channelMsgLimit = if (page <= 1) 15 else 20
+            val channelFallbackLimit = if (page <= 1) 10 else 15
+
+            for (chatId in channelsToScan) {
+                val info = resolveChatInfo(accountId, chatId)
+                val allowChat = info.second || !directUsername.isNullOrBlank()
+                if (!allowChat) continue
+                scannedPublicChannelIds += chatId
+
+                for (tdFilter in filters) {
+                    val filterKey = "$searchKey:$chatId:${tdFilter.javaClass.simpleName}"
+                    val cursorId = if (page <= 1) 0L else (searchChannelOffsets[filterKey] ?: 0L)
+                    val channelQuery = if (!directUsername.isNullOrBlank()) "" else trimmed
+
+                    val foundChat = runCatching {
+                        withTimeoutOrNull(6_500L) {
+                            sendOn<TdApi.FoundChatMessages>(
+                                accountId,
+                                TdApi.SearchChatMessages().apply {
+                                    this.chatId = chatId
+                                    this.query = channelQuery
+                                    this.fromMessageId = cursorId
+                                    this.offset = 0
+                                    this.limit = channelMsgLimit
+                                    this.filter = tdFilter
+                                }
+                            )
+                        }
+                    }.getOrNull()
+
+                    val messages = if (foundChat != null && foundChat.messages.isNotEmpty()) {
+                        if (foundChat.nextFromMessageId != 0L) {
+                            searchChannelOffsets[filterKey] = foundChat.nextFromMessageId
+                            foundMoreAvailable = true
+                        }
+                        foundChat.messages
+                    } else if (page <= 1 && channelQuery.isNotBlank()) {
+                        // Channel name matched query — fetch its latest audio/video/document files too
+                        val fallback = runCatching {
                             withTimeoutOrNull(6_000L) {
                                 sendOn<TdApi.FoundChatMessages>(
                                     accountId,
                                     TdApi.SearchChatMessages().apply {
                                         this.chatId = chatId
-                                        this.query = trimmed
+                                        this.query = ""
                                         this.fromMessageId = 0L
                                         this.offset = 0
-                                        this.limit = 8
+                                        this.limit = channelFallbackLimit
                                         this.filter = tdFilter
                                     }
                                 )
                             }
                         }.getOrNull()
-
-                        val messages = if (foundChat != null && foundChat.messages.isNotEmpty()) {
-                            foundChat.messages
-                        } else {
-                            // If the channel title matched the query, show its latest audio/video items too
-                            runCatching {
-                                withTimeoutOrNull(6_000L) {
-                                    sendOn<TdApi.FoundChatMessages>(
-                                        accountId,
-                                        TdApi.SearchChatMessages().apply {
-                                            this.chatId = chatId
-                                            this.query = ""
-                                            this.fromMessageId = 0L
-                                            this.offset = 0
-                                            this.limit = 5
-                                            this.filter = tdFilter
-                                        }
-                                    )
-                                }
-                            }.getOrNull()?.messages ?: emptyArray()
+                        if (fallback != null && fallback.nextFromMessageId != 0L) {
+                            searchChannelOffsets[filterKey] = fallback.nextFromMessageId
+                            foundMoreAvailable = true
                         }
+                        fallback?.messages ?: emptyArray()
+                    } else {
+                        emptyArray()
+                    }
 
-                        messages.forEach { msg ->
-                            mapMessageToMediaResult(accountId, msg, existingKeys, isPublicChannel = true)?.let { results += it }
-                        }
+                    messages.forEach { msg ->
+                        mapMessageToMediaResult(
+                            accountId = accountId,
+                            msg = msg,
+                            existingKeys = existingKeys,
+                            isPublicChannel = info.second,
+                            mediaFilter = filter
+                        )?.let { results += it }
                     }
                 }
-            }.onFailure { err ->
-                val msg = humanizeTdError(err.message)
-                if (!errors.contains(msg)) errors += msg
             }
         }
 
+        val queryLower = trimmed.lowercase()
         val deduped = results
             .distinctBy { "${it.chatId}:${it.messageId}" }
             .sortedWith(
                 compareByDescending<TelegramMediaResult> { it.isInSavedMessages }
+                    .thenByDescending { it.title.lowercase().contains(queryLower) || it.performerOrChannel.lowercase().contains(queryLower) }
+                    .thenByDescending { !it.isDocumentMedia }
                     .thenByDescending { it.dateEpochSeconds }
             )
 
+        val totalChannelsScanned = scannedPublicChannelIds.size
         val statusNote = buildString {
             append(
                 if (deduped.isEmpty()) "No matching audio/video in Telegram"
-                else "${deduped.size} file${if (deduped.size == 1) "" else "s"} found"
+                else "${deduped.size} match${if (deduped.size == 1) "" else "es"} found"
             )
-            if (publicChannelsScanned > 0) {
-                append(" · $publicChannelsScanned public channel${if (publicChannelsScanned == 1) "" else "s"} scanned")
+            if (totalChannelsScanned > 0) {
+                append(" · $totalChannelsScanned channel${if (totalChannelsScanned == 1) "" else "s"} scanned")
             }
+            append(" · Audio, Video & Files")
         }
 
         TelegramSearchState(
             isLoading = false,
+            isLoadingMore = false,
             chatsLoaded = chatsLoadedAccounts[accountId] == true,
-            publicChannelsScanned = publicChannelsScanned,
+            publicChannelsScanned = totalChannelsScanned,
+            hasMore = foundMoreAvailable,
+            currentPage = page,
             statusNote = statusNote,
             errorMessage = errors.firstOrNull()?.takeIf { deduped.isEmpty() },
             results = deduped
         )
     }
 
+    private fun extractTelegramUsername(raw: String): String? {
+        val cleaned = raw.trim()
+        val regex = Regex("""(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{4,})/?$""", RegexOption.IGNORE_CASE)
+        regex.find(cleaned)?.groupValues?.getOrNull(1)?.let { handle ->
+            if (!handle.equals("c", ignoreCase = true) && !handle.equals("joinchat", ignoreCase = true)) {
+                return handle
+            }
+        }
+        if (cleaned.startsWith("@") && cleaned.length >= 5 && !cleaned.contains(" ")) {
+            val handle = cleaned.removePrefix("@").trim()
+            if (handle.matches(Regex("[A-Za-z0-9_]{4,}"))) return handle
+        }
+        return null
+    }
+
+    private fun classifyDocumentMedia(fileName: String, mimeType: String): Pair<Boolean, Boolean> {
+        val mime = mimeType.lowercase()
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val isAudio = mime.startsWith("audio/") || ext in audioDocumentExtensions
+        val isVideo = mime.startsWith("video/") || ext in videoDocumentExtensions
+        return (isAudio || isVideo) to isVideo
+    }
+
     private suspend fun mapMessageToMediaResult(
         accountId: String,
         msg: TdApi.Message,
         existingKeys: Set<String>,
-        isPublicChannel: Boolean
+        isPublicChannel: Boolean,
+        mediaFilter: TelegramMediaFilter = TelegramMediaFilter.ALL
     ): TelegramMediaResult? {
         val (chatTitle, isChannel) = resolveChatInfo(accountId, msg.chatId)
         val myUid = accountUserIds[accountId] ?: 0L
         val isSaved = myUid != 0L && msg.chatId == myUid
         return when (val content = msg.content) {
             is TdApi.MessageAudio -> {
+                if (mediaFilter == TelegramMediaFilter.VIDEO) return null
                 val audio = content.audio
                 val title = audio.title.ifBlank { audio.fileName.substringBeforeLast('.') }
                 val fileName = audio.fileName.ifBlank { "$title.mp3" }
@@ -684,10 +824,12 @@ object TdLibManager {
                     dateEpochSeconds = msg.date.toLong(),
                     isInSavedMessages = isSaved,
                     isPublicChannel = isPublicChannel || (isChannel && !isSaved),
+                    isDocumentMedia = false,
                     alreadyInLibrary = existingKeys.contains("${msg.chatId}:${msg.id}")
                 )
             }
             is TdApi.MessageVideo -> {
+                if (mediaFilter == TelegramMediaFilter.AUDIO) return null
                 val video = content.video
                 val caption = content.caption.text.lineSequence().firstOrNull()?.take(80).orEmpty()
                 val fileName = video.fileName.ifBlank {
@@ -713,6 +855,42 @@ object TdLibManager {
                     dateEpochSeconds = msg.date.toLong(),
                     isInSavedMessages = isSaved,
                     isPublicChannel = isPublicChannel || (isChannel && !isSaved),
+                    isDocumentMedia = false,
+                    alreadyInLibrary = existingKeys.contains("${msg.chatId}:${msg.id}")
+                )
+            }
+            is TdApi.MessageDocument -> {
+                val doc = content.document
+                val caption = content.caption.text.lineSequence().firstOrNull()?.take(80).orEmpty()
+                val rawFileName = doc.fileName.ifBlank { caption }
+                val mime = doc.mimeType.orEmpty()
+                val (isMedia, isVideo) = classifyDocumentMedia(rawFileName, mime)
+                if (!isMedia) return null
+                if (mediaFilter == TelegramMediaFilter.AUDIO && isVideo) return null
+                if (mediaFilter == TelegramMediaFilter.VIDEO && !isVideo) return null
+
+                val fileName = rawFileName.ifBlank { "file_${msg.id}.${if (isVideo) "mp4" else "mp3"}" }
+                val title = fileName.substringBeforeLast('.').ifBlank { fileName }
+                val ext = fileName.substringAfterLast('.', if (isVideo) "mp4" else "mp3").lowercase()
+                TelegramMediaResult(
+                    id = "tg_${msg.chatId}_${msg.id}",
+                    chatId = msg.chatId,
+                    chatTitle = if (isSaved) "Saved Messages" else chatTitle,
+                    messageId = msg.id,
+                    fileId = doc.document.id,
+                    remoteFileId = doc.document.remote.id,
+                    title = title,
+                    performerOrChannel = if (isSaved) "Saved Messages" else chatTitle,
+                    fileName = fileName,
+                    extension = ext,
+                    mimeType = mime.ifBlank { if (isVideo) "video/mp4" else "audio/mpeg" },
+                    isVideo = isVideo,
+                    durationSeconds = null,
+                    sizeBytes = doc.document.size.coerceAtLeast(doc.document.expectedSize),
+                    dateEpochSeconds = msg.date.toLong(),
+                    isInSavedMessages = isSaved,
+                    isPublicChannel = isPublicChannel || (isChannel && !isSaved),
+                    isDocumentMedia = true,
                     alreadyInLibrary = existingKeys.contains("${msg.chatId}:${msg.id}")
                 )
             }

@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import com.teletube.app.model.CustomPlaylist
 import com.teletube.app.model.DownloadJob
 import com.teletube.app.model.DownloadJobStatus
+import com.teletube.app.model.EngineUpdateState
 import com.teletube.app.model.LibraryEntry
 import com.teletube.app.model.MediaFolder
 import com.teletube.app.model.MediaFormatOption
@@ -97,6 +98,8 @@ fun ConverterScreen(
     onQueryChanged: (String) -> Unit,
     onSubmitOmnibox: () -> Unit,
     onRetryTelegramSearch: () -> Unit,
+    onLoadMoreTelegram: () -> Unit,
+    onUpdateEngine: () -> Unit,
     onPlaySavedItem: (LibraryEntry.MediaFile) -> Unit,
     onStreamTelegram: (TelegramMediaResult) -> Unit,
     onToggleTelegramSelection: (String) -> Unit,
@@ -211,6 +214,42 @@ fun ConverterScreen(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onSubmitOmnibox() })
         )
+
+        if (!uiState.engineOutdatedPrompt.isNullOrBlank()) {
+            Spacer(Modifier.height(10.dp))
+            val isUpdating = uiState.engineUpdateState == EngineUpdateState.UPDATING
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accent.copy(alpha = 0.14f))
+                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.Refresh, null, tint = accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = uiState.engineOutdatedPrompt,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onBg,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    onClick = onUpdateEngine,
+                    enabled = !isUpdating,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (isUpdating) "Updating…" else "Update Engine",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = accent
+                    )
+                }
+            }
+        }
 
         if (!uiState.errorMessage.isNullOrBlank()) {
             Spacer(Modifier.height(8.dp))
@@ -432,7 +471,7 @@ fun ConverterScreen(
                             Text(
                                 text = listOfNotNull(
                                     sourceLabel,
-                                    tg.extension.uppercase(),
+                                    if (tg.isDocumentMedia) "${tg.extension.uppercase()} File" else tg.extension.uppercase(),
                                     formatDurationSec(tg.durationSeconds).takeIf { it.isNotBlank() },
                                     formatFileBytes(tg.sizeBytes).takeIf { tg.sizeBytes > 0L }
                                 ).joinToString(" · "),
@@ -447,6 +486,28 @@ fun ConverterScreen(
                         }
                     }
                     HorizontalDivider(color = onBg.copy(alpha = 0.06f))
+                }
+
+                if (tgState.hasMore || tgState.isLoadingMore) {
+                    item {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onLoadMoreTelegram,
+                            enabled = !tgState.isLoadingMore,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (tgState.isLoadingMore) "Scanning more channels…" else "Load More Results",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
 
                 // 3. Web (YouTube) matches

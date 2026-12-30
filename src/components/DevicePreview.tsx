@@ -100,6 +100,10 @@ export function DevicePreview() {
   const [simulateTgError, setSimulateTgError] = useState(false);
   const [tgSearchError, setTgSearchError] = useState<string | null>(null);
   const [publicChannelsScanned, setPublicChannelsScanned] = useState(0);
+  const [tgVisibleCount, setTgVisibleCount] = useState(4);
+  const [tgLoadingMore, setTgLoadingMore] = useState(false);
+  const [engineOutdatedPrompt, setEngineOutdatedPrompt] = useState<string | null>(null);
+  const [engineUpdating, setEngineUpdating] = useState(false);
   const [selectedTgIds, setSelectedTgIds] = useState<string[]>([]);
 
   // Preview & File Selection sheet
@@ -193,13 +197,14 @@ export function DevicePreview() {
     }
     setIsSearching(true);
     setTgSearchError(null);
+    setTgVisibleCount(4);
     const timer = window.setTimeout(() => {
       setIsSearching(false);
       if (simulateTgError) {
         setTgSearchError('Telegram rate limit reached (FLOOD_WAIT). Tap Retry.');
         setPublicChannelsScanned(0);
       } else {
-        setPublicChannelsScanned(trimmed.length >= 2 ? 4 : 0);
+        setPublicChannelsScanned(trimmed.length >= 2 ? 11 : 0);
       }
     }, 360);
     return () => window.clearTimeout(timer);
@@ -359,7 +364,7 @@ export function DevicePreview() {
     return items.filter((i) => i.name.toLowerCase().includes(q));
   }, [items, query]);
 
-  const tgMatches = useMemo(() => {
+  const tgAllMatches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q || /^https?:\/\//i.test(q) || tgSearchError) return [];
     const filtered = SAMPLE_TELEGRAM_RESULTS.filter(
@@ -367,6 +372,12 @@ export function DevicePreview() {
     );
     return filtered.length > 0 ? filtered : SAMPLE_TELEGRAM_RESULTS;
   }, [query, tgSearchError]);
+
+  const tgMatches = useMemo(
+    () => tgAllMatches.slice(0, tgVisibleCount),
+    [tgAllMatches, tgVisibleCount]
+  );
+  const tgHasMore = tgVisibleCount < tgAllMatches.length;
 
   const webMatches = useMemo(() => {
     const q = query.trim();
@@ -558,7 +569,7 @@ export function DevicePreview() {
       source: 'TELEGRAM_MEDIA',
       title: t.title,
       isVideo: t.isVideo,
-      extension: t.extension,
+      extension: t.extension === 'flac' ? 'mp3' : t.extension === 'mkv' ? 'mp4' : t.extension,
       sizeBytes: t.sizeBytes,
       bytesDownloaded: 0,
       bytesPerSec: 0,
@@ -644,9 +655,31 @@ export function DevicePreview() {
     setIsSearching(true);
     window.setTimeout(() => {
       setIsSearching(false);
-      setPublicChannelsScanned(4);
+      setPublicChannelsScanned(11);
       showToast('Telegram search refreshed');
     }, 380);
+  };
+
+  const handleLoadMoreTelegram = () => {
+    if (tgLoadingMore) return;
+    setTgLoadingMore(true);
+    window.setTimeout(() => {
+      setTgVisibleCount((prev) => prev + 4);
+      setPublicChannelsScanned(15);
+      setTgLoadingMore(false);
+      showToast('Loaded more Telegram matches');
+    }, 480);
+  };
+
+  const handleUpdateEngineAndRetry = () => {
+    if (engineUpdating) return;
+    setEngineUpdating(true);
+    window.setTimeout(() => {
+      setEngineUpdating(false);
+      setEngineOutdatedPrompt(null);
+      setUpdateMsg('Extraction engine updated & retried.');
+      showToast('Extraction engine updated');
+    }, 700);
   };
 
   const copyText = (text: string) => {
@@ -873,6 +906,21 @@ export function DevicePreview() {
                       )}
                     </form>
 
+                    {engineOutdatedPrompt && (
+                      <div className={`mt-2.5 flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/12 px-3 py-2 text-[11px]`}>
+                        <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${engineUpdating ? 'animate-spin' : ''} text-amber-500`} />
+                        <span className="flex-1 leading-snug">{engineOutdatedPrompt}</span>
+                        <button
+                          type="button"
+                          disabled={engineUpdating}
+                          onClick={handleUpdateEngineAndRetry}
+                          className="shrink-0 font-bold text-amber-500 underline cursor-pointer disabled:opacity-60"
+                        >
+                          {engineUpdating ? 'Updating…' : 'Update Engine'}
+                        </button>
+                      </div>
+                    )}
+
                     {/* Quick discovery prompts when idle */}
                     {!query.trim() ? (
                       <div className="mt-4 space-y-4">
@@ -1014,10 +1062,11 @@ export function DevicePreview() {
                           ) : (
                             <>
                               <p className={`mb-1.5 text-[10px] ${mutedText}`}>
-                                {tgMatches.length} files found
+                                {tgMatches.length} of {tgAllMatches.length} matches
                                 {publicChannelsScanned > 0
-                                  ? ` · ${publicChannelsScanned} public channels scanned`
+                                  ? ` · ${publicChannelsScanned} channels scanned`
                                   : ''}
+                                {' · Audio, Video & Files'}
                               </p>
                               <div className={`divide-y ${dividerCol}`}>
                                 {tgMatches.map((tg) => {
@@ -1055,7 +1104,7 @@ export function DevicePreview() {
                                           playMedia({
                                             id: tg.id,
                                             name: `${tg.title}.${tg.extension}`,
-                                            extension: tg.extension,
+                                            extension: tg.extension === 'flac' ? 'mp3' : tg.extension === 'mkv' ? 'mp4' : tg.extension,
                                             sizeBytes: tg.sizeBytes,
                                             durationSeconds: tg.durationSeconds,
                                             thumbnail: tg.thumbnail,
@@ -1077,7 +1126,7 @@ export function DevicePreview() {
                                             {tg.title}
                                           </p>
                                           <p className={`truncate text-[10px] ${mutedText}`}>
-                                            {sourceLabel} · {tg.extension.toUpperCase()} ·{' '}
+                                            {sourceLabel} · {tg.isDocumentMedia ? `${tg.extension.toUpperCase()} File` : tg.extension.toUpperCase()} ·{' '}
                                             {formatDuration(tg.durationSeconds)} ·{' '}
                                             {formatFileSize(tg.sizeBytes)}
                                           </p>
@@ -1095,13 +1144,37 @@ export function DevicePreview() {
                                   );
                                 })}
                               </div>
+                              {(tgHasMore || tgLoadingMore) && (
+                                <button
+                                  type="button"
+                                  disabled={tgLoadingMore}
+                                  onClick={handleLoadMoreTelegram}
+                                  className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border ${borderCol} ${surface} py-2 text-[11px] font-semibold cursor-pointer disabled:opacity-60`}
+                                >
+                                  <RefreshCw className={`h-3.5 w-3.5 ${tgLoadingMore ? 'animate-spin' : ''}`} />
+                                  {tgLoadingMore ? 'Scanning more channels…' : 'Load More Results'}
+                                </button>
+                              )}
                             </>
                           )}
                         </div>
 
                         {/* 3. Web (YouTube) */}
                         <div>
-                          <p className={`mb-1.5 text-[11px] font-semibold ${mutedText}`}>Web</p>
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <p className={`text-[11px] font-semibold ${mutedText}`}>Web</p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEngineOutdatedPrompt(
+                                  'Extraction engine looks outdated — tap Update Engine to refresh and try again.'
+                                )
+                              }
+                              className={`text-[10px] underline cursor-pointer ${mutedText}`}
+                            >
+                              Test outdated prompt
+                            </button>
+                          </div>
                           <div className={`divide-y ${dividerCol}`}>
                             {webMatches.map((res) => (
                               <button
@@ -2334,6 +2407,12 @@ export function DevicePreview() {
                             {pref[0] + pref.slice(1).toLowerCase()}
                           </button>
                         ))}
+                      </div>
+                      <div className={`rounded-xl border ${borderCol} ${isDark ? 'bg-[#1DB954]/10' : 'bg-[#15803D]/10'} px-3 py-2`}>
+                        <p className="text-[11px] font-semibold">Update signing: Release-signed</p>
+                        <p className={`text-[10px] ${mutedText}`}>
+                          Ready for seamless over-the-top updates
+                        </p>
                       </div>
                       <div className="flex gap-2 pt-1">
                         <button

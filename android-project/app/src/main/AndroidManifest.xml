@@ -16,6 +16,7 @@
         android:maxSdkVersion="32" />
 
     <application
+        android:name=".TeleTubeApp"
         android:allowBackup="false"
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"

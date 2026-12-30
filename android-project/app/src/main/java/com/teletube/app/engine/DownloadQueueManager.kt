@@ -10,7 +10,6 @@ import com.teletube.app.model.DownloadJobStatus
 import com.teletube.app.model.LocalRetentionPolicy
 import com.teletube.app.model.TelegramAuthState
 import com.teletube.app.storage.MediaStorage
-import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -200,7 +199,7 @@ object DownloadQueueManager {
         val stagingDir = MediaStorage.createStagingDir(context)
         try {
             val request = DownloadEngine.buildJobRequest(job, stagingDir)
-            YoutubeDL.getInstance().execute(request, job.id) { progress, etaSeconds, line ->
+            DownloadEngine.executeRequest(context, request, job.id) { progress, etaSeconds, line ->
                 val clean = line.lineSequence().lastOrNull()?.take(80).orEmpty()
                 updateJob(job.id) {
                     it.copy(
@@ -279,12 +278,17 @@ object DownloadQueueManager {
             _events.value = "Saved ${primary.fileName} · Open in Downloads"
         } catch (t: Throwable) {
             if (_jobs.value.firstOrNull { it.id == job.id }?.status in setOf(DownloadJobStatus.CANCELLED, DownloadJobStatus.PAUSED)) return
+            val info = DownloadEngine.classifyError(t)
             updateJob(job.id, persist = true) {
                 it.copy(
                     status = DownloadJobStatus.FAILED,
                     bytesPerSec = 0L,
-                    errorMessage = t.message ?: "Download failed.",
-                    statusLine = "Failed"
+                    errorMessage = if (info.likelyOutdated) {
+                        "Extraction engine looks outdated — open Search or Settings and tap Update Engine, then retry."
+                    } else {
+                        info.message
+                    },
+                    statusLine = if (info.likelyOutdated) "Update Engine & retry" else "Failed"
                 )
             }
         } finally {

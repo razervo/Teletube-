@@ -171,8 +171,11 @@ data class TelegramCloudChannelInfo(
 
 data class TelegramSearchState(
     val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
     val chatsLoaded: Boolean = false,
     val publicChannelsScanned: Int = 0,
+    val hasMore: Boolean = false,
+    val currentPage: Int = 1,
     val statusNote: String? = null,
     val errorMessage: String? = null,
     val results: List<TelegramMediaResult> = emptyList()
@@ -231,6 +234,7 @@ data class TelegramMediaResult(
     val dateEpochSeconds: Long,
     val isInSavedMessages: Boolean,
     val isPublicChannel: Boolean = false,
+    val isDocumentMedia: Boolean = false,
     val alreadyInLibrary: Boolean = false
 )
 

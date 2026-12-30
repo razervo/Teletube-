@@ -2,6 +2,7 @@ package com.teletube.app.engine
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -12,12 +13,59 @@ import com.teletube.app.model.AppUpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 
 object AppUpdateChecker {
+
+    enum class BuildSigningKind(val label: String, val detail: String) {
+        RELEASE_SIGNED(
+            label = "Release-signed",
+            detail = "Ready for seamless over-the-top updates"
+        ),
+        DEBUG_FALLBACK(
+            label = "Debug-signed fallback",
+            detail = "First release-signed APK needs one clean reinstall"
+        ),
+        UNKNOWN(
+            label = "Signing status unavailable",
+            detail = "Updates install over-the-top when signed with the same key"
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    fun detectSigningKind(context: Context): BuildSigningKind = runCatching {
+        val pm = context.packageManager
+        val pkgName = context.packageName
+        val rawCertBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo ?: return BuildSigningKind.UNKNOWN
+            val sigs = if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+            sigs?.firstOrNull()?.toByteArray()
+        } else {
+            val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES)
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return BuildSigningKind.UNKNOWN
+
+        val cert = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(rawCertBytes)) as? X509Certificate
+            ?: return BuildSigningKind.UNKNOWN
+        val subject = cert.subjectX500Principal?.name.orEmpty().lowercase()
+        when {
+            subject.contains("android debug") || subject.contains("o=android") -> BuildSigningKind.DEBUG_FALLBACK
+            subject.contains("cn=teletube") || subject.isNotBlank() -> BuildSigningKind.RELEASE_SIGNED
+            else -> BuildSigningKind.UNKNOWN
+        }
+    }.getOrDefault(BuildSigningKind.UNKNOWN)
 
     fun primaryAbi(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: "universal"
 

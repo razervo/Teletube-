@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.teletube.app.engine.AppUpdateChecker
 import com.teletube.app.model.AppUpdateState
 import com.teletube.app.model.EngineUpdateState
 import com.teletube.app.model.LocalRetentionPolicy
@@ -437,6 +438,30 @@ fun SettingsScreen(
         }
 
         Spacer(Modifier.height(10.dp))
+        val signingKind = uiState.buildSigningKind
+        val isDebugFallback = signingKind == AppUpdateChecker.BuildSigningKind.DEBUG_FALLBACK
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (isDebugFallback) MaterialTheme.colorScheme.error.copy(alpha = 0.09f) else accent.copy(alpha = 0.10f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Text(
+                    text = "Update signing: ${signingKind.label}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isDebugFallback) MaterialTheme.colorScheme.error else onBg
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = signingKind.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = muted
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
         val isUpdateBusy = uiState.appUpdateState is AppUpdateState.Checking ||
             uiState.appUpdateState is AppUpdateState.Downloading ||
             uiState.appUpdateState is AppUpdateState.Verifying
@@ -613,6 +638,12 @@ private fun AppUpdateStatusCard(
                     ) {
                         Text("Install Update")
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "If Android reports a conflicting signature, uninstall the old debug build once before installing.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = muted
+                    )
                 }
                 is AppUpdateState.PermissionRequired -> {
                     Text(

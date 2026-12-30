@@ -50,6 +50,7 @@ data class MainUiState(
     val engineState: EngineState = EngineState.Initializing,
     val engineUpdateState: EngineUpdateState = EngineUpdateState.IDLE,
     val engineUpdateMessage: String? = null,
+    val engineOutdatedPrompt: String? = null,
     // Unified Omnibox (Direct search + auto-detect links)
     val query: String = "",
     val isSearching: Boolean = false,
@@ -81,7 +82,8 @@ data class MainUiState(
     val wifiOnlyDownloads: Boolean = false,
     val maxConcurrentDownloads: Int = 2,
     val themePreference: ThemePreference = ThemePreference.DARK,
-    val appUpdateState: AppUpdateState = AppUpdateState.Idle
+    val appUpdateState: AppUpdateState = AppUpdateState.Idle,
+    val buildSigningKind: AppUpdateChecker.BuildSigningKind = AppUpdateChecker.BuildSigningKind.UNKNOWN
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -89,6 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = TeleTubePreferences(application)
     val playerController = TeleTubePlayerController(application)
     private var searchJob: Job? = null
+    private var pendingEngineRetry: (() -> Unit)? = null
 
     private val _uiState = MutableStateFlow(
         MainUiState(
@@ -100,7 +103,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             themePreference = prefs.getThemePreference(),
             folders = prefs.getFolders(),
             playlists = prefs.getPlaylists(),
-            rootManualOrder = prefs.getRootManualOrder()
+            rootManualOrder = prefs.getRootManualOrder(),
+            buildSigningKind = AppUpdateChecker.detectSigningKind(application)
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -195,12 +199,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val resultState = TdLibManager.searchAllSources(
                 query = trimmed,
                 filter = TelegramMediaFilter.ALL,
-                limitPerSource = 16
+                limitPerSource = 30,
+                page = 1,
+                existingResults = emptyList()
             )
             _uiState.update {
                 it.copy(
                     telegramSearchState = resultState,
                     telegramResults = resultState.results
+                )
+            }
+        }
+    }
+
+    fun loadMoreTelegramSearch() {
+        val cur = _uiState.value
+        val trimmed = cur.query.trim()
+        if (trimmed.isBlank() || isUrl(trimmed) || cur.telegramSearchState.isLoadingMore) return
+        val nextPage = cur.telegramSearchState.currentPage + 1
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    telegramSearchState = it.telegramSearchState.copy(
+                        isLoadingMore = true,
+                        errorMessage = null
+                    )
+                )
+            }
+            val beforeCount = cur.telegramResults.size
+            val resultState = TdLibManager.searchAllSources(
+                query = trimmed,
+                filter = TelegramMediaFilter.ALL,
+                limitPerSource = 30,
+                page = nextPage,
+                existingResults = cur.telegramResults
+            )
+            val addedCount = (resultState.results.size - beforeCount).coerceAtLeast(0)
+            _uiState.update {
+                it.copy(
+                    telegramSearchState = resultState,
+                    telegramResults = resultState.results,
+                    toastMessage = if (addedCount > 0) "Loaded $addedCount more Telegram match${if (addedCount == 1) "" else "es"}"
+                    else "No additional Telegram matches found"
                 )
             }
         }
@@ -216,7 +256,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isSearching = true,
                 savedResults = localMatches,
                 telegramSearchState = TelegramSearchState(isLoading = true),
-                errorMessage = null
+                errorMessage = null,
+                engineOutdatedPrompt = null
             )
         }
 
@@ -224,7 +265,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val resultState = TdLibManager.searchAllSources(
                 query = query,
                 filter = TelegramMediaFilter.ALL,
-                limitPerSource = 16
+                limitPerSource = 30,
+                page = 1,
+                existingResults = emptyList()
             )
             _uiState.update {
                 it.copy(
@@ -235,9 +278,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val webDeferred = viewModelScope.launch {
-            DownloadEngine.searchMedia(query, limit = 8)
-                .onSuccess { list -> _uiState.update { it.copy(webResults = list) } }
-                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+            DownloadEngine.searchMedia(query, limit = 10)
+                .onSuccess { list ->
+                    pendingEngineRetry = null
+                    _uiState.update { it.copy(webResults = list, engineOutdatedPrompt = null) }
+                }
+                .onFailure { err ->
+                    val info = DownloadEngine.classifyError(err)
+                    if (info.likelyOutdated) {
+                        pendingEngineRetry = {
+                            viewModelScope.launch { runUnifiedSearch(query) }
+                        }
+                        _uiState.update {
+                            it.copy(
+                                engineOutdatedPrompt = info.message,
+                                errorMessage = null
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(errorMessage = info.message) }
+                    }
+                }
         }
 
         tgDeferred.join()
@@ -247,9 +308,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openFormatPreview(url: String) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isSearching = true, errorMessage = null) }
+            _uiState.update { it.copy(isSearching = true, errorMessage = null, engineOutdatedPrompt = null) }
             DownloadEngine.analyzeUrl(url)
                 .onSuccess { preview ->
+                    pendingEngineRetry = null
                     val defaultFmt = preview.selectableFormats.firstOrNull {
                         it.preset == _uiState.value.defaultPreset
                     } ?: preview.selectableFormats.firstOrNull()
@@ -258,12 +320,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             isSearching = false,
                             preview = preview,
                             selectedFormat = defaultFmt,
-                            selectedPlaylistEntryIds = preview.playlistEntries.map { e -> e.id }.toSet()
+                            selectedPlaylistEntryIds = preview.playlistEntries.map { e -> e.id }.toSet(),
+                            engineOutdatedPrompt = null
                         )
                     }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(isSearching = false, errorMessage = err.message ?: "Unable to load details.") }
+                    val info = DownloadEngine.classifyError(err)
+                    if (info.likelyOutdated) {
+                        pendingEngineRetry = { openFormatPreview(url) }
+                        _uiState.update {
+                            it.copy(
+                                isSearching = false,
+                                engineOutdatedPrompt = info.message,
+                                errorMessage = null
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isSearching = false,
+                                errorMessage = info.message
+                            )
+                        }
+                    }
                 }
         }
     }
@@ -324,7 +404,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     playerController.playItem(item, listOf(item), isOnlinePreview = true)
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(errorMessage = err.message ?: "Unable to stream preview.") }
+                    val info = DownloadEngine.classifyError(err)
+                    if (info.likelyOutdated) {
+                        pendingEngineRetry = {
+                            previewOnlineYoutube(url, title, audioOnly, durationSec, thumbnailUrl)
+                        }
+                        _uiState.update { it.copy(engineOutdatedPrompt = info.message, errorMessage = null) }
+                    } else {
+                        _uiState.update { it.copy(errorMessage = info.message) }
+                    }
                 }
         }
     }
@@ -835,10 +923,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateExtractorEngine() {
+        updateExtractorEngineInternal(retryPending = false)
+    }
+
+    fun updateExtractorEngineAndRetry() {
+        updateExtractorEngineInternal(retryPending = true)
+    }
+
+    private fun updateExtractorEngineInternal(retryPending: Boolean) {
         viewModelScope.launch {
-            _uiState.update { it.copy(engineUpdateState = EngineUpdateState.UPDATING) }
+            _uiState.update {
+                it.copy(
+                    engineUpdateState = EngineUpdateState.UPDATING,
+                    engineUpdateMessage = "Updating extraction engine…"
+                )
+            }
             val (status, msg) = DownloadEngine.updateEngine(getApplication())
-            _uiState.update { it.copy(engineUpdateState = status, engineUpdateMessage = msg) }
+            val refreshedState = DownloadEngine.initialize(getApplication())
+            val succeeded = status == EngineUpdateState.UPDATED ||
+                status == EngineUpdateState.ALREADY_UP_TO_DATE
+            _uiState.update {
+                it.copy(
+                    engineState = refreshedState,
+                    engineUpdateState = status,
+                    engineUpdateMessage = msg,
+                    engineOutdatedPrompt = if (succeeded) null else it.engineOutdatedPrompt,
+                    toastMessage = msg
+                )
+            }
+            if (retryPending && succeeded) {
+                val action = pendingEngineRetry
+                pendingEngineRetry = null
+                action?.invoke()
+            }
         }
     }
 
