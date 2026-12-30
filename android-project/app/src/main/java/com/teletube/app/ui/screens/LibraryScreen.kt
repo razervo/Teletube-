@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInNew
@@ -48,11 +49,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,12 +65,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.teletube.app.model.DeleteScope
 import com.teletube.app.model.FolderSortMode
 import com.teletube.app.model.LibraryEntry
 import com.teletube.app.model.LibraryViewMode
 import com.teletube.app.model.MediaFolder
 import com.teletube.app.ui.MainUiState
+import com.teletube.app.ui.components.AddToPlaylistSheet
 import com.teletube.app.ui.components.ArtworkThumb
+import com.teletube.app.ui.components.DeleteMediaDialog
+import com.teletube.app.ui.components.MoveToFolderSheet
+import com.teletube.app.ui.components.RenameMediaDialog
 import com.teletube.app.ui.components.dragReorderItem
 import com.teletube.app.ui.components.formatFileBytes
 import com.teletube.app.ui.components.rememberDragReorderState
@@ -100,7 +104,8 @@ fun LibraryScreen(
     onUploadToSavedMessages: (LibraryEntry.MediaFile) -> Unit,
     onOpenInTelegram: (LibraryEntry.MediaFile) -> Unit,
     onShareItem: (LibraryEntry.MediaFile) -> Unit,
-    onDeleteItem: (LibraryEntry.MediaFile) -> Unit,
+    onRenameItem: (LibraryEntry.MediaFile, String) -> Unit,
+    onDeleteItemWithScope: (LibraryEntry.MediaFile, DeleteScope) -> Unit,
     onNavigateToPlayer: () -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -108,8 +113,8 @@ fun LibraryScreen(
     var showSearch by remember { mutableStateOf(false) }
     var moveSheetItem by remember { mutableStateOf<LibraryEntry.MediaFile?>(null) }
     var playlistSheetItem by remember { mutableStateOf<LibraryEntry.MediaFile?>(null) }
-    var quickCreateMode by remember { mutableStateOf<String?>(null) } // "folder" or "playlist"
-    var quickCreateName by remember { mutableStateOf("") }
+    var renameDialogItem by remember { mutableStateOf<LibraryEntry.MediaFile?>(null) }
+    var deleteDialogItem by remember { mutableStateOf<LibraryEntry.MediaFile?>(null) }
 
     val onBg = MaterialTheme.colorScheme.onBackground
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -209,7 +214,8 @@ fun LibraryScreen(
                 onUpload = onUploadToSavedMessages,
                 onOpenInTelegram = onOpenInTelegram,
                 onShare = onShareItem,
-                onDelete = onDeleteItem
+                onRename = { renameDialogItem = it },
+                onDelete = { deleteDialogItem = it }
             )
         } else {
             PlaylistsSection(
@@ -256,197 +262,40 @@ fun LibraryScreen(
         )
     }
 
-    // Dedicated scrollable "Move to Folder" sheet (shows ALL folders + Root + New)
     moveSheetItem?.let { target ->
-        ModalBottomSheet(
-            onDismissRequest = { moveSheetItem = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 26.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Move to Folder", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = {
-                        quickCreateName = ""
-                        quickCreateMode = "folder"
-                    }) {
-                        Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("New Folder")
-                    }
-                }
-                Text(
-                    target.name.substringBeforeLast('.'),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(10.dp))
-                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                    item {
-                        val isRoot = target.folderId == null
-                        PickerRow(
-                            label = "Downloads Root",
-                            selected = isRoot,
-                            icon = { Icon(Icons.Outlined.Folder, null, tint = if (isRoot) accent else muted) },
-                            onClick = {
-                                onMoveItemToFolder(target.id, null)
-                                moveSheetItem = null
-                            }
-                        )
-                    }
-                    items(uiState.folders, key = { it.id }) { folder ->
-                        val selected = target.folderId == folder.id
-                        PickerRow(
-                            label = folder.name,
-                            selected = selected,
-                            icon = { Icon(Icons.Outlined.Folder, null, tint = if (selected) accent else muted) },
-                            onClick = {
-                                onMoveItemToFolder(target.id, folder.id)
-                                moveSheetItem = null
-                            }
-                        )
-                    }
-                }
-            }
-        }
+        MoveToFolderSheet(
+            item = target,
+            folders = uiState.folders,
+            onDismiss = { moveSheetItem = null },
+            onSelectFolder = { folderId -> onMoveItemToFolder(target.id, folderId) },
+            onCreateFolder = { name -> onCreateFolder(name, uiState.currentFolderId) }
+        )
     }
 
-    // Dedicated scrollable "Add to Playlist" sheet (shows ALL playlists + New)
     playlistSheetItem?.let { target ->
-        ModalBottomSheet(
-            onDismissRequest = { playlistSheetItem = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 26.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Add to Playlist", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = {
-                        quickCreateName = ""
-                        quickCreateMode = "playlist"
-                    }) {
-                        Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("New Playlist")
-                    }
-                }
-                Text(
-                    target.name.substringBeforeLast('.'),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(10.dp))
-                if (uiState.playlists.isEmpty()) {
-                    Text("No playlists yet. Tap \"New Playlist\" to create one.", style = MaterialTheme.typography.bodySmall, color = muted)
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        items(uiState.playlists, key = { it.id }) { pl ->
-                            val alreadyIn = pl.trackIds.contains(target.id)
-                            PickerRow(
-                                label = "${pl.name} (${pl.trackIds.size})",
-                                selected = alreadyIn,
-                                icon = { Icon(Icons.Outlined.PlaylistPlay, null, tint = if (alreadyIn) accent else muted) },
-                                onClick = {
-                                    onAddTrackToPlaylist(pl.id, target.id)
-                                    playlistSheetItem = null
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (quickCreateMode != null) {
-        val isFolder = quickCreateMode == "folder"
-        AlertDialog(
-            onDismissRequest = { quickCreateMode = null },
-            containerColor = surface,
-            title = { Text(if (isFolder) "New Folder" else "New Playlist") },
-            text = {
-                OutlinedTextField(
-                    value = quickCreateName,
-                    onValueChange = { quickCreateName = it },
-                    placeholder = { Text(if (isFolder) "Folder name" else "Playlist name") },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (isFolder) {
-                            val newId = onCreateFolder(quickCreateName, uiState.currentFolderId)
-                            if (newId != null && moveSheetItem != null) {
-                                onMoveItemToFolder(moveSheetItem!!.id, newId)
-                                moveSheetItem = null
-                            }
-                        } else {
-                            val newId = onCreatePlaylist(quickCreateName)
-                            if (newId != null && playlistSheetItem != null) {
-                                onAddTrackToPlaylist(newId, playlistSheetItem!!.id)
-                                playlistSheetItem = null
-                            }
-                        }
-                        quickCreateMode = null
-                    }
-                ) { Text("Create") }
-            },
-            dismissButton = {
-                TextButton(onClick = { quickCreateMode = null }) { Text("Cancel", color = muted) }
-            }
+        AddToPlaylistSheet(
+            item = target,
+            playlists = uiState.playlists,
+            onDismiss = { playlistSheetItem = null },
+            onSelectPlaylist = { playlistId -> onAddTrackToPlaylist(playlistId, target.id) },
+            onCreatePlaylist = onCreatePlaylist
         )
     }
-}
 
-@Composable
-private fun PickerRow(
-    label: String,
-    selected: Boolean,
-    icon: @Composable () -> Unit,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 8.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        icon()
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.weight(1f)
+    renameDialogItem?.let { target ->
+        RenameMediaDialog(
+            item = target,
+            onDismiss = { renameDialogItem = null },
+            onConfirmRename = { newBase -> onRenameItem(target, newBase) }
         )
-        if (selected) {
-            Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
-        }
+    }
+
+    deleteDialogItem?.let { target ->
+        DeleteMediaDialog(
+            item = target,
+            onDismiss = { deleteDialogItem = null },
+            onConfirmDelete = { scope -> onDeleteItemWithScope(target, scope) }
+        )
     }
 }
 
@@ -465,6 +314,7 @@ private fun FoldersSection(
     onUpload: (LibraryEntry.MediaFile) -> Unit,
     onOpenInTelegram: (LibraryEntry.MediaFile) -> Unit,
     onShare: (LibraryEntry.MediaFile) -> Unit,
+    onRename: (LibraryEntry.MediaFile) -> Unit,
     onDelete: (LibraryEntry.MediaFile) -> Unit
 ) {
     val onBg = MaterialTheme.colorScheme.onBackground
@@ -628,6 +478,7 @@ private fun FoldersSection(
                 ArtworkThumb(
                     title = item.name.substringBeforeLast('.'),
                     thumbnailUrl = item.thumbnailUrl,
+                    miniThumbnailBase64 = item.miniThumbnailBase64,
                     isVideo = item.isVideo,
                     size = 44.dp
                 )
@@ -643,6 +494,7 @@ private fun FoldersSection(
                     )
                     Text(
                         listOfNotNull(
+                            item.albumName,
                             item.extension.uppercase(),
                             formatFileBytes(item.sizeBytes).takeIf { item.sizeBytes > 0L },
                             if (item.telegramRecord != null) "TeleTube Cloud" else "On Device"
@@ -688,6 +540,14 @@ private fun FoldersSection(
                             onClick = {
                                 menuOpen = false
                                 onOpenPlaylistSheet(item)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename File…") },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                            onClick = {
+                                menuOpen = false
+                                onRename(item)
                             }
                         )
                         DropdownMenuItem(
@@ -826,6 +686,7 @@ private fun PlaylistsSection(
                     ArtworkThumb(
                         title = track.name.substringBeforeLast('.'),
                         thumbnailUrl = track.thumbnailUrl,
+                        miniThumbnailBase64 = track.miniThumbnailBase64,
                         isVideo = track.isVideo,
                         size = 40.dp
                     )

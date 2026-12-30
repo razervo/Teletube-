@@ -60,6 +60,8 @@ import com.teletube.app.model.TelegramAuthState
 fun AuthGateScreen(
     authState: TelegramAuthState,
     isAddingAccount: Boolean = false,
+    isSubmitting: Boolean = false,
+    submittingLabel: String? = null,
     onCancelAddAccount: () -> Unit = {},
     onSubmitPhone: (String) -> Unit,
     onSubmitOtp: (String) -> Unit,
@@ -206,6 +208,7 @@ fun AuthGateScreen(
                         Spacer(Modifier.height(16.dp))
                         Button(
                             onClick = { onSubmitPhone(phone) },
+                            enabled = !isSubmitting && phone.trim().length >= 7,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp),
@@ -215,7 +218,13 @@ fun AuthGateScreen(
                                 contentColor = onPrimary
                             )
                         ) {
-                            Text("Continue", fontWeight = FontWeight.SemiBold)
+                            if (isSubmitting) {
+                                CircularProgressIndicator(color = onPrimary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(submittingLabel ?: "Sending code…", fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Text("Continue", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
 
@@ -300,7 +309,7 @@ fun AuthGateScreen(
                         Spacer(Modifier.height(18.dp))
                         Button(
                             onClick = { onSubmitOtp(otp) },
-                            enabled = otp.length >= 4,
+                            enabled = !isSubmitting && otp.length >= 4,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp),
@@ -310,7 +319,13 @@ fun AuthGateScreen(
                                 contentColor = onPrimary
                             )
                         ) {
-                            Text("Verify & Enter", fontWeight = FontWeight.SemiBold)
+                            if (isSubmitting) {
+                                CircularProgressIndicator(color = onPrimary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(submittingLabel ?: "Verifying…", fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Text("Verify & Enter", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(
@@ -360,6 +375,7 @@ fun AuthGateScreen(
                         Spacer(Modifier.height(16.dp))
                         Button(
                             onClick = { onSubmitTwoFactor(password) },
+                            enabled = !isSubmitting && password.isNotEmpty(),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp),
@@ -369,7 +385,13 @@ fun AuthGateScreen(
                                 contentColor = onPrimary
                             )
                         ) {
-                            Text("Unlock TeleTube", fontWeight = FontWeight.SemiBold)
+                            if (isSubmitting) {
+                                CircularProgressIndicator(color = onPrimary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(submittingLabel ?: "Unlocking…", fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Text("Unlock TeleTube", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
 

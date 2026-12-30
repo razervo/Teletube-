@@ -9,6 +9,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaController
@@ -42,7 +43,17 @@ class TeleTubePlayerController(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private val fastLoadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            /* minBufferMs = */ 10_000,
+            /* maxBufferMs = */ 30_000,
+            /* bufferForPlaybackMs = */ 1_000,
+            /* bufferForPlaybackAfterRebufferMs = */ 2_000
+        )
+        .build()
+
     val player: ExoPlayer = ExoPlayer.Builder(appContext)
+        .setLoadControl(fastLoadControl)
         .setMediaSourceFactory(
             DefaultMediaSourceFactory { TeleTubeRoutingDataSource(appContext) }
         )
@@ -94,15 +105,21 @@ class TeleTubePlayerController(context: Context) {
 
         scope.launch {
             while (true) {
-                if (player.isPlaying) {
+                val endAt = _state.value.sleepTimerEndsAtMs
+                if (endAt != null && System.currentTimeMillis() >= endAt) {
+                    player.pause()
+                    _state.update { it.copy(sleepTimerMinutes = null, sleepTimerEndsAtMs = null) }
+                }
+                if (player.isPlaying || _state.value.isBuffering) {
                     _state.update {
                         it.copy(
                             positionMs = player.currentPosition.coerceAtLeast(0L),
+                            bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
                             durationMs = player.duration.coerceAtLeast(0L)
                         )
                     }
                 }
-                delay(350L)
+                delay(300L)
             }
         }
     }
@@ -148,11 +165,13 @@ class TeleTubePlayerController(context: Context) {
 
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(cleanTitle)
+            .setAlbumTitle(item.albumName)
             .setArtist(
                 when {
                     !item.sourceChannelTitle.isNullOrBlank() -> item.sourceChannelTitle
+                    !item.albumName.isNullOrBlank() -> item.albumName
                     isOnlinePreview -> "Online preview"
-                    streamingCloud -> "Telegram Saved Messages"
+                    streamingCloud -> "TeleTube Cloud"
                     else -> "TeleTube Library"
                 }
             )
@@ -263,6 +282,40 @@ class TeleTubePlayerController(context: Context) {
     fun setPlaybackSpeed(speed: Float) {
         player.setPlaybackSpeed(speed)
         _state.update { it.copy(playbackSpeed = speed) }
+    }
+
+    fun setSleepTimer(minutes: Int?) {
+        if (minutes == null || minutes <= 0) {
+            _state.update { it.copy(sleepTimerMinutes = null, sleepTimerEndsAtMs = null) }
+        } else {
+            _state.update {
+                it.copy(
+                    sleepTimerMinutes = minutes,
+                    sleepTimerEndsAtMs = System.currentTimeMillis() + minutes * 60_000L
+                )
+            }
+        }
+    }
+
+    fun updateItemAfterRename(oldId: String, updated: LibraryEntry.MediaFile) {
+        _state.update { cur ->
+            val newQueue = cur.queue.map { if (it.id == oldId) updated else it }
+            val newCurrent = if (cur.currentItem?.id == oldId) updated else cur.currentItem
+            cur.copy(currentItem = newCurrent, queue = newQueue)
+        }
+    }
+
+    fun removeItemFromState(itemId: String) {
+        _state.update { cur ->
+            val newQueue = cur.queue.filterNot { it.id == itemId }
+            if (cur.currentItem?.id == itemId) {
+                player.stop()
+                cur.copy(currentItem = null, queue = newQueue, currentIndex = -1, isPlaying = false, positionMs = 0L, durationMs = 0L)
+            } else {
+                val newIdx = cur.currentItem?.let { c -> newQueue.indexOfFirst { it.id == c.id } } ?: -1
+                cur.copy(queue = newQueue, currentIndex = newIdx)
+            }
+        }
     }
 
     fun setFullscreen(fullscreen: Boolean) {

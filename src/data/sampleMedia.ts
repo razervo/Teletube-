@@ -8,6 +8,26 @@ export type LibraryViewMode = 'FOLDERS' | 'PLAYLISTS';
 export type FolderSortMode = 'MANUAL' | 'NEWEST' | 'NAME' | 'SIZE';
 export type DownloadJobSource = 'YOUTUBE_LINK' | 'TELEGRAM_MEDIA' | 'TELEGRAM_UPLOAD';
 export type DownloadJobStatus = 'QUEUED' | 'RUNNING' | 'PAUSED' | 'VERIFYING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+export type UnifiedSearchFilter = 'ALL' | 'TOP_MATCH' | 'AUDIO' | 'VIDEO' | 'TELEGRAM' | 'YOUTUBE' | 'LIBRARY';
+export type DeleteScope = 'LOCAL' | 'CLOUD' | 'BOTH';
+
+export const UNIFIED_SEARCH_FILTERS: { id: UnifiedSearchFilter; label: string }[] = [
+  { id: 'ALL', label: 'All' },
+  { id: 'TOP_MATCH', label: 'Top Match' },
+  { id: 'AUDIO', label: 'Audio' },
+  { id: 'VIDEO', label: 'Video' },
+  { id: 'TELEGRAM', label: 'Telegram' },
+  { id: 'YOUTUBE', label: 'YouTube' },
+  { id: 'LIBRARY', label: 'Library' },
+];
+
+export function sanitizeFolderName(raw: string): string {
+  return raw
+    .replace(/[\\/:*?"<>|]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64) || 'Playlist';
+}
 
 export interface OutputPreset {
   id: string;
@@ -92,6 +112,7 @@ export interface LibraryFileItem {
   isCloudOnly?: boolean;
   isOnlinePreview?: boolean;
   sourceLabel?: string;
+  albumName?: string;
   displayPath?: string;
   cloudChannelTitle?: string;
   telegramPostUrl?: string;
@@ -119,6 +140,8 @@ export interface DownloadJob {
   errorMessage?: string;
   targetFolderId: string | null;
   targetPlaylistId: string | null;
+  subfolderName?: string;
+  albumName?: string;
   linkedItemId?: string;
   completedAt?: number;
 }

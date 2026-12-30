@@ -121,6 +121,8 @@ class MainActivity : ComponentActivity() {
                     AuthGateScreen(
                         authState = telegramAuth,
                         isAddingAccount = isAddingAccount,
+                        isSubmitting = uiState.authSubmitting,
+                        submittingLabel = uiState.authSubmittingLabel,
                         onCancelAddAccount = viewModel::cancelAddAccount,
                         onSubmitPhone = viewModel::submitPhone,
                         onSubmitOtp = viewModel::submitOtp,
@@ -210,6 +212,7 @@ class MainActivity : ComponentActivity() {
                                     uiState = uiState,
                                     downloadJobs = downloadJobs,
                                     onQueryChanged = viewModel::onQueryChanged,
+                                    onSearchFilterSelected = viewModel::onSearchFilterSelected,
                                     onSubmitOmnibox = viewModel::submitOmnibox,
                                     onRetryTelegramSearch = viewModel::retryTelegramSearch,
                                     onLoadMoreTelegram = viewModel::loadMoreTelegramSearch,
@@ -255,16 +258,19 @@ class MainActivity : ComponentActivity() {
                                     onUploadToSavedMessages = viewModel::uploadItemToSavedMessages,
                                     onOpenInTelegram = viewModel::openItemInTelegram,
                                     onShareItem = viewModel::shareMediaItem,
-                                    onDeleteItem = viewModel::deleteMediaItem,
+                                    onRenameItem = viewModel::renameMediaItem,
+                                    onDeleteItemWithScope = viewModel::deleteMediaItemWithScope,
                                     onNavigateToPlayer = { currentTab = AppDestination.PLAYER }
                                 )
                                 AppDestination.DOWNLOADS -> DownloadsScreen(
                                     jobs = downloadJobs,
+                                    libraryItems = uiState.allItems,
                                     onPause = viewModel::pauseJob,
                                     onResume = viewModel::resumeJob,
                                     onCancel = viewModel::cancelJob,
                                     onRetry = viewModel::retryJob,
                                     onRemove = viewModel::removeDownloadJob,
+                                    onDeleteItemWithScope = viewModel::deleteMediaItemWithScope,
                                     onClearCompleted = viewModel::clearCompletedJobs,
                                     onPlayJob = { job ->
                                         viewModel.playDownloadedJob(job)
@@ -280,6 +286,8 @@ class MainActivity : ComponentActivity() {
                                     player = viewModel.playerController.player,
                                     state = playbackState,
                                     recentItems = uiState.allItems,
+                                    playlists = uiState.playlists,
+                                    folders = uiState.folders,
                                     onPlayItem = { item, queue -> viewModel.playerController.playItem(item, queue) },
                                     onTogglePlay = { viewModel.playerController.togglePlayPause() },
                                     onSeek = { viewModel.playerController.seekTo(it) },
@@ -289,8 +297,16 @@ class MainActivity : ComponentActivity() {
                                     onToggleShuffle = { viewModel.playerController.toggleShuffle() },
                                     onCycleRepeat = { viewModel.playerController.cycleRepeatMode() },
                                     onSetSpeed = { viewModel.playerController.setPlaybackSpeed(it) },
+                                    onSetSleepTimer = { viewModel.playerController.setSleepTimer(it) },
                                     onReorderQueue = { from, to -> viewModel.playerController.reorderQueue(from, to) },
                                     onRemoveFromQueue = { idx -> viewModel.playerController.removeFromQueue(idx) },
+                                    onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
+                                    onCreatePlaylist = viewModel::createPlaylist,
+                                    onMoveItemToFolder = viewModel::moveItemToFolder,
+                                    onCreateFolder = { name -> viewModel.createFolder(name, uiState.currentFolderId) },
+                                    onRenameItem = viewModel::renameMediaItem,
+                                    onDeleteItemWithScope = viewModel::deleteMediaItemWithScope,
+                                    onShareItem = viewModel::shareMediaItem,
                                     onToggleFullscreen = { viewModel.setVideoFullscreen(!playbackState.isFullscreenVideo) },
                                     onEnterPip = { enterVideoPipMode() },
                                     onDismissError = { viewModel.playerController.clearError() }

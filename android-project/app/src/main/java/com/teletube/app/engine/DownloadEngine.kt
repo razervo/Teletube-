@@ -35,8 +35,29 @@ object DownloadEngine {
         val initFailed: Boolean
     )
 
+    data class ProgressSnapshot(
+        val percent: Float,
+        val bytesDownloaded: Long,
+        val totalBytes: Long,
+        val bytesPerSec: Long,
+        val etaSeconds: Long,
+        val phaseLine: String
+    )
+
+    private data class CacheEntry<T>(val value: T, val expiresAtMs: Long)
+
+    private const val ACTIVE_SEARCH_PROCESS_ID = "teletube_active_search"
+    private const val SEARCH_CACHE_TTL_MS = 5 * 60 * 1000L
+    private const val STREAM_CACHE_TTL_MS = 10 * 60 * 1000L
+
     private val playlistProgressRegex =
         Regex("""Downloading (?:item|video) (\d+) of (\d+)""", RegexOption.IGNORE_CASE)
+    private val stdProgressRegex =
+        Regex("""\[download]\s+([\d.]+)%\s+of\s+~?([\d.]+)\s*([KMG]?i?B)(?:\s+at\s+([\d.]+)\s*([KMG]?i?B)/s)?(?:\s+ETA\s+(\d+:\d+(?::\d+)?))?""", RegexOption.IGNORE_CASE)
+
+    private val searchCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry<List<SearchResult>>>()
+    private val previewCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry<MediaPreview>>()
+    private val streamUrlCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry<String>>()
 
     private val initMutex = Mutex()
     private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -245,20 +266,34 @@ object DownloadEngine {
         }
     }
 
+    fun cancelActiveSearch() {
+        runCatching {
+            YoutubeDL.getInstance().destroyProcessById(ACTIVE_SEARCH_PROCESS_ID)
+        }
+    }
+
     /**
      * Resolves full preview metadata INCLUDING direct online stream URLs and selectable file/format options
      * (MP3/M4A/MP4 resolutions with estimated file sizes) plus playlist entries for individual selection.
+     * Uses a short-lived memory cache and pre-populates the direct stream cache for instant preview playback.
      */
     suspend fun analyzeUrl(url: String): Result<MediaPreview> = withContext(Dispatchers.IO) {
         val trimmed = url.trim()
+        previewCache[trimmed]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let {
+            return@withContext Result.success(it.value)
+        }
         if (SpotifyMetadataResolver.isSpotifyUrl(trimmed)) {
-            return@withContext SpotifyMetadataResolver.resolve(trimmed)
+            return@withContext SpotifyMetadataResolver.resolve(trimmed).also { res ->
+                res.getOrNull()?.let { cachePreview(trimmed, it) }
+            }
         }
 
         runCatching {
             val request = YoutubeDLRequest(trimmed).apply {
                 addOption("--dump-single-json")
                 addOption("--no-warnings")
+                addOption("--no-check-certificates")
+                addOption("--socket-timeout", "12")
                 addOption("--flat-playlist")
             }
             val response = executeWithInitRetry { YoutubeDL.getInstance().execute(request) }
@@ -309,42 +344,83 @@ object DownloadEngine {
                 directAudioUrl = directAudioStream,
                 selectableFormats = selectableFormats,
                 playlistEntries = playlistEntries
-            )
+            ).also { preview ->
+                cachePreview(trimmed, preview)
+            }
+        }
+    }
+
+    private fun cachePreview(url: String, preview: MediaPreview) {
+        val now = System.currentTimeMillis()
+        if (previewCache.size > 24) previewCache.clear()
+        previewCache[url] = CacheEntry(preview, now + SEARCH_CACHE_TTL_MS)
+        preview.directStreamUrl?.takeIf { it.startsWith("http") }?.let {
+            streamUrlCache["$url|video"] = CacheEntry(it, now + STREAM_CACHE_TTL_MS)
+        }
+        preview.directAudioUrl?.takeIf { it.startsWith("http") }?.let {
+            streamUrlCache["$url|audio"] = CacheEntry(it, now + STREAM_CACHE_TTL_MS)
         }
     }
 
     /**
-     * Resolves a direct online preview URL on demand when the user taps Preview on any search result.
+     * Resolves a direct online preview URL with in-memory caching so tapping Preview
+     * reuses URLs already fetched during search/preview instead of running a second lookup.
      */
     suspend fun resolveDirectStream(url: String, audioOnly: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
+            val trimmed = url.trim()
+            val cacheKey = "$trimmed|${if (audioOnly) "audio" else "video"}"
+            streamUrlCache[cacheKey]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let {
+                return@withContext Result.success(it.value)
+            }
+            previewCache[trimmed]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.value?.let { cached ->
+                val direct = if (audioOnly) cached.directAudioUrl else cached.directStreamUrl
+                if (!direct.isNullOrBlank()) {
+                    streamUrlCache[cacheKey] = CacheEntry(direct, System.currentTimeMillis() + STREAM_CACHE_TTL_MS)
+                    return@withContext Result.success(direct)
+                }
+            }
             runCatching {
-                val selector = if (audioOnly) "bestaudio[ext=m4a]/bestaudio" else "best[ext=mp4][height<=720]/best"
-                val request = YoutubeDLRequest(url.trim()).apply {
+                val selector = if (audioOnly) "bestaudio[ext=m4a]/bestaudio" else "best[ext=mp4][height<=720]/best[height<=720]/best"
+                val request = YoutubeDLRequest(trimmed).apply {
                     addOption("-g")
                     addOption("-f", selector)
                     addOption("--no-playlist")
                     addOption("--no-warnings")
+                    addOption("--no-check-certificates")
+                    addOption("--socket-timeout", "10")
                 }
                 val out = executeWithInitRetry { YoutubeDL.getInstance().execute(request) }.out.trim()
                 val firstLine = out.lineSequence().firstOrNull { it.startsWith("http") }
                 require(!firstLine.isNullOrBlank()) { "Unable to open online preview stream." }
+                if (streamUrlCache.size > 36) streamUrlCache.clear()
+                streamUrlCache[cacheKey] = CacheEntry(firstLine, System.currentTimeMillis() + STREAM_CACHE_TTL_MS)
                 firstLine
             }
         }
 
-    suspend fun searchMedia(query: String, limit: Int = 5): Result<List<SearchResult>> =
+    suspend fun searchMedia(query: String, limit: Int = 10): Result<List<SearchResult>> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val trimmed = query.trim()
-                require(trimmed.isNotBlank()) { "Enter a song or video name to search." }
+            val trimmed = query.trim()
+            if (trimmed.isBlank()) return@withContext Result.failure(IllegalArgumentException("Enter a song or video name to search."))
+            val cacheKey = "${trimmed.lowercase()}|$limit"
+            searchCache[cacheKey]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let {
+                return@withContext Result.success(it.value)
+            }
 
+            cancelActiveSearch()
+
+            runCatching {
                 val request = YoutubeDLRequest("ytsearch$limit:$trimmed").apply {
                     addOption("--dump-single-json")
                     addOption("--flat-playlist")
                     addOption("--no-warnings")
+                    addOption("--no-check-certificates")
+                    addOption("--socket-timeout", "10")
                 }
-                val response = executeWithInitRetry { YoutubeDL.getInstance().execute(request) }
+                val response = executeWithInitRetry {
+                    YoutubeDL.getInstance().execute(request, ACTIVE_SEARCH_PROCESS_ID)
+                }
                 val raw = response.out.trim()
                 val jsonStart = raw.indexOf('{')
                 if (jsonStart < 0) return@runCatching emptyList()
@@ -381,12 +457,18 @@ object DownloadEngine {
                         url = rawUrl
                     )
                 }
+                if (searchCache.size > 24) searchCache.clear()
+                searchCache[cacheKey] = CacheEntry(results, System.currentTimeMillis() + SEARCH_CACHE_TTL_MS)
                 results
             }
         }
 
     fun buildJobRequest(job: DownloadJob, outputDir: File): YoutubeDLRequest {
-        val outputTemplate = "${outputDir.absolutePath}/%(title).120B.%(ext)s"
+        val numberPrefix = job.playlistIndex?.takeIf { it > 0 }?.let { idx ->
+            val padWidth = if ((job.playlistTotal ?: 0) >= 100) 3 else 2
+            "${idx.toString().padStart(padWidth, '0')} - "
+        }.orEmpty()
+        val outputTemplate = "${outputDir.absolutePath}/${numberPrefix}%(title).110B.%(ext)s"
         val target = job.spotifyTrack?.let { track ->
             val q = if (job.isVideo) track.videoSearchQuery else track.searchQuery
             "ytsearch1:$q"
@@ -395,6 +477,15 @@ object DownloadEngine {
         return YoutubeDLRequest(target).apply {
             addOption("--no-mtime")
             addOption("--no-playlist")
+            addOption("--newline")
+            addOption("--progress")
+            addOption("--progress-template", "download:TTPROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress._percent_str)s")
+            addOption("--concurrent-fragments", "4")
+            addOption("--buffer-size", "16K")
+            addOption("--socket-timeout", "15")
+            addOption("--no-check-certificates")
+            addOption("--retries", "3")
+            addOption("--fragment-retries", "3")
             addOption("-o", outputTemplate)
 
             if (!job.customFormatId.isNullOrBlank()) {
@@ -419,10 +510,113 @@ object DownloadEngine {
                 addOption("--add-metadata")
             }
 
+            // Playlist name = album metadata + track number tag for clean player grouping
+            val album = job.albumName?.trim()?.takeIf { it.isNotBlank() }
+            if (album != null) {
+                val safeAlbum = album.replace("\"", "'")
+                val trackMeta = job.playlistIndex?.takeIf { it > 0 }?.let { idx ->
+                    val tot = job.playlistTotal?.takeIf { it >= idx }
+                    if (tot != null) " -metadata track=$idx/$tot" else " -metadata track=$idx"
+                }.orEmpty()
+                addOption("--postprocessor-args", "ffmpeg:-metadata album=\"$safeAlbum\"$trackMeta")
+            }
+
             if (job.useAria2c) {
                 addOption("--downloader", "libaria2c.so")
-                addOption("--downloader-args", "aria2c:-x 4 -s 4 -k 1M")
+                addOption("--downloader-args", "aria2c:-x 8 -s 8 -k 1M --file-allocation=none")
             }
+        }
+    }
+
+    fun parseProgressLine(line: String, fallbackPercent: Float, fallbackEta: Long): ProgressSnapshot? {
+        val trimmed = line.trim()
+        if (trimmed.isBlank()) return null
+
+        if (trimmed.startsWith("TTPROG|")) {
+            val parts = trimmed.split('|')
+            if (parts.size >= 7) {
+                val dl = parts[1].toDoubleOrNull()?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val totalExact = parts[2].toDoubleOrNull()?.toLong()?.takeIf { it > 0L }
+                val totalEst = parts[3].toDoubleOrNull()?.toLong()?.takeIf { it > 0L }
+                val total = totalExact ?: totalEst ?: 0L
+                val speed = parts[4].toDoubleOrNull()?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val eta = parts[5].toDoubleOrNull()?.toLong()?.takeIf { it >= 0L } ?: fallbackEta
+                val pctFromStr = parts[6].replace("%", "").trim().toFloatOrNull()
+                val pct = when {
+                    pctFromStr != null -> pctFromStr
+                    total > 0L -> (dl * 100f / total)
+                    else -> fallbackPercent
+                }.coerceIn(0f, 100f)
+                return ProgressSnapshot(
+                    percent = pct,
+                    bytesDownloaded = dl,
+                    totalBytes = total,
+                    bytesPerSec = speed,
+                    etaSeconds = eta,
+                    phaseLine = if (pct >= 99.5f) "Finalizing file…" else "Downloading · ${pct.toInt()}%"
+                )
+            }
+        }
+
+        val m = stdProgressRegex.find(trimmed)
+        if (m != null) {
+            val pct = m.groupValues[1].toFloatOrNull()?.coerceIn(0f, 100f) ?: fallbackPercent
+            val total = parseUnitBytes(m.groupValues[2], m.groupValues[3])
+            val dl = if (total > 0L) (total * (pct / 100f)).toLong() else 0L
+            val speed = if (m.groupValues[4].isNotBlank()) parseUnitBytes(m.groupValues[4], m.groupValues[5]) else 0L
+            val eta = parseEtaClock(m.groupValues[6]).takeIf { it >= 0L } ?: fallbackEta
+            return ProgressSnapshot(
+                percent = pct,
+                bytesDownloaded = dl,
+                totalBytes = total,
+                bytesPerSec = speed,
+                etaSeconds = eta,
+                phaseLine = if (pct >= 99.5f) "Finalizing file…" else "Downloading · ${pct.toInt()}%"
+            )
+        }
+
+        if (trimmed.contains("[ExtractAudio]", true) || trimmed.contains("[ffmpeg]", true) || trimmed.contains("[Merger]", true)) {
+            return ProgressSnapshot(
+                percent = fallbackPercent.coerceAtLeast(96f),
+                bytesDownloaded = 0L,
+                totalBytes = 0L,
+                bytesPerSec = 0L,
+                etaSeconds = 0L,
+                phaseLine = if (trimmed.contains("[ExtractAudio]", true)) "Converting audio…" else "Merging streams…"
+            )
+        }
+
+        if (trimmed.contains("[Metadata]", true) || trimmed.contains("[EmbedThumbnail]", true)) {
+            return ProgressSnapshot(
+                percent = fallbackPercent.coerceAtLeast(98f),
+                bytesDownloaded = 0L,
+                totalBytes = 0L,
+                bytesPerSec = 0L,
+                etaSeconds = 0L,
+                phaseLine = "Tagging album & artwork…"
+            )
+        }
+
+        return null
+    }
+
+    private fun parseUnitBytes(numStr: String, unitStr: String): Long {
+        val value = numStr.toDoubleOrNull() ?: return 0L
+        return when (unitStr.uppercase()) {
+            "GIB", "GB" -> (value * 1024 * 1024 * 1024).toLong()
+            "MIB", "MB" -> (value * 1024 * 1024).toLong()
+            "KIB", "KB" -> (value * 1024).toLong()
+            else -> value.toLong()
+        }.coerceAtLeast(0L)
+    }
+
+    private fun parseEtaClock(raw: String): Long {
+        if (raw.isBlank()) return -1L
+        val segs = raw.split(':').mapNotNull { it.toLongOrNull() }
+        return when (segs.size) {
+            2 -> segs[0] * 60 + segs[1]
+            3 -> segs[0] * 3600 + segs[1] * 60 + segs[2]
+            else -> -1L
         }
     }
 

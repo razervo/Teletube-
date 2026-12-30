@@ -63,7 +63,13 @@ class DownloadForegroundService : Service() {
             }
         }
 
-        fun updateNotification(context: Context) {
+        @Volatile
+        private var lastNotificationUpdateMs: Long = 0L
+
+        fun updateNotification(context: Context, force: Boolean = false) {
+            val now = System.currentTimeMillis()
+            if (!force && now - lastNotificationUpdateMs < 400L) return
+            lastNotificationUpdateMs = now
             val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             ensureChannel(context)
             mgr.notify(NOTIFICATION_ID, buildNotification(context))

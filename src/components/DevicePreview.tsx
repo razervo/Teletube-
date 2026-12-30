@@ -17,11 +17,13 @@ import {
   GripVertical,
   Library,
   ListMusic,
+  Loader2,
   Maximize2,
   Minimize2,
   MoreHorizontal,
   MoreVertical,
   Pause,
+  Pencil,
   PictureInPicture2,
   Play,
   PlayCircle,
@@ -39,7 +41,9 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Smartphone,
   Square,
+  Timer,
   Trash2,
   X,
 } from 'lucide-react';
@@ -48,6 +52,7 @@ import {
   buildFormatOptions,
   buildYoutubeSearchResults,
   CustomPlaylist,
+  DeleteScope,
   DownloadJob,
   FolderSortMode,
   formatDuration,
@@ -68,10 +73,13 @@ import {
   OUTPUT_PRESETS,
   SAMPLE_TELEGRAM_RESULTS,
   SAMPLE_UPDATE_INFO,
+  sanitizeFolderName,
   SearchResultItem,
   TelegramAccountItem,
   TelegramSearchItem,
   ThemePreference,
+  UNIFIED_SEARCH_FILTERS,
+  UnifiedSearchFilter,
 } from '../data/sampleMedia';
 
 type BottomTab = 'search' | 'library' | 'downloads' | 'player' | 'settings';
@@ -88,6 +96,7 @@ export function DevicePreview() {
   const [phoneInput, setPhoneInput] = useState('+1 555 010 9988');
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '']);
   const [authError, setAuthError] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   // 5-tab navigation
@@ -96,6 +105,7 @@ export function DevicePreview() {
 
   // Unified Search state (Saved + Telegram joined/public channels + Web)
   const [query, setQuery] = useState('');
+  const [searchFilter, setSearchFilter] = useState<UnifiedSearchFilter>('ALL');
   const [isSearching, setIsSearching] = useState(false);
   const [simulateTgError, setSimulateTgError] = useState(false);
   const [tgSearchError, setTgSearchError] = useState<string | null>(null);
@@ -126,6 +136,9 @@ export function DevicePreview() {
   const [menuItemId, setMenuItemId] = useState<string | null>(null);
   const [moveSheetItem, setMoveSheetItem] = useState<LibraryFileItem | null>(null);
   const [playlistSheetItem, setPlaylistSheetItem] = useState<LibraryFileItem | null>(null);
+  const [renameDialogItem, setRenameDialogItem] = useState<LibraryFileItem | null>(null);
+  const [renameText, setRenameText] = useState('');
+  const [deleteDialogTarget, setDeleteDialogTarget] = useState<{ item: LibraryFileItem; jobId?: string } | null>(null);
   const [createDialog, setCreateDialog] = useState<'folder' | 'playlist' | null>(null);
   const [createName, setCreateName] = useState('');
   const [dragIdx, setDragIdx] = useState<number | null>(null);
@@ -151,6 +164,7 @@ export function DevicePreview() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [progressSec, setProgressSec] = useState(42);
   const [speed, setSpeed] = useState(1);
+  const [sleepTimerMin, setSleepTimerMin] = useState<number | null>(null);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -162,7 +176,7 @@ export function DevicePreview() {
   const [cloudConnected, setCloudConnected] = useState(true);
   const [retention, setRetention] = useState<LocalRetentionPolicy>('KEEP_LOCAL');
   const [wifiOnly, setWifiOnly] = useState(false);
-  const [maxConcurrent, setMaxConcurrent] = useState(2);
+  const [maxConcurrent, setMaxConcurrent] = useState(3);
   const [defaultPresetId, setDefaultPresetId] = useState('audio_mp3_320');
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updatePhase, setUpdatePhase] = useState<
@@ -246,7 +260,9 @@ export function DevicePreview() {
           }
           if (job.status === 'VERIFYING') {
             const fileName = `${job.title}.${job.extension}`;
-            const displayPath = `Downloads/TeleTube/${fileName}`;
+            const displayPath = job.subfolderName
+              ? `Downloads/TeleTube/${job.subfolderName}/${fileName}`
+              : `Downloads/TeleTube/${fileName}`;
             const contentUri = `content://media/external/downloads/${1050 + Math.floor(Math.random() * 800)}`;
             const shouldCloudSync = autoUpload;
             const postUrl = shouldCloudSync
@@ -263,6 +279,7 @@ export function DevicePreview() {
               inSavedMessages: shouldCloudSync,
               cloudChannelTitle: shouldCloudSync ? 'TeleTube Cloud' : undefined,
               telegramPostUrl: postUrl,
+              albumName: job.albumName,
               displayPath,
               addedAt: Date.now(),
             };
@@ -385,6 +402,76 @@ export function DevicePreview() {
     return buildYoutubeSearchResults(q);
   }, [query]);
 
+  type RankedEntry =
+    | { kind: 'LIBRARY'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: LibraryFileItem }
+    | { kind: 'TELEGRAM'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: TelegramSearchItem }
+    | { kind: 'YOUTUBE'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: SearchResultItem };
+
+  const rankedEntries = useMemo<RankedEntry[]>(() => {
+    const q = query.trim().toLowerCase();
+    if (!q || /^https?:\/\//i.test(q)) return [];
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const scoreText = (title: string, extra = '', boost = 0) => {
+      const t = title.toLowerCase();
+      const e = extra.toLowerCase();
+      let s = boost;
+      if (t === q) s += 120;
+      else if (t.startsWith(q)) s += 85;
+      else if (t.includes(q)) s += 65;
+      for (const tok of tokens) {
+        if (t.includes(tok)) s += 20;
+        else if (e.includes(tok)) s += 8;
+      }
+      return s;
+    };
+    const list: RankedEntry[] = [
+      ...savedMatches.map((item) => ({
+        kind: 'LIBRARY' as const,
+        key: `lib_${item.id}`,
+        score: scoreText(item.name.replace(/\.[^.]+$/, ''), item.albumName || item.sourceLabel || '', 18),
+        isVideo: item.extension === 'mp4',
+        isAudio: item.extension !== 'mp4',
+        item,
+      })),
+      ...tgMatches.map((item) => ({
+        kind: 'TELEGRAM' as const,
+        key: `tg_${item.id}`,
+        score: scoreText(item.title, item.chatTitle, item.isSavedMessages ? 12 : 4),
+        isVideo: item.isVideo,
+        isAudio: !item.isVideo,
+        item,
+      })),
+      ...webMatches.map((item) => ({
+        kind: 'YOUTUBE' as const,
+        key: `yt_${item.id}`,
+        score: scoreText(item.title, item.channel, 6),
+        isVideo: true,
+        isAudio: true,
+        item,
+      })),
+    ];
+    return list.sort((a, b) => b.score - a.score);
+  }, [query, savedMatches, tgMatches, webMatches]);
+
+  const filteredRankedEntries = useMemo(() => {
+    switch (searchFilter) {
+      case 'TOP_MATCH':
+        return rankedEntries.slice(0, 5);
+      case 'AUDIO':
+        return rankedEntries.filter((e) => e.isAudio);
+      case 'VIDEO':
+        return rankedEntries.filter((e) => e.isVideo);
+      case 'TELEGRAM':
+        return rankedEntries.filter((e) => e.kind === 'TELEGRAM');
+      case 'YOUTUBE':
+        return rankedEntries.filter((e) => e.kind === 'YOUTUBE');
+      case 'LIBRARY':
+        return rankedEntries.filter((e) => e.kind === 'LIBRARY');
+      default:
+        return rankedEntries;
+    }
+  }, [rankedEntries, searchFilter]);
+
   const activeAccount = accounts.find((a) => a.id === activeAccountId) || accounts[0];
   const activeJobs = jobs.filter(
     (j) => j.status === 'RUNNING' || j.status === 'QUEUED' || j.status === 'VERIFYING'
@@ -445,9 +532,13 @@ export function DevicePreview() {
       return;
     }
     setAuthError('');
-    setOtpDigits(['', '', '', '', '']);
-    setAuthPhase('otp');
-    window.setTimeout(() => otpRefs.current[0]?.focus(), 80);
+    setAuthSubmitting(true);
+    window.setTimeout(() => {
+      setAuthSubmitting(false);
+      setOtpDigits(['', '', '', '', '']);
+      setAuthPhase('otp');
+      window.setTimeout(() => otpRefs.current[0]?.focus(), 80);
+    }, 240);
   };
 
   const verifyOtpCode = (code: string) => {
@@ -456,22 +547,26 @@ export function DevicePreview() {
       return;
     }
     setAuthError('');
-    if (isAddingAccount) {
-      const digits = phoneInput.replace(/\D/g, '');
-      const tail = digits.slice(-3) || '901';
-      const newAcc: TelegramAccountItem = {
-        id: `acc_${Date.now()}`,
-        displayName: `Account ${accounts.length + 1}`,
-        username: `teletube_${accounts.length + 1}`,
-        maskedPhone: `+1 ******${tail}`,
-      };
-      setAccounts((prev) => [...prev, newAcc]);
-      setActiveAccountId(newAcc.id);
-      setIsAddingAccount(false);
-      showToast(`Added ${newAcc.displayName}`);
-    }
-    setAuthPhase('ready');
-    setActiveTab('search');
+    setAuthSubmitting(true);
+    window.setTimeout(() => {
+      setAuthSubmitting(false);
+      if (isAddingAccount) {
+        const digits = phoneInput.replace(/\D/g, '');
+        const tail = digits.slice(-3) || '901';
+        const newAcc: TelegramAccountItem = {
+          id: `acc_${Date.now()}`,
+          displayName: `Account ${accounts.length + 1}`,
+          username: `teletube_${accounts.length + 1}`,
+          maskedPhone: `+1 ******${tail}`,
+        };
+        setAccounts((prev) => [...prev, newAcc]);
+        setActiveAccountId(newAcc.id);
+        setIsAddingAccount(false);
+        showToast(`Added ${newAcc.displayName}`);
+      }
+      setAuthPhase('ready');
+      setActiveTab('search');
+    }, 260);
   };
 
   const handleOtpChange = (index: number, raw: string) => {
@@ -518,25 +613,51 @@ export function DevicePreview() {
     if (!previewTarget) return;
     const fmt = formatOptions.find((f) => f.id === selectedFormatId) || formatOptions[0];
     const entries = previewTarget.playlistEntries?.filter((e) => selectedEntryIds.includes(e.id));
+    const isCollection = Boolean(entries && entries.length > 0);
+    const sanitizedAlbum = sanitizeFolderName(previewTarget.title);
+
+    let effectiveFolderId = previewFolderId;
+    if (isCollection) {
+      const existing = folders.find(
+        (f) => f.parentId === previewFolderId && f.name.toLowerCase() === sanitizedAlbum.toLowerCase()
+      );
+      if (existing) {
+        effectiveFolderId = existing.id;
+      } else {
+        const createdId = `fld_${Date.now()}`;
+        setFolders((prev) => [
+          ...prev,
+          { id: createdId, name: sanitizedAlbum, parentId: previewFolderId, sortMode: 'MANUAL', manualOrder: [] },
+        ]);
+        effectiveFolderId = createdId;
+      }
+    }
+
     const newJobs: DownloadJob[] =
       entries && entries.length > 0
-        ? entries.map((e, i) => ({
-            id: `yt_${Date.now()}_${i}`,
-            source: 'YOUTUBE_LINK',
-            title: e.title,
-            isVideo: fmt.isVideo,
-            extension: fmt.extension,
-            sizeBytes: Math.round(fmt.approxBytes / entries.length),
-            bytesDownloaded: 0,
-            bytesPerSec: 0,
-            etaSeconds: 4,
-            progress: 4,
-            status: 'RUNNING',
-            statusLine: 'Starting download…',
-            thumbnail: previewTarget.thumbnail,
-            targetFolderId: previewFolderId,
-            targetPlaylistId: previewPlaylistId,
-          }))
+        ? entries.map((e, i) => {
+            const pad = entries.length >= 100 ? 3 : 2;
+            const numberedTitle = `${String(i + 1).padStart(pad, '0')} - ${e.title}`;
+            return {
+              id: `yt_${Date.now()}_${i}`,
+              source: 'YOUTUBE_LINK',
+              title: numberedTitle,
+              isVideo: fmt.isVideo,
+              extension: fmt.extension,
+              sizeBytes: Math.round(fmt.approxBytes / entries.length),
+              bytesDownloaded: 0,
+              bytesPerSec: 0,
+              etaSeconds: 4,
+              progress: 0,
+              status: 'RUNNING',
+              statusLine: 'Connecting…',
+              thumbnail: previewTarget.thumbnail,
+              targetFolderId: effectiveFolderId,
+              targetPlaylistId: previewPlaylistId,
+              subfolderName: sanitizedAlbum,
+              albumName: previewTarget.title.trim(),
+            };
+          })
         : [
             {
               id: `yt_${Date.now()}`,
@@ -548,9 +669,9 @@ export function DevicePreview() {
               bytesDownloaded: 0,
               bytesPerSec: 0,
               etaSeconds: 5,
-              progress: 5,
+              progress: 0,
               status: 'RUNNING',
-              statusLine: 'Starting download…',
+              statusLine: 'Connecting…',
               thumbnail: previewTarget.thumbnail,
               targetFolderId: previewFolderId,
               targetPlaylistId: previewPlaylistId,
@@ -560,7 +681,80 @@ export function DevicePreview() {
     setJobs((prev) => [...newJobs, ...prev]);
     setPreviewTarget(null);
     setActiveTab('downloads');
-    showToast(newJobs.length === 1 ? 'Added to Downloads' : `Queued ${newJobs.length} files`);
+    showToast(
+      isCollection
+        ? `Queued ${newJobs.length} tracks → folder "${sanitizedAlbum}"`
+        : 'Added to Downloads'
+    );
+  };
+
+  const confirmRenameItem = () => {
+    if (!renameDialogItem) return;
+    const cleaned = renameText.replace(/[\\/:*?"<>|]/g, '').trim();
+    if (!cleaned) return;
+    const newName = `${cleaned}.${renameDialogItem.extension}`;
+    const oldName = renameDialogItem.name;
+    const newDisplayPath = renameDialogItem.displayPath
+      ? renameDialogItem.displayPath.replace(/[^/]+$/, newName)
+      : `Downloads/TeleTube/${newName}`;
+    setItems((prev) =>
+      prev.map((x) => (x.id === renameDialogItem.id ? { ...x, name: newName, displayPath: newDisplayPath } : x))
+    );
+    setJobs((prev) =>
+      prev.map((j) =>
+        j.linkedItemId === renameDialogItem.id || `${j.title}.${j.extension}` === oldName
+          ? { ...j, title: cleaned, displayPath: newDisplayPath }
+          : j
+      )
+    );
+    setCurrentItem((cur) =>
+      cur && cur.id === renameDialogItem.id ? { ...cur, name: newName, displayPath: newDisplayPath } : cur
+    );
+    setQueue((prev) =>
+      prev.map((q) => (q.id === renameDialogItem.id ? { ...q, name: newName, displayPath: newDisplayPath } : q))
+    );
+    showToast(`Renamed to ${newName}`);
+    setRenameDialogItem(null);
+  };
+
+  const confirmDeleteWithScope = (scope: DeleteScope) => {
+    if (!deleteDialogTarget) return;
+    const { item, jobId } = deleteDialogTarget;
+    if (scope === 'LOCAL') {
+      if (item.inSavedMessages) {
+        setItems((prev) =>
+          prev.map((x) =>
+            x.id === item.id ? { ...x, isCloudOnly: true, displayPath: 'TeleTube Cloud' } : x
+          )
+        );
+      } else {
+        setItems((prev) => prev.filter((x) => x.id !== item.id));
+        if (currentItem?.id === item.id) setCurrentItem(null);
+      }
+      showToast(`Deleted local copy of ${item.name}`);
+    } else if (scope === 'CLOUD') {
+      if (item.isCloudOnly) {
+        setItems((prev) => prev.filter((x) => x.id !== item.id));
+        if (currentItem?.id === item.id) setCurrentItem(null);
+      } else {
+        setItems((prev) =>
+          prev.map((x) =>
+            x.id === item.id
+              ? { ...x, inSavedMessages: false, cloudChannelTitle: undefined, telegramPostUrl: undefined }
+              : x
+          )
+        );
+      }
+      showToast(`Deleted ${item.name} from Telegram Cloud`);
+    } else {
+      setItems((prev) => prev.filter((x) => x.id !== item.id));
+      if (currentItem?.id === item.id) setCurrentItem(null);
+      showToast(`Deleted ${item.name} locally & from Cloud`);
+    }
+    if (jobId && (scope === 'BOTH' || (scope === 'LOCAL' && !item.inSavedMessages) || (scope === 'CLOUD' && item.isCloudOnly))) {
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+    }
+    setDeleteDialogTarget(null);
   };
 
   const downloadTelegramBatch = (list: TelegramSearchItem[]) => {
@@ -760,10 +954,12 @@ export function DevicePreview() {
                     {authError && <p className="text-[11px] text-rose-500">{authError}</p>}
                     <button
                       type="button"
+                      disabled={authSubmitting}
                       onClick={submitPhone}
-                      className={`w-full rounded-xl py-2.5 text-sm font-semibold transition-colors cursor-pointer ${primaryBtn}`}
+                      className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-70 ${primaryBtn}`}
                     >
-                      Continue
+                      {authSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                      {authSubmitting ? 'Sending code…' : 'Continue'}
                     </button>
                   </div>
                 ) : (
@@ -800,10 +996,12 @@ export function DevicePreview() {
                     {authError && <p className="text-center text-[11px] text-rose-500">{authError}</p>}
                     <button
                       type="button"
+                      disabled={authSubmitting}
                       onClick={() => verifyOtpCode(otpDigits.join(''))}
-                      className={`w-full rounded-xl py-2.5 text-sm font-semibold transition-colors cursor-pointer ${primaryBtn}`}
+                      className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-70 ${primaryBtn}`}
                     >
-                      Verify &amp; Enter
+                      {authSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                      {authSubmitting ? 'Verifying…' : 'Verify & Enter'}
                     </button>
                     <div className="flex items-center justify-between text-[11px]">
                       <button
@@ -970,7 +1168,28 @@ export function DevicePreview() {
                         </div>
                       </div>
                     ) : (
-                      <div className="mt-4 space-y-4">
+                      <div className="mt-3 space-y-3">
+                        {/* Unified interactive filter chips */}
+                        <div className="flex gap-1.5 overflow-x-auto pb-1">
+                          {UNIFIED_SEARCH_FILTERS.map((f) => {
+                            const active = searchFilter === f.id;
+                            return (
+                              <button
+                                key={f.id}
+                                type="button"
+                                onClick={() => setSearchFilter(f.id)}
+                                className={`shrink-0 rounded-full border px-3 py-1.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                                  active
+                                    ? `${accentBg} border-transparent text-black font-semibold`
+                                    : `${borderCol} ${surface} ${mutedText}`
+                                }`}
+                              >
+                                {f.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
                         {selectedTgIds.length > 0 && (
                           <button
                             type="button"
@@ -986,90 +1205,72 @@ export function DevicePreview() {
                           </button>
                         )}
 
-                        {/* 1. Saved Library */}
-                        {savedMatches.length > 0 && (
-                          <div>
-                            <p className={`mb-1.5 text-[11px] font-semibold ${mutedText}`}>
-                              Saved Library
-                            </p>
-                            <div className={`divide-y ${dividerCol}`}>
-                              {savedMatches.map((item) => (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  onClick={() => playMedia(item, items)}
-                                  className="flex w-full items-center gap-3 py-2 text-left cursor-pointer"
-                                >
-                                  <img
-                                    src={item.thumbnail}
-                                    alt=""
-                                    className="h-10 w-10 rounded-lg object-cover"
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <p className="truncate text-[12px] font-medium">
-                                      {item.name.replace(/\.[^.]+$/, '')}
-                                    </p>
-                                    <p className={`truncate text-[10px] ${mutedText}`}>
-                                      {item.extension.toUpperCase()} · Offline
-                                    </p>
-                                  </div>
-                                  <Play className="h-3.5 w-3.5" />
-                                </button>
-                              ))}
-                            </div>
+                        {tgSearchError && (
+                          <div className="flex items-center gap-2 rounded-xl bg-rose-500/12 px-3 py-2.5 text-[11px] text-rose-500">
+                            <AlertCircle className="h-4 w-4 shrink-0" />
+                            <span className="flex-1">{tgSearchError}</span>
+                            <button
+                              type="button"
+                              onClick={handleRetryTelegram}
+                              className="inline-flex items-center gap-1 font-semibold underline cursor-pointer"
+                            >
+                              <RefreshCw className="h-3 w-3" /> Retry
+                            </button>
                           </div>
                         )}
 
-                        {/* 2. Telegram Channels & Saved (with transparent status & retryable error) */}
-                        <div>
-                          <div className="mb-1 flex items-center justify-between">
-                            <p className={`text-[11px] font-semibold ${mutedText}`}>
-                              Telegram Channels &amp; Saved
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => setSimulateTgError((v) => !v)}
-                              className={`text-[10px] underline cursor-pointer ${mutedText}`}
-                            >
-                              {simulateTgError ? 'Clear error sim' : 'Test error'}
-                            </button>
-                          </div>
-
-                          {isSearching ? (
-                            <div className="space-y-2 py-1">
-                              {[0, 1].map((s) => (
-                                <div key={s} className="flex items-center gap-3 py-1.5">
-                                  <div className={`h-10 w-10 rounded-lg ${surfaceSubtle} animate-pulse`} />
-                                  <div className="flex-1 space-y-1.5">
-                                    <div className={`h-3 w-3/4 rounded ${surfaceSubtle} animate-pulse`} />
-                                    <div className={`h-2.5 w-1/2 rounded ${surfaceSubtle} animate-pulse`} />
-                                  </div>
+                        {isSearching ? (
+                          <div className="space-y-2 py-1">
+                            {[0, 1, 2].map((s) => (
+                              <div key={s} className="flex items-center gap-3 py-1.5">
+                                <div className={`h-11 w-11 rounded-lg ${surfaceSubtle} animate-pulse`} />
+                                <div className="flex-1 space-y-1.5">
+                                  <div className={`h-3 w-3/4 rounded ${surfaceSubtle} animate-pulse`} />
+                                  <div className={`h-2.5 w-1/2 rounded ${surfaceSubtle} animate-pulse`} />
                                 </div>
-                              ))}
-                            </div>
-                          ) : tgSearchError ? (
-                            <div className="flex items-center gap-2 rounded-xl bg-rose-500/12 px-3 py-2.5 text-[11px] text-rose-500">
-                              <AlertCircle className="h-4 w-4 shrink-0" />
-                              <span className="flex-1">{tgSearchError}</span>
-                              <button
-                                type="button"
-                                onClick={handleRetryTelegram}
-                                className="inline-flex items-center gap-1 font-semibold underline cursor-pointer"
-                              >
-                                <RefreshCw className="h-3 w-3" /> Retry
-                              </button>
-                            </div>
-                          ) : (
-                            <>
-                              <p className={`mb-1.5 text-[10px] ${mutedText}`}>
-                                {tgMatches.length} of {tgAllMatches.length} matches
-                                {publicChannelsScanned > 0
-                                  ? ` · ${publicChannelsScanned} channels scanned`
-                                  : ''}
-                                {' · Audio, Video & Files'}
-                              </p>
-                              <div className={`divide-y ${dividerCol}`}>
-                                {tgMatches.map((tg) => {
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <>
+                            <p className={`text-[10px] tabular-nums ${mutedText}`}>
+                              {filteredRankedEntries.length} ranked results
+                              {publicChannelsScanned > 0
+                                ? ` · ${publicChannelsScanned} Telegram channels scanned`
+                                : ''}
+                            </p>
+                            <div className={`divide-y ${dividerCol}`}>
+                              {filteredRankedEntries.map((entry, idx) => {
+                                const isTop = idx === 0 && entry.score >= 35;
+                                if (entry.kind === 'LIBRARY') {
+                                  const item = entry.item;
+                                  return (
+                                    <button
+                                      key={entry.key}
+                                      type="button"
+                                      onClick={() => playMedia(item, items)}
+                                      className="flex w-full items-center gap-3 py-2.5 text-left cursor-pointer"
+                                    >
+                                      <img
+                                        src={item.thumbnail}
+                                        alt=""
+                                        className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <p className="truncate text-[12.5px] font-medium">
+                                          {item.name.replace(/\.[^.]+$/, '')}
+                                        </p>
+                                        <p className={`truncate text-[10.5px] tabular-nums ${isTop ? accentText : mutedText}`}>
+                                          {isTop ? 'Top match · ' : ''}Library · {item.extension.toUpperCase()}
+                                          {item.albumName ? ` · ${item.albumName}` : ''}
+                                        </p>
+                                      </div>
+                                      <Play className="h-3.5 w-3.5 shrink-0" />
+                                    </button>
+                                  );
+                                }
+                                if (entry.kind === 'TELEGRAM') {
+                                  const tg = entry.item;
                                   const checked = selectedTgIds.includes(tg.id);
                                   const sourceLabel = tg.isSavedMessages
                                     ? 'Saved Messages'
@@ -1077,10 +1278,7 @@ export function DevicePreview() {
                                     ? `Public · ${tg.chatTitle}`
                                     : tg.chatTitle;
                                   return (
-                                    <div
-                                      key={tg.id}
-                                      className="flex items-center gap-2 py-2"
-                                    >
+                                    <div key={entry.key} className="flex items-center gap-2 py-2.5">
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -1090,13 +1288,9 @@ export function DevicePreview() {
                                               : [...prev, tg.id]
                                           )
                                         }
-                                        className={`cursor-pointer ${checked ? accentText : mutedText}`}
+                                        className={`p-1 cursor-pointer ${checked ? accentText : mutedText}`}
                                       >
-                                        {checked ? (
-                                          <CheckSquare className="h-4 w-4" />
-                                        ) : (
-                                          <Square className="h-4 w-4" />
-                                        )}
+                                        {checked ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
                                       </button>
                                       <button
                                         type="button"
@@ -1119,86 +1313,91 @@ export function DevicePreview() {
                                         <img
                                           src={tg.thumbnail}
                                           alt=""
-                                          className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                                          className="h-11 w-11 shrink-0 rounded-lg object-cover"
                                         />
                                         <div className="min-w-0 flex-1">
-                                          <p className="truncate text-[12px] font-medium">
-                                            {tg.title}
-                                          </p>
-                                          <p className={`truncate text-[10px] ${mutedText}`}>
-                                            {sourceLabel} · {tg.isDocumentMedia ? `${tg.extension.toUpperCase()} File` : tg.extension.toUpperCase()} ·{' '}
-                                            {formatDuration(tg.durationSeconds)} ·{' '}
-                                            {formatFileSize(tg.sizeBytes)}
+                                          <p className="truncate text-[12.5px] font-medium">{tg.title}</p>
+                                          <p className={`truncate text-[10.5px] tabular-nums ${isTop ? accentText : mutedText}`}>
+                                            {isTop ? 'Top match · ' : ''}{sourceLabel} · {formatDuration(tg.durationSeconds)} · {formatFileSize(tg.sizeBytes)}
                                           </p>
                                         </div>
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => downloadTelegramBatch([tg])}
-                                        className="p-1.5 cursor-pointer"
+                                        className="p-2 cursor-pointer"
                                         aria-label="Download"
                                       >
                                         <Download className="h-4 w-4" />
                                       </button>
                                     </div>
                                   );
-                                })}
-                              </div>
-                              {(tgHasMore || tgLoadingMore) && (
-                                <button
-                                  type="button"
-                                  disabled={tgLoadingMore}
-                                  onClick={handleLoadMoreTelegram}
-                                  className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border ${borderCol} ${surface} py-2 text-[11px] font-semibold cursor-pointer disabled:opacity-60`}
-                                >
-                                  <RefreshCw className={`h-3.5 w-3.5 ${tgLoadingMore ? 'animate-spin' : ''}`} />
-                                  {tgLoadingMore ? 'Scanning more channels…' : 'Load More Results'}
-                                </button>
-                              )}
-                            </>
-                          )}
-                        </div>
+                                }
+                                const res = entry.item;
+                                return (
+                                  <button
+                                    key={entry.key}
+                                    type="button"
+                                    onClick={() => openPreview(res)}
+                                    className="flex w-full items-center gap-3 py-2.5 text-left cursor-pointer"
+                                  >
+                                    <img
+                                      src={res.thumbnail}
+                                      alt=""
+                                      className="h-11 w-14 shrink-0 rounded-lg object-cover"
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <p className="truncate text-[12.5px] font-medium">{res.title}</p>
+                                      <p className={`truncate text-[10.5px] tabular-nums ${isTop ? accentText : mutedText}`}>
+                                        {isTop ? 'Top match · ' : ''}YouTube · {res.channel} · {formatDuration(res.durationSeconds)}
+                                      </p>
+                                    </div>
+                                    <MoreHorizontal className={`h-4 w-4 shrink-0 ${mutedText}`} />
+                                  </button>
+                                );
+                              })}
+                            </div>
 
-                        {/* 3. Web (YouTube) */}
-                        <div>
-                          <div className="mb-1.5 flex items-center justify-between">
-                            <p className={`text-[11px] font-semibold ${mutedText}`}>Web</p>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setEngineOutdatedPrompt(
-                                  'Extraction engine looks outdated — tap Update Engine to refresh and try again.'
-                                )
-                              }
-                              className={`text-[10px] underline cursor-pointer ${mutedText}`}
-                            >
-                              Test outdated prompt
-                            </button>
-                          </div>
-                          <div className={`divide-y ${dividerCol}`}>
-                            {webMatches.map((res) => (
+                            {filteredRankedEntries.length === 0 && (
+                              <p className={`py-8 text-center text-xs ${mutedText}`}>
+                                No {searchFilter.toLowerCase()} matches for &ldquo;{query.trim()}&rdquo;.
+                              </p>
+                            )}
+
+                            {(tgHasMore || tgLoadingMore) && (searchFilter === 'ALL' || searchFilter === 'TELEGRAM') && (
                               <button
-                                key={res.id}
                                 type="button"
-                                onClick={() => openPreview(res)}
-                                className="flex w-full items-center gap-3 py-2 text-left cursor-pointer"
+                                disabled={tgLoadingMore}
+                                onClick={handleLoadMoreTelegram}
+                                className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border ${borderCol} ${surface} py-2.5 text-[11px] font-semibold cursor-pointer disabled:opacity-60`}
                               >
-                                <img
-                                  src={res.thumbnail}
-                                  alt=""
-                                  className="h-10 w-14 shrink-0 rounded-lg object-cover"
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <p className="truncate text-[12px] font-medium">{res.title}</p>
-                                  <p className={`truncate text-[10px] ${mutedText}`}>
-                                    {res.channel} · {formatDuration(res.durationSeconds)}
-                                  </p>
-                                </div>
-                                <MoreHorizontal className={`h-4 w-4 ${mutedText}`} />
+                                <RefreshCw className={`h-3.5 w-3.5 ${tgLoadingMore ? 'animate-spin' : ''}`} />
+                                {tgLoadingMore ? 'Scanning more channels…' : 'Load More Telegram Results'}
                               </button>
-                            ))}
-                          </div>
-                        </div>
+                            )}
+
+                            <div className="flex items-center justify-between pt-2 text-[10px]">
+                              <button
+                                type="button"
+                                onClick={() => setSimulateTgError((v) => !v)}
+                                className={`underline cursor-pointer ${mutedText}`}
+                              >
+                                {simulateTgError ? 'Clear Telegram error sim' : 'Test Telegram error'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEngineOutdatedPrompt(
+                                    'Extraction engine looks outdated — tap Update Engine to refresh and try again.'
+                                  )
+                                }
+                                className={`underline cursor-pointer ${mutedText}`}
+                              >
+                                Test outdated prompt
+                              </button>
+                            </div>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1366,6 +1565,7 @@ export function DevicePreview() {
                                     {item.name.replace(/\.[^.]+$/, '')}
                                   </p>
                                   <p className={`truncate text-[10px] ${mutedText}`}>
+                                    {item.albumName ? `${item.albumName} · ` : ''}
                                     {item.extension.toUpperCase()} · {formatFileSize(item.sizeBytes)} ·{' '}
                                     {item.inSavedMessages
                                       ? item.cloudChannelTitle || 'TeleTube Cloud'
@@ -1426,6 +1626,19 @@ export function DevicePreview() {
                                     }`}
                                   >
                                     <Folder className="h-3.5 w-3.5" /> Move to Folder…
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRenameText(item.name.replace(/\.[^.]+$/, ''));
+                                      setRenameDialogItem(item);
+                                      setMenuItemId(null);
+                                    }}
+                                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                      isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                    }`}
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" /> Rename File…
                                   </button>
                                   <button
                                     type="button"
@@ -1497,13 +1710,12 @@ export function DevicePreview() {
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setItems((prev) => prev.filter((x) => x.id !== item.id));
-                                      showToast('Deleted item');
+                                      setDeleteDialogTarget({ item });
                                       setMenuItemId(null);
                                     }}
                                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-rose-500 cursor-pointer hover:bg-rose-500/10"
                                   >
-                                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                                    <Trash2 className="h-3.5 w-3.5" /> Delete…
                                   </button>
                                 </div>
                               )}
@@ -1738,20 +1950,28 @@ export function DevicePreview() {
                               </button>
                             </div>
                             <div className={`mt-2.5 h-1.5 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
-                              <div
-                                className={`h-full transition-all duration-300 ${
-                                  job.status === 'PAUSED' ? 'bg-zinc-500' : accentBg
-                                }`}
-                                style={{ width: `${Math.round(job.progress)}%` }}
-                              />
+                              {job.status === 'RUNNING' && job.progress <= 0.5 ? (
+                                <div className={`h-full w-1/3 rounded-full ${accentBg} animate-pulse`} />
+                              ) : (
+                                <div
+                                  className={`h-full transition-all duration-300 ${
+                                    job.status === 'PAUSED' ? 'bg-zinc-500' : accentBg
+                                  }`}
+                                  style={{ width: `${Math.round(job.progress)}%` }}
+                                />
+                              )}
                             </div>
                             <div className={`mt-1.5 flex items-center justify-between text-[10px] tabular-nums ${mutedText}`}>
                               <span>
-                                {formatFileSize(job.bytesDownloaded || 0)} / {formatFileSize(job.sizeBytes)}
+                                {job.status === 'RUNNING' && job.progress <= 0.5
+                                  ? 'Connecting…'
+                                  : `${formatFileSize(job.bytesDownloaded || 0)} / ${formatFileSize(job.sizeBytes)}`}
                                 {job.bytesPerSec ? ` · ${formatSpeed(job.bytesPerSec)}` : ''}
                                 {job.status === 'RUNNING' && job.etaSeconds ? ` · ${formatEta(job.etaSeconds)}` : ''}
                               </span>
-                              <span className="font-semibold">{Math.round(job.progress)}%</span>
+                              <span className="font-semibold">
+                                {job.status === 'RUNNING' && job.progress <= 0.5 ? '—' : `${Math.round(job.progress)}%`}
+                              </span>
                             </div>
                           </div>
                         ))}
@@ -1804,7 +2024,21 @@ export function DevicePreview() {
                                 )}
                                 <button
                                   type="button"
-                                  onClick={() => setJobs((prev) => prev.filter((j) => j.id !== job.id))}
+                                  onClick={() => {
+                                    const matching =
+                                      job.status === 'COMPLETED'
+                                        ? items.find(
+                                            (i) =>
+                                              i.id === job.linkedItemId ||
+                                              i.name === `${job.title}.${job.extension}`
+                                          )
+                                        : undefined;
+                                    if (matching) {
+                                      setDeleteDialogTarget({ item: matching, jobId: job.id });
+                                    } else {
+                                      setJobs((prev) => prev.filter((j) => j.id !== job.id));
+                                    }
+                                  }}
                                   className={`p-1 ${mutedText} cursor-pointer`}
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
@@ -1989,18 +2223,32 @@ export function DevicePreview() {
                             {currentItem.name.replace(/\.[^.]+$/, '')}
                           </h2>
                           <p className={`text-xs ${mutedText}`}>
+                            {currentItem.albumName ? `${currentItem.albumName} · ` : ''}
                             {currentItem.extension.toUpperCase()} · {formatFileSize(currentItem.sizeBytes)}
                           </p>
                         </div>
 
-                        <div className="mt-3">
+                        <div className="relative mt-3">
+                          <div className={`pointer-events-none absolute top-[10px] left-0 right-0 h-[3px] rounded-full ${isDark ? 'bg-white/15' : 'bg-black/15'}`}>
+                            <div
+                              className={`h-full rounded-full ${isDark ? 'bg-white/30' : 'bg-black/25'}`}
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  ((progressSec + (currentItem.durationSeconds || 210) * 0.22) /
+                                    Math.max(1, currentItem.durationSeconds || 210)) *
+                                    100
+                                )}%`,
+                              }}
+                            />
+                          </div>
                           <input
                             type="range"
                             min={0}
                             max={currentItem.durationSeconds || 210}
                             value={progressSec}
                             onChange={(e) => setProgressSec(Number(e.target.value))}
-                            className="w-full accent-[#1DB954] cursor-pointer"
+                            className="relative z-10 w-full accent-[#1DB954] cursor-pointer"
                           />
                           <div className={`flex justify-between text-[10px] tabular-nums ${mutedText}`}>
                             <span>{formatDuration(progressSec)}</span>
@@ -2087,19 +2335,76 @@ export function DevicePreview() {
                           </button>
                         </div>
 
-                        <div className="mt-2 flex items-center justify-center gap-2">
+                        <div className="mt-2 flex items-center justify-center gap-1.5">
                           {[0.75, 1, 1.25, 1.5, 2].map((sp) => (
                             <button
                               key={sp}
                               type="button"
                               onClick={() => setSpeed(sp)}
-                              className={`rounded-full px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                              className={`rounded-full px-2 py-1 text-[11px] font-semibold tabular-nums cursor-pointer ${
                                 speed === sp ? accentText : mutedText
                               }`}
                             >
                               {sp}x
                             </button>
                           ))}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = sleepTimerMin === null ? 15 : sleepTimerMin === 15 ? 30 : sleepTimerMin === 30 ? 60 : null;
+                              setSleepTimerMin(next);
+                              showToast(next ? `Sleep timer set for ${next} min` : 'Sleep timer off');
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold tabular-nums cursor-pointer ${
+                              sleepTimerMin ? accentText : mutedText
+                            }`}
+                          >
+                            <Timer className="h-3.5 w-3.5" />
+                            {sleepTimerMin ? `${sleepTimerMin}m` : ''}
+                          </button>
+                        </div>
+
+                        {/* Quick player actions: + Playlist, Rename, Share, Delete */}
+                        <div className={`mt-2.5 grid grid-cols-4 gap-1 rounded-2xl ${isDark ? 'bg-white/[0.06]' : 'bg-black/[0.05]'} p-1.5`}>
+                          <button
+                            type="button"
+                            disabled={Boolean(currentItem.isOnlinePreview)}
+                            onClick={() => setPlaylistSheetItem(currentItem)}
+                            className="flex flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-medium cursor-pointer disabled:opacity-40"
+                          >
+                            <ListMusic className="h-4 w-4" />
+                            Playlist
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(currentItem.isOnlinePreview)}
+                            onClick={() => {
+                              setRenameText(currentItem.name.replace(/\.[^.]+$/, ''));
+                              setRenameDialogItem(currentItem);
+                            }}
+                            className="flex flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-medium cursor-pointer disabled:opacity-40"
+                          >
+                            <Pencil className="h-4 w-4" />
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(currentItem.isOnlinePreview)}
+                            onClick={() => showToast(`Shared ${currentItem.name}`)}
+                            className="flex flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-medium cursor-pointer disabled:opacity-40"
+                          >
+                            <Share2 className="h-4 w-4" />
+                            Share
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(currentItem.isOnlinePreview)}
+                            onClick={() => setDeleteDialogTarget({ item: currentItem })}
+                            className="flex flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-medium text-rose-500 cursor-pointer disabled:opacity-40"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                            Delete
+                          </button>
                         </div>
 
                         {/* Drag-and-drop Up Next Queue */}
@@ -2735,6 +3040,15 @@ export function DevicePreview() {
                       <Play className="h-3.5 w-3.5" /> Preview Online
                     </button>
 
+                    {(previewTarget.isPlaylist || (previewTarget.playlistEntries && previewTarget.playlistEntries.length > 0)) && (
+                      <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-[#1DB954]/12 px-3 py-2 text-[10.5px]">
+                        <Folder className={`h-3.5 w-3.5 shrink-0 ${accentText}`} />
+                        <span>
+                          Creates folder &ldquo;{sanitizeFolderName(previewTarget.title)}&rdquo; · Album = playlist name · 01 - Title
+                        </span>
+                      </div>
+                    )}
+
                     <div className="mt-4">
                       <p className={`mb-1.5 text-[11px] font-semibold ${mutedText}`}>Format</p>
                       <div className="space-y-1">
@@ -3179,6 +3493,112 @@ export function DevicePreview() {
                   </div>
                 </div>
               )}
+
+              {/* Rename File Dialog */}
+              {renameDialogItem && (
+                <div className="absolute inset-0 z-[65] flex items-center justify-center bg-black/60 p-5">
+                  <div className={`w-full rounded-2xl border ${borderCol} ${surface} p-4 shadow-2xl space-y-3`}>
+                    <h3 className="text-sm font-bold">Rename File</h3>
+                    <div>
+                      <input
+                        autoFocus
+                        value={renameText}
+                        onChange={(e) => setRenameText(e.target.value)}
+                        placeholder="New file name"
+                        className={`w-full rounded-xl border ${borderCol} ${surfaceSubtle} px-3 py-2 text-xs outline-none`}
+                      />
+                      <p className={`mt-1 text-[10px] ${mutedText}`}>
+                        Extension .{renameDialogItem.extension} is preserved
+                      </p>
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRenameDialogItem(null)}
+                        className={`px-3 py-1.5 text-xs ${mutedText} cursor-pointer`}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!renameText.trim()}
+                        onClick={confirmRenameItem}
+                        className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50 ${primaryBtn}`}
+                      >
+                        Rename
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Always-Ask Delete Dialog (Local / Telegram Cloud / Both) */}
+              {deleteDialogTarget && (() => {
+                const target = deleteDialogTarget.item;
+                const hasLocal = !target.isCloudOnly;
+                const hasCloud = Boolean(target.inSavedMessages);
+                return (
+                  <div className="absolute inset-0 z-[65] flex items-center justify-center bg-black/60 p-5">
+                    <div className={`w-full rounded-2xl border ${borderCol} ${surface} p-4 shadow-2xl space-y-2.5`}>
+                      <h3 className="text-sm font-bold">Delete File</h3>
+                      <p className="truncate text-xs font-semibold">
+                        {target.name.replace(/\.[^.]+$/, '')}
+                      </p>
+                      <p className={`text-[11px] ${mutedText}`}>Choose where to delete this file:</p>
+                      <button
+                        type="button"
+                        disabled={!hasLocal}
+                        onClick={() => confirmDeleteWithScope('LOCAL')}
+                        className={`flex w-full items-center gap-3 rounded-xl border ${borderCol} ${surfaceSubtle} px-3 py-2.5 text-left cursor-pointer disabled:opacity-40`}
+                      >
+                        <Smartphone className="h-4 w-4 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold">Delete local copy</p>
+                          <p className={`text-[10px] ${mutedText}`}>
+                            {hasLocal ? 'Removes file from this phone only' : 'Not saved locally on this phone'}
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!hasCloud}
+                        onClick={() => confirmDeleteWithScope('CLOUD')}
+                        className={`flex w-full items-center gap-3 rounded-xl border ${borderCol} ${surfaceSubtle} px-3 py-2.5 text-left cursor-pointer disabled:opacity-40`}
+                      >
+                        <Cloud className="h-4 w-4 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold">Delete from Telegram Cloud</p>
+                          <p className={`text-[10px] ${mutedText}`}>
+                            {hasCloud ? 'Deletes the synced message in TeleTube Cloud' : 'Not synced to Telegram Cloud yet'}
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => confirmDeleteWithScope('BOTH')}
+                        className="flex w-full items-center gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2.5 text-left text-rose-500 cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold">Delete both</p>
+                          <p className="text-[10px] opacity-85">
+                            {hasLocal && hasCloud ? 'Removes from phone and Telegram Cloud' : 'Removes available copy everywhere'}
+                          </p>
+                        </div>
+                      </button>
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setDeleteDialogTarget(null)}
+                          className={`px-3 py-1 text-xs ${mutedText} cursor-pointer`}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </>
           )}
 

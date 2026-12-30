@@ -200,10 +200,10 @@ class TeleTubePreferences(context: Context) {
     }
 
     fun getMaxConcurrentDownloads(): Int =
-        prefs.getInt(KEY_MAX_CONCURRENT, 2).coerceIn(1, 3)
+        prefs.getInt(KEY_MAX_CONCURRENT, 3).coerceIn(1, 4)
 
     fun setMaxConcurrentDownloads(count: Int) {
-        prefs.edit().putInt(KEY_MAX_CONCURRENT, count.coerceIn(1, 3)).apply()
+        prefs.edit().putInt(KEY_MAX_CONCURRENT, count.coerceIn(1, 4)).apply()
     }
 
     // --- Persistent Download Queue & Storage Link History ---
@@ -238,6 +238,10 @@ class TeleTubePreferences(context: Context) {
                             preset = OutputPreset.byId(o.optString("presetId")),
                             targetFolderId = o.optString("targetFolderId").takeIf { it.isNotBlank() },
                             targetPlaylistId = o.optString("targetPlaylistId").takeIf { it.isNotBlank() },
+                            subfolderName = o.optString("subfolderName").takeIf { it.isNotBlank() },
+                            albumName = o.optString("albumName").takeIf { it.isNotBlank() },
+                            playlistIndex = o.optInt("playlistIndex", 0).takeIf { it > 0 },
+                            playlistTotal = o.optInt("playlistTotal", 0).takeIf { it > 0 },
                             telegramChatId = o.optLong("telegramChatId", 0L).takeIf { it != 0L },
                             telegramMessageId = o.optLong("telegramMessageId", 0L).takeIf { it != 0L },
                             telegramFileId = o.optInt("telegramFileId", 0).takeIf { it != 0 },
@@ -280,6 +284,10 @@ class TeleTubePreferences(context: Context) {
                     .put("presetId", j.preset.id)
                     .put("targetFolderId", j.targetFolderId ?: "")
                     .put("targetPlaylistId", j.targetPlaylistId ?: "")
+                    .put("subfolderName", j.subfolderName ?: "")
+                    .put("albumName", j.albumName ?: "")
+                    .put("playlistIndex", j.playlistIndex ?: 0)
+                    .put("playlistTotal", j.playlistTotal ?: 0)
                     .put("telegramChatId", j.telegramChatId ?: 0L)
                     .put("telegramMessageId", j.telegramMessageId ?: 0L)
                     .put("telegramFileId", j.telegramFileId ?: 0)
@@ -518,6 +526,90 @@ class TeleTubePreferences(context: Context) {
             val cleaned = tags.map { it.trim() }.filter { it.isNotBlank() }.distinct()
             if (cleaned.isEmpty()) obj.remove(itemId) else obj.put(itemId, JSONArray(cleaned))
         }
+    }
+
+    fun getItemAlbumMap(): Map<String, String> = readItemMetaObj("albums").let { obj ->
+        buildMap {
+            obj.keys().forEach { key ->
+                val value = obj.optString(key).trim()
+                if (value.isNotBlank()) put(key, value)
+            }
+        }
+    }
+
+    fun setItemAlbum(itemId: String, albumName: String?) {
+        updateItemMetaSection("albums") { obj ->
+            val cleaned = albumName?.trim().orEmpty()
+            if (cleaned.isBlank()) obj.remove(itemId) else obj.put(itemId, cleaned)
+        }
+    }
+
+    /**
+     * Migrates folder assignment, tags, album metadata, manual order, playlists,
+     * and Telegram cloud index references cleanly when a file is renamed.
+     */
+    fun renameItemMeta(oldId: String, newId: String, oldFileName: String, newFileName: String) {
+        if (oldId != newId) {
+            val root = readItemMetaRoot()
+            listOf("folders", "tags", "albums").forEach { section ->
+                val obj = root.optJSONObject(section)
+                if (obj != null && obj.has(oldId)) {
+                    obj.put(newId, obj.get(oldId))
+                    obj.remove(oldId)
+                    root.put(section, obj)
+                }
+            }
+            atomicWrite(itemMetaFile, root.toString())
+
+            val rootOrder = getRootManualOrder()
+            if (rootOrder.contains(oldId)) {
+                setRootManualOrder(rootOrder.map { if (it == oldId) newId else it })
+            }
+
+            val updatedFolders = getFolders().map { f ->
+                if (f.manualItemOrder.contains(oldId)) {
+                    f.copy(manualItemOrder = f.manualItemOrder.map { if (it == oldId) newId else it })
+                } else f
+            }
+            saveFolders(updatedFolders)
+
+            val updatedPlaylists = getPlaylists().map { p ->
+                if (p.trackIds.contains(oldId)) {
+                    p.copy(
+                        trackIds = p.trackIds.map { if (it == oldId) newId else it },
+                        updatedAt = System.currentTimeMillis()
+                    )
+                } else p
+            }
+            savePlaylists(updatedPlaylists)
+        }
+
+        val index = getTelegramIndex()
+        var indexChanged = false
+        val updatedIndex = index.map { rec ->
+            if (rec.id == oldId || rec.fileName.equals(oldFileName, ignoreCase = true)) {
+                indexChanged = true
+                rec.copy(
+                    fileName = newFileName,
+                    extension = newFileName.substringAfterLast('.', rec.extension).lowercase()
+                )
+            } else rec
+        }
+        if (indexChanged) saveTelegramIndex(updatedIndex)
+    }
+
+    fun deleteItemMeta(itemId: String) {
+        val root = readItemMetaRoot()
+        var changed = false
+        listOf("folders", "tags", "albums").forEach { section ->
+            val obj = root.optJSONObject(section)
+            if (obj != null && obj.has(itemId)) {
+                obj.remove(itemId)
+                root.put(section, obj)
+                changed = true
+            }
+        }
+        if (changed) atomicWrite(itemMetaFile, root.toString())
     }
 
     fun getRootManualOrder(): List<String> {

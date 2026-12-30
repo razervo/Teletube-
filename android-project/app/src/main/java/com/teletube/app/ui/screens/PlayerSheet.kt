@@ -26,20 +26,29 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forward10
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.RepeatOne
 import androidx.compose.material.icons.outlined.Replay10
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +71,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,10 +80,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.teletube.app.model.CustomPlaylist
+import com.teletube.app.model.DeleteScope
 import com.teletube.app.model.LibraryEntry
+import com.teletube.app.model.MediaFolder
 import com.teletube.app.model.PlaybackUiState
 import com.teletube.app.model.RepeatModeState
+import com.teletube.app.ui.components.AddToPlaylistSheet
 import com.teletube.app.ui.components.ArtworkThumb
+import com.teletube.app.ui.components.DeleteMediaDialog
+import com.teletube.app.ui.components.MoveToFolderSheet
+import com.teletube.app.ui.components.RenameMediaDialog
 import com.teletube.app.ui.components.dragReorderItem
 import com.teletube.app.ui.components.formatClockMs
 import com.teletube.app.ui.components.rememberDragReorderState
@@ -123,6 +140,7 @@ fun MiniPlayerBar(
                 ArtworkThumb(
                     title = item.name.substringBeforeLast('.'),
                     thumbnailUrl = state.artworkUrl ?: item.thumbnailUrl,
+                    miniThumbnailBase64 = item.miniThumbnailBase64,
                     isVideo = item.isVideo,
                     size = 40.dp,
                     cornerRadius = 9.dp
@@ -183,6 +201,8 @@ fun PlayerTabScreen(
     player: ExoPlayer,
     state: PlaybackUiState,
     recentItems: List<LibraryEntry.MediaFile>,
+    playlists: List<CustomPlaylist>,
+    folders: List<MediaFolder>,
     onPlayItem: (LibraryEntry.MediaFile, List<LibraryEntry.MediaFile>) -> Unit,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -192,8 +212,16 @@ fun PlayerTabScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onSetSpeed: (Float) -> Unit,
+    onSetSleepTimer: (Int?) -> Unit,
     onReorderQueue: (Int, Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
+    onAddTrackToPlaylist: (String, String) -> Unit,
+    onCreatePlaylist: (String) -> String?,
+    onMoveItemToFolder: (String, String?) -> Unit,
+    onCreateFolder: (String) -> String?,
+    onRenameItem: (LibraryEntry.MediaFile, String) -> Unit,
+    onDeleteItemWithScope: (LibraryEntry.MediaFile, DeleteScope) -> Unit,
+    onShareItem: (LibraryEntry.MediaFile) -> Unit,
     onToggleFullscreen: () -> Unit,
     onEnterPip: () -> Unit,
     onDismissError: () -> Unit
@@ -205,6 +233,13 @@ fun PlayerTabScreen(
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
     val accent = accentColorForHex(state.accentColorHex)
+
+    var showPlaylistSheet by remember { mutableStateOf(false) }
+    var showMoveSheet by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showSleepMenu by remember { mutableStateOf(false) }
 
     // Dedicated Picture-in-Picture minimal surface (no controls/chrome)
     if (state.inPipMode && item != null && item.isVideo) {
@@ -422,6 +457,7 @@ fun PlayerTabScreen(
                         ArtworkThumb(
                             title = media.name.substringBeforeLast('.'),
                             thumbnailUrl = media.thumbnailUrl,
+                            miniThumbnailBase64 = media.miniThumbnailBase64,
                             isVideo = media.isVideo,
                             size = 44.dp
                         )
@@ -529,6 +565,7 @@ fun PlayerTabScreen(
                         ArtworkThumb(
                             title = item.name.substringBeforeLast('.'),
                             thumbnailUrl = null,
+                            miniThumbnailBase64 = item.miniThumbnailBase64,
                             isVideo = false,
                             size = 136.dp,
                             cornerRadius = 28.dp
@@ -562,8 +599,10 @@ fun PlayerTabScreen(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = item.sourceChannelTitle
-                        ?: if (item.isVideo) "MP4 Video" else "${item.extension.uppercase()} Audio",
+                    text = listOfNotNull(
+                        item.albumName,
+                        item.sourceChannelTitle ?: if (item.isVideo) "MP4 Video" else "${item.extension.uppercase()} Audio"
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = muted,
                     maxLines = 1,
@@ -572,22 +611,36 @@ fun PlayerTabScreen(
 
                 Spacer(Modifier.height(14.dp))
                 val maxDur = state.durationMs.coerceAtLeast(1L).toFloat()
-                Slider(
-                    value = state.positionMs.toFloat().coerceIn(0f, maxDur),
-                    onValueChange = { onSeek(it.toLong()) },
-                    valueRange = 0f..maxDur,
-                    colors = SliderDefaults.colors(
-                        thumbColor = onBg,
-                        activeTrackColor = onBg,
-                        inactiveTrackColor = onBg.copy(alpha = 0.16f)
+                val bufferedFrac = (state.bufferedPositionMs.toFloat() / maxDur).coerceIn(0f, 1f)
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    LinearProgressIndicator(
+                        progress = { bufferedFrac },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = onBg.copy(alpha = 0.28f),
+                        trackColor = Color.Transparent
                     )
-                )
+                    Slider(
+                        value = state.positionMs.toFloat().coerceIn(0f, maxDur),
+                        onValueChange = { onSeek(it.toLong()) },
+                        valueRange = 0f..maxDur,
+                        colors = SliderDefaults.colors(
+                            thumbColor = onBg,
+                            activeTrackColor = onBg,
+                            inactiveTrackColor = onBg.copy(alpha = 0.14f)
+                        )
+                    )
+                }
+                val clockStyle = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum"))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(formatClockMs(state.positionMs), style = MaterialTheme.typography.labelSmall, color = muted)
-                    Text(formatClockMs(state.durationMs), style = MaterialTheme.typography.labelSmall, color = muted)
+                    Text(formatClockMs(state.positionMs), style = clockStyle, color = muted)
+                    Text(formatClockMs(state.durationMs), style = clockStyle, color = muted)
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -643,7 +696,8 @@ fun PlayerTabScreen(
                 Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { speed ->
                         val active = state.playbackSpeed == speed
@@ -653,9 +707,97 @@ fun PlayerTabScreen(
                         ) {
                             Text(
                                 "${speed}x",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.merge(
+                                    TextStyle(fontFeatureSettings = "tnum")
+                                ),
                                 color = if (active) MaterialTheme.colorScheme.secondary else muted,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                    Box {
+                        TextButton(
+                            onClick = { showSleepMenu = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Timer,
+                                contentDescription = "Sleep timer",
+                                tint = if (state.sleepTimerMinutes != null) MaterialTheme.colorScheme.secondary else muted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            if (state.sleepTimerMinutes != null) {
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    "${state.sleepTimerMinutes}m",
+                                    style = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum")),
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        DropdownMenu(expanded = showSleepMenu, onDismissRequest = { showSleepMenu = false }) {
+                            listOf<Int?>(null, 15, 30, 45, 60).forEach { mins ->
+                                DropdownMenuItem(
+                                    text = { Text(if (mins == null) "Timer off" else "$mins minutes") },
+                                    onClick = {
+                                        showSleepMenu = false
+                                        onSetSleepTimer(mins)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Quick actions row: + Playlist, Rename, Share, Delete, More
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f))
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val canManageFile = !state.isOnlinePreview
+                    PlayerActionChip(
+                        icon = { Icon(Icons.Outlined.PlaylistAdd, null, tint = if (canManageFile) onBg else muted.copy(alpha = 0.4f), modifier = Modifier.size(18.dp)) },
+                        label = "Playlist",
+                        enabled = canManageFile,
+                        onClick = { showPlaylistSheet = true }
+                    )
+                    PlayerActionChip(
+                        icon = { Icon(Icons.Outlined.Edit, null, tint = if (canManageFile) onBg else muted.copy(alpha = 0.4f), modifier = Modifier.size(18.dp)) },
+                        label = "Rename",
+                        enabled = canManageFile,
+                        onClick = { showRenameDialog = true }
+                    )
+                    PlayerActionChip(
+                        icon = { Icon(Icons.Outlined.Share, null, tint = if (canManageFile) onBg else muted.copy(alpha = 0.4f), modifier = Modifier.size(18.dp)) },
+                        label = "Share",
+                        enabled = canManageFile,
+                        onClick = { onShareItem(item) }
+                    )
+                    PlayerActionChip(
+                        icon = { Icon(Icons.Outlined.DeleteOutline, null, tint = if (canManageFile) MaterialTheme.colorScheme.error else muted.copy(alpha = 0.4f), modifier = Modifier.size(18.dp)) },
+                        label = "Delete",
+                        enabled = canManageFile,
+                        onClick = { showDeleteDialog = true }
+                    )
+                    Box {
+                        IconButton(onClick = { showMoreMenu = true }, enabled = canManageFile) {
+                            Icon(Icons.Outlined.MoreVert, "More actions", tint = if (canManageFile) muted else muted.copy(alpha = 0.4f))
+                        }
+                        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Move to Folder…") },
+                                leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showMoveSheet = true
+                                }
                             )
                         }
                     }
@@ -711,6 +853,7 @@ fun PlayerTabScreen(
                     ArtworkThumb(
                         title = q.name.substringBeforeLast('.'),
                         thumbnailUrl = q.thumbnailUrl,
+                        miniThumbnailBase64 = q.miniThumbnailBase64,
                         isVideo = q.isVideo,
                         size = 38.dp,
                         cornerRadius = 8.dp
@@ -751,5 +894,65 @@ fun PlayerTabScreen(
                 }
             }
         }
+    }
+
+    if (showPlaylistSheet && item != null) {
+        AddToPlaylistSheet(
+            item = item,
+            playlists = playlists,
+            onDismiss = { showPlaylistSheet = false },
+            onSelectPlaylist = { playlistId -> onAddTrackToPlaylist(playlistId, item.id) },
+            onCreatePlaylist = onCreatePlaylist
+        )
+    }
+
+    if (showMoveSheet && item != null) {
+        MoveToFolderSheet(
+            item = item,
+            folders = folders,
+            onDismiss = { showMoveSheet = false },
+            onSelectFolder = { folderId -> onMoveItemToFolder(item.id, folderId) },
+            onCreateFolder = onCreateFolder
+        )
+    }
+
+    if (showRenameDialog && item != null) {
+        RenameMediaDialog(
+            item = item,
+            onDismiss = { showRenameDialog = false },
+            onConfirmRename = { newBase -> onRenameItem(item, newBase) }
+        )
+    }
+
+    if (showDeleteDialog && item != null) {
+        DeleteMediaDialog(
+            item = item,
+            onDismiss = { showDeleteDialog = false },
+            onConfirmDelete = { scope -> onDeleteItemWithScope(item, scope) }
+        )
+    }
+}
+
+@Composable
+private fun PlayerActionChip(
+    icon: @Composable () -> Unit,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        icon()
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        )
     }
 }

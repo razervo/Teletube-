@@ -40,16 +40,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.teletube.app.model.DeleteScope
 import com.teletube.app.model.DownloadJob
 import com.teletube.app.model.DownloadJobStatus
+import com.teletube.app.model.LibraryEntry
 import com.teletube.app.ui.components.ArtworkThumb
+import com.teletube.app.ui.components.DeleteMediaDialog
 import com.teletube.app.ui.components.formatEtaSec
 import com.teletube.app.ui.components.formatFileBytes
 import com.teletube.app.ui.components.formatSpeedBps
@@ -57,11 +65,13 @@ import com.teletube.app.ui.components.formatSpeedBps
 @Composable
 fun DownloadsScreen(
     jobs: List<DownloadJob>,
+    libraryItems: List<LibraryEntry.MediaFile>,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onCancel: (String) -> Unit,
     onRetry: (String) -> Unit,
     onRemove: (String) -> Unit,
+    onDeleteItemWithScope: (LibraryEntry.MediaFile, DeleteScope) -> Unit,
     onClearCompleted: () -> Unit,
     onPlayJob: (DownloadJob) -> Unit,
     onOpenFile: (DownloadJob) -> Unit,
@@ -70,6 +80,7 @@ fun DownloadsScreen(
     onShareJob: (DownloadJob) -> Unit,
     onOpenInTelegram: (DownloadJob) -> Unit
 ) {
+    var pendingDelete by remember { mutableStateOf<Pair<DownloadJob, LibraryEntry.MediaFile>?>(null) }
     val onBg = MaterialTheme.colorScheme.onBackground
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
@@ -208,11 +219,40 @@ fun DownloadsScreen(
                         onShare = { onShareJob(job) },
                         onOpenInTelegram = { onOpenInTelegram(job) },
                         onRetry = { onRetry(job.id) },
-                        onRemove = { onRemove(job.id) }
+                        onRemove = {
+                            val matching = if (job.status == DownloadJobStatus.COMPLETED) {
+                                libraryItems.firstOrNull { item ->
+                                    (job.fileName != null && item.name == job.fileName) ||
+                                        (job.contentUri != null && item.contentUri?.toString() == job.contentUri) ||
+                                        (job.telegramChatId != null && job.telegramMessageId != null &&
+                                            item.telegramRecord?.chatId == job.telegramChatId &&
+                                            item.telegramRecord?.messageId == job.telegramMessageId)
+                                }
+                            } else null
+                            if (matching != null) {
+                                pendingDelete = job to matching
+                            } else {
+                                onRemove(job.id)
+                            }
+                        }
                     )
                 }
             }
         }
+    }
+
+    pendingDelete?.let { (job, media) ->
+        DeleteMediaDialog(
+            item = media,
+            onDismiss = { pendingDelete = null },
+            onConfirmDelete = { scope ->
+                onDeleteItemWithScope(media, scope)
+                if (scope == DeleteScope.BOTH || (scope == DeleteScope.LOCAL && media.telegramRecord == null) || (scope == DeleteScope.CLOUD && media.isCloudOnly)) {
+                    onRemove(job.id)
+                }
+                pendingDelete = null
+            }
+        )
     }
 }
 
@@ -275,32 +315,52 @@ private fun ActiveDownloadCard(
             }
 
             Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(
-                progress = { (job.progressPercent / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = if (job.status == DownloadJobStatus.PAUSED) muted else accent,
-                trackColor = onSurface.copy(alpha = 0.08f)
-            )
+            val isConnecting = (job.status == DownloadJobStatus.RUNNING || job.status == DownloadJobStatus.VERIFYING) &&
+                job.progressPercent <= 0.5f && job.bytesDownloaded == 0L
+            if (isConnecting) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = accent,
+                    trackColor = onSurface.copy(alpha = 0.08f)
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { (job.progressPercent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = if (job.status == DownloadJobStatus.PAUSED) muted else accent,
+                    trackColor = onSurface.copy(alpha = 0.08f)
+                )
+            }
             Spacer(Modifier.height(6.dp))
 
             val sizeText = when {
                 job.totalBytes > 0L -> "${formatFileBytes(job.bytesDownloaded)} / ${formatFileBytes(job.totalBytes)}"
                 job.bytesDownloaded > 0L -> formatFileBytes(job.bytesDownloaded)
+                isConnecting -> "Connecting…"
                 else -> "${job.progressPercent.toInt()}%"
             }
             val speedText = formatSpeedBps(job.bytesPerSec)
             val etaText = if (job.status == DownloadJobStatus.RUNNING) formatEtaSec(job.etaSeconds) else ""
             val metaLine = listOf(sizeText, speedText, etaText).filter { it.isNotBlank() }.joinToString(" · ")
+            val tnumStyle = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum"))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(metaLine, style = MaterialTheme.typography.labelSmall, color = muted)
-                Text("${job.progressPercent.toInt()}%", style = MaterialTheme.typography.labelSmall, color = onSurface, fontWeight = FontWeight.SemiBold)
+                Text(metaLine, style = tnumStyle, color = muted)
+                Text(
+                    text = if (isConnecting) "—" else "${job.progressPercent.toInt()}%",
+                    style = tnumStyle,
+                    color = onSurface,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

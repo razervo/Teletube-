@@ -123,6 +123,22 @@ enum class SearchTab(val label: String) {
     TELEGRAM("Telegram")
 }
 
+enum class UnifiedSearchFilter(val label: String) {
+    ALL("All"),
+    TOP_MATCH("Top Match"),
+    AUDIO("Audio"),
+    VIDEO("Video"),
+    TELEGRAM("Telegram"),
+    YOUTUBE("YouTube"),
+    LIBRARY("Library")
+}
+
+enum class DeleteScope {
+    LOCAL,
+    CLOUD,
+    BOTH
+}
+
 enum class TelegramSearchScope(val label: String) {
     MY_CHATS_AND_SAVED("My Chats & Saved"),
     GLOBAL("Global"),
@@ -235,7 +251,10 @@ data class TelegramMediaResult(
     val isInSavedMessages: Boolean,
     val isPublicChannel: Boolean = false,
     val isDocumentMedia: Boolean = false,
-    val alreadyInLibrary: Boolean = false
+    val alreadyInLibrary: Boolean = false,
+    val thumbnailFileId: Int? = null,
+    val thumbnailLocalPath: String? = null,
+    val miniThumbnailBase64: String? = null
 )
 
 data class MediaFormatOption(
@@ -282,6 +301,40 @@ data class SearchResult(
     val url: String
 )
 
+sealed interface UnifiedSearchEntry {
+    val key: String
+    val score: Int
+    val isVideo: Boolean
+    val isAudio: Boolean
+
+    data class SavedItem(
+        override val key: String,
+        override val score: Int,
+        val item: LibraryEntry.MediaFile
+    ) : UnifiedSearchEntry {
+        override val isVideo: Boolean get() = item.isVideo
+        override val isAudio: Boolean get() = !item.isVideo
+    }
+
+    data class TelegramItem(
+        override val key: String,
+        override val score: Int,
+        val item: TelegramMediaResult
+    ) : UnifiedSearchEntry {
+        override val isVideo: Boolean get() = item.isVideo
+        override val isAudio: Boolean get() = !item.isVideo
+    }
+
+    data class YoutubeItem(
+        override val key: String,
+        override val score: Int,
+        val item: SearchResult
+    ) : UnifiedSearchEntry {
+        override val isVideo: Boolean get() = true
+        override val isAudio: Boolean get() = true
+    }
+}
+
 data class MediaPreview(
     val url: String,
     val title: String,
@@ -324,6 +377,10 @@ data class DownloadJob(
     val customFormatId: String? = null,
     val targetFolderId: String? = null,
     val targetPlaylistId: String? = null,
+    val subfolderName: String? = null,
+    val albumName: String? = null,
+    val playlistIndex: Int? = null,
+    val playlistTotal: Int? = null,
     val telegramChatId: Long? = null,
     val telegramMessageId: Long? = null,
     val telegramFileId: Int? = null,
@@ -415,6 +472,8 @@ sealed interface LibraryEntry {
         val telegramRecord: TelegramIndexRecord? = null,
         val remoteStreamUrl: String? = null,
         val thumbnailUrl: String? = null,
+        val miniThumbnailBase64: String? = null,
+        val albumName: String? = null,
         val displayPath: String? = null,
         val sourceChannelTitle: String? = null,
         val isCloudOnly: Boolean = false,
@@ -438,8 +497,11 @@ data class PlaybackUiState(
     val isBuffering: Boolean = false,
     val isOnlinePreview: Boolean = false,
     val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playbackSpeed: Float = 1.0f,
+    val sleepTimerMinutes: Int? = null,
+    val sleepTimerEndsAtMs: Long? = null,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
     val streamingFromCloud: Boolean = false,

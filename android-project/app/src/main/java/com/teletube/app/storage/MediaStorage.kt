@@ -50,21 +50,42 @@ object MediaStorage {
         return File(downloads, PUBLIC_FOLDER_NAME).apply { mkdirs() }
     }
 
-    fun exportStagingFiles(context: Context, stagingDir: File): List<ExportedMedia> {
+    fun sanitizeFolderName(raw: String): String =
+        raw.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(64)
+            .ifBlank { "Playlist" }
+
+    fun exportStagingFiles(
+        context: Context,
+        stagingDir: File,
+        subfolderName: String? = null
+    ): List<ExportedMedia> {
         val mediaFiles = stagingDir.walkTopDown()
             .filter { it.isFile && it.extension.lowercase() in SUPPORTED_EXTENSIONS }
             .toList()
 
+        val cleanSubfolder = subfolderName?.takeIf { it.isNotBlank() }?.let { sanitizeFolderName(it) }
         val exported = mutableListOf<ExportedMedia>()
         val resolver = context.contentResolver
-        val existingNames = queryExistingTeleTubeNames(context).toMutableSet()
+        val existingNames = queryExistingTeleTubeNames(context, cleanSubfolder).toMutableSet()
+        val relativePath = if (cleanSubfolder != null) {
+            "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_FOLDER_NAME/$cleanSubfolder"
+        } else {
+            "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_FOLDER_NAME"
+        }
+        val displayPrefix = if (cleanSubfolder != null) {
+            "Downloads/$PUBLIC_FOLDER_NAME/$cleanSubfolder"
+        } else {
+            "Downloads/$PUBLIC_FOLDER_NAME"
+        }
 
         mediaFiles.forEach { source ->
             val targetName = uniqueFileNameFromSet(existingNames, source.name)
             existingNames += targetName.lowercase()
             val mime = mimeTypeFor(source.extension)
-            val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_FOLDER_NAME"
-            val displayPath = "Downloads/$PUBLIC_FOLDER_NAME/$targetName"
+            val displayPath = "$displayPrefix/$targetName"
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
@@ -93,12 +114,18 @@ object MediaStorage {
                     }.onFailure {
                         resolver.delete(uri, null, null)
                         // Fallback copy to app-specific Downloads folder so file is never lost
-                        val appFallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), PUBLIC_FOLDER_NAME).apply { mkdirs() }
+                        val appFallbackBase = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), PUBLIC_FOLDER_NAME)
+                        val appFallbackDir = if (cleanSubfolder != null) File(appFallbackBase, cleanSubfolder) else appFallbackBase
+                        appFallbackDir.mkdirs()
                         val dest = File(appFallbackDir, targetName)
                         source.copyTo(dest, overwrite = true)
                         exported += ExportedMedia(
                             fileName = targetName,
-                            displayPath = "Android/data/${context.packageName}/files/Download/$PUBLIC_FOLDER_NAME/$targetName",
+                            displayPath = if (cleanSubfolder != null) {
+                                "Android/data/${context.packageName}/files/Download/$PUBLIC_FOLDER_NAME/$cleanSubfolder/$targetName"
+                            } else {
+                                "Android/data/${context.packageName}/files/Download/$PUBLIC_FOLDER_NAME/$targetName"
+                            },
                             mimeType = mime,
                             sizeBytes = dest.length(),
                             contentUri = contentUriFor(context, dest),
@@ -107,7 +134,8 @@ object MediaStorage {
                     }
                 }
             } else {
-                val targetDir = getPublicDownloadDir()
+                val baseDir = getPublicDownloadDir()
+                val targetDir = if (cleanSubfolder != null) File(baseDir, cleanSubfolder).apply { mkdirs() } else baseDir
                 val dest = File(targetDir, targetName)
                 source.copyTo(dest, overwrite = true)
                 exported += ExportedMedia(
@@ -144,20 +172,26 @@ object MediaStorage {
         val cloudRecords = prefs.getTelegramIndex()
         val folderMap = prefs.getItemFolderMap()
         val tagsMap = prefs.getItemTagsMap()
+        val albumMap = prefs.getItemAlbumMap()
 
         val cloudByName = cloudRecords.associateBy { it.fileName.lowercase() }
         val matchedCloudIds = mutableSetOf<String>()
-        val seenNames = mutableSetOf<String>()
+        val seenKeys = mutableSetOf<String>()
         val result = mutableListOf<LibraryEntry.MediaFile>()
 
-        // 1. Android 10-15 Scoped Storage MediaStore.Downloads entries
+        // 1. Android 10-15 Scoped Storage MediaStore.Downloads entries (including subfolders)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             queryMediaStoreItems(context).forEach { ms ->
-                val lower = ms.name.lowercase()
-                if (!seenNames.add(lower)) return@forEach
+                val dedupeKey = "${ms.subfolder.orEmpty().lowercase()}/${ms.name.lowercase()}"
+                if (!seenKeys.add(dedupeKey)) return@forEach
                 val id = "local_${ms.name}"
-                val cloud = cloudByName[lower]
+                val cloud = cloudByName[ms.name.lowercase()]
                 if (cloud != null) matchedCloudIds += cloud.id
+                val dispPath = if (!ms.subfolder.isNullOrBlank()) {
+                    "Downloads/$PUBLIC_FOLDER_NAME/${ms.subfolder}/${ms.name}"
+                } else {
+                    "Downloads/$PUBLIC_FOLDER_NAME/${ms.name}"
+                }
                 result += LibraryEntry.MediaFile(
                     id = id,
                     name = ms.name,
@@ -171,27 +205,40 @@ object MediaStorage {
                     tags = tagsMap[id].orEmpty().ifEmpty { cloud?.tags.orEmpty() },
                     folderId = folderMap[id] ?: cloud?.folderId,
                     telegramRecord = cloud,
-                    displayPath = "Downloads/$PUBLIC_FOLDER_NAME/${ms.name}",
+                    albumName = albumMap[id] ?: ms.subfolder,
+                    displayPath = dispPath,
                     isCloudOnly = false,
                     isCachedLocally = true
                 )
             }
         }
 
-        // 2. Legacy / direct Downloads/TeleTube files + app fallback files
+        // 2. Legacy / direct Downloads/TeleTube files + nested playlist subfolders
         val candidateDirs = listOfNotNull(
             runCatching { getPublicDownloadDir() }.getOrNull(),
             context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, PUBLIC_FOLDER_NAME) }
         )
-        candidateDirs.forEach { dir ->
-            dir.listFiles()
-                ?.filter { it.isFile && it.extension.lowercase() in SUPPORTED_EXTENSIONS }
-                ?.forEach { file ->
-                    val lower = file.name.lowercase()
-                    if (!seenNames.add(lower)) return@forEach
+        candidateDirs.forEach { baseDir ->
+            if (!baseDir.exists()) return@forEach
+            baseDir.walkTopDown()
+                .maxDepth(3)
+                .filter { it.isFile && it.extension.lowercase() in SUPPORTED_EXTENSIONS }
+                .forEach { file ->
+                    val relSub = file.parentFile
+                        ?.takeIf { it.absolutePath != baseDir.absolutePath }
+                        ?.relativeToOrNull(baseDir)
+                        ?.path
+                        ?.replace('\\', '/')
+                    val dedupeKey = "${relSub.orEmpty().lowercase()}/${file.name.lowercase()}"
+                    if (!seenKeys.add(dedupeKey)) return@forEach
                     val id = "local_${file.name}"
-                    val cloud = cloudByName[lower]
+                    val cloud = cloudByName[file.name.lowercase()]
                     if (cloud != null) matchedCloudIds += cloud.id
+                    val dispPath = if (!relSub.isNullOrBlank()) {
+                        "Downloads/$PUBLIC_FOLDER_NAME/$relSub/${file.name}"
+                    } else {
+                        "Downloads/$PUBLIC_FOLDER_NAME/${file.name}"
+                    }
                     result += LibraryEntry.MediaFile(
                         id = id,
                         name = file.name,
@@ -205,14 +252,15 @@ object MediaStorage {
                         tags = tagsMap[id].orEmpty().ifEmpty { cloud?.tags.orEmpty() },
                         folderId = folderMap[id] ?: cloud?.folderId,
                         telegramRecord = cloud,
-                        displayPath = "Downloads/$PUBLIC_FOLDER_NAME/${file.name}",
+                        albumName = albumMap[id] ?: relSub,
+                        displayPath = dispPath,
                         isCloudOnly = false,
                         isCachedLocally = true
                     )
                 }
         }
 
-        // 3. Telegram Saved Messages cloud-only entries
+        // 3. Telegram Saved Messages / Cloud-only entries
         cloudRecords
             .filterNot { it.id in matchedCloudIds }
             .forEach { cloud ->
@@ -230,8 +278,9 @@ object MediaStorage {
                     tags = tagsMap[cloud.id].orEmpty().ifEmpty { cloud.tags },
                     folderId = folderMap[cloud.id] ?: cloud.folderId,
                     telegramRecord = cloud,
-                    displayPath = cached?.let { "Downloads/$PUBLIC_FOLDER_NAME/${cloud.fileName}" } ?: "Telegram Saved Messages",
-                    sourceChannelTitle = "Saved Messages",
+                    albumName = albumMap[cloud.id],
+                    displayPath = cached?.let { "Downloads/$PUBLIC_FOLDER_NAME/${cloud.fileName}" } ?: "TeleTube Cloud",
+                    sourceChannelTitle = "TeleTube Cloud",
                     isCloudOnly = cached == null,
                     isCachedLocally = cached != null
                 )
@@ -245,17 +294,20 @@ object MediaStorage {
         val name: String,
         val mimeType: String,
         val sizeBytes: Long,
-        val lastModified: Long
+        val lastModified: Long,
+        val subfolder: String?
     )
 
-    private fun queryExistingTeleTubeNames(context: Context): Set<String> {
+    private fun queryExistingTeleTubeNames(context: Context, subfolderName: String? = null): Set<String> {
         val names = mutableSetOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            queryMediaStoreItems(context).forEach { names += it.name.lowercase() }
+            queryMediaStoreItems(context)
+                .filter { (it.subfolder ?: "").equals(subfolderName ?: "", ignoreCase = true) }
+                .forEach { names += it.name.lowercase() }
         } else {
-            runCatching { getPublicDownloadDir() }.getOrNull()
-                ?.listFiles()
-                ?.forEach { names += it.name.lowercase() }
+            val base = runCatching { getPublicDownloadDir() }.getOrNull()
+            val dir = if (!subfolderName.isNullOrBlank() && base != null) File(base, subfolderName) else base
+            dir?.listFiles()?.forEach { names += it.name.lowercase() }
         }
         return names
     }
@@ -286,18 +338,25 @@ object MediaStorage {
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.MIME_TYPE)
                 val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
                 val modCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
+                val relCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.RELATIVE_PATH)
                 while (cursor.moveToNext()) {
                     val name = cursor.getString(nameCol) ?: continue
                     val ext = name.substringAfterLast('.', "").lowercase()
                     if (ext !in SUPPORTED_EXTENSIONS) continue
                     val id = cursor.getLong(idCol)
+                    val relPath = cursor.getString(relCol).orEmpty()
+                    val marker = "$PUBLIC_FOLDER_NAME/"
+                    val sub = relPath.substringAfter(marker, "")
+                        .trim('/')
+                        .takeIf { it.isNotBlank() }
                     val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
                     rows += MediaStoreRow(
                         uri = uri,
                         name = name,
                         mimeType = cursor.getString(mimeCol) ?: mimeTypeFor(ext),
                         sizeBytes = cursor.getLong(sizeCol),
-                        lastModified = cursor.getLong(modCol) * 1000L
+                        lastModified = cursor.getLong(modCol) * 1000L,
+                        subfolder = sub
                     )
                 }
             }
@@ -305,16 +364,84 @@ object MediaStorage {
         return rows
     }
 
-    fun deleteItem(context: Context, item: LibraryEntry.MediaFile): Boolean {
-        val prefs = TeleTubePreferences(context)
-        var deleted = true
-        if (item.file != null && item.file.exists()) {
-            deleted = item.file.delete()
-        } else if (item.contentUri != null && item.contentUri.scheme == "content") {
-            deleted = runCatching { context.contentResolver.delete(item.contentUri, null, null) > 0 }.getOrDefault(false)
+    /**
+     * Renames a local MediaStore / legacy File item and migrates folder, tag, album,
+     * playlist, and Telegram index references atomically.
+     */
+    fun renameItem(
+        context: Context,
+        item: LibraryEntry.MediaFile,
+        rawNewBaseName: String
+    ): Result<LibraryEntry.MediaFile> = runCatching {
+        val cleanedBase = rawNewBaseName
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .trim()
+            .take(110)
+        require(cleanedBase.isNotBlank()) { "Enter a valid file name." }
+
+        val ext = item.extension.ifBlank { item.name.substringAfterLast('.', "mp3") }
+        val newFileName = if (cleanedBase.endsWith(".$ext", ignoreCase = true)) {
+            cleanedBase
+        } else {
+            "$cleanedBase.$ext"
         }
+        if (newFileName.equals(item.name, ignoreCase = false)) {
+            return@runCatching item
+        }
+
+        val prefs = TeleTubePreferences(context)
+        var newFile: File? = item.file
+        var newUri: Uri? = item.contentUri
+        val oldDirPath = item.displayPath?.substringBeforeLast('/', "")
+        val newDisplayPath = if (!oldDirPath.isNullOrBlank()) "$oldDirPath/$newFileName" else "Downloads/$PUBLIC_FOLDER_NAME/$newFileName"
+
+        if (item.file != null && item.file.exists()) {
+            val targetFile = File(item.file.parentFile, newFileName)
+            check(!targetFile.exists()) { "A file named \"$newFileName\" already exists." }
+            check(item.file.renameTo(targetFile)) { "Unable to rename local file." }
+            newFile = targetFile
+            newUri = contentUriFor(context, targetFile)
+        } else if (item.contentUri != null && item.contentUri.scheme == "content") {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, newFileName)
+            }
+            val updated = context.contentResolver.update(item.contentUri, values, null, null)
+            check(updated > 0) { "Android storage declined renaming this file." }
+        }
+
+        val newId = if (item.id.startsWith("local_")) "local_$newFileName" else item.id
+        prefs.renameItemMeta(item.id, newId, item.name, newFileName)
+
+        item.copy(
+            id = newId,
+            name = newFileName,
+            file = newFile,
+            contentUri = newUri,
+            displayPath = newDisplayPath,
+            telegramRecord = item.telegramRecord?.copy(fileName = newFileName)
+        )
+    }
+
+    fun deleteLocalOnly(context: Context, item: LibraryEntry.MediaFile): Boolean {
+        if (item.file != null && item.file.exists()) {
+            return item.file.delete()
+        }
+        if (item.contentUri != null && item.contentUri.scheme == "content") {
+            return runCatching { context.contentResolver.delete(item.contentUri, null, null) > 0 }.getOrDefault(false)
+        }
+        return false
+    }
+
+    fun deleteCloudIndexOnly(context: Context, item: LibraryEntry.MediaFile) {
+        val prefs = TeleTubePreferences(context)
         item.telegramRecord?.let { prefs.removeTelegramIndexRecord(it.id) }
-        return deleted
+    }
+
+    fun deleteItem(context: Context, item: LibraryEntry.MediaFile): Boolean {
+        val localDeleted = deleteLocalOnly(context, item)
+        deleteCloudIndexOnly(context, item)
+        TeleTubePreferences(context).deleteItemMeta(item.id)
+        return localDeleted
     }
 
     fun deleteLocalCopy(context: Context, uriString: String?, filePath: String?): Boolean {

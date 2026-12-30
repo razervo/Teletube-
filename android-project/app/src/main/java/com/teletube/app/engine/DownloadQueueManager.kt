@@ -39,6 +39,9 @@ object DownloadQueueManager {
     private val _events = MutableStateFlow<String?>(null)
     val lastEvent: StateFlow<String?> = _events.asStateFlow()
 
+    private val lastEmitMs = ConcurrentHashMap<String, Long>()
+    private var persistJob: Job? = null
+
     @Volatile
     private var appContext: Context? = null
 
@@ -50,16 +53,39 @@ object DownloadQueueManager {
         appContext = ctx
         if (!historyLoaded) {
             historyLoaded = true
-            val saved = TeleTubePreferences(ctx).getDownloadHistory()
-            if (saved.isNotEmpty() && _jobs.value.isEmpty()) {
-                _jobs.value = saved
+            scope.launch {
+                val saved = TeleTubePreferences(ctx).getDownloadHistory()
+                if (saved.isNotEmpty() && _jobs.value.isEmpty()) {
+                    _jobs.value = saved
+                }
             }
         }
     }
 
     private fun persistHistory(context: Context? = appContext) {
         val ctx = context ?: return
-        TeleTubePreferences(ctx).saveDownloadHistory(_jobs.value)
+        persistJob?.cancel()
+        persistJob = scope.launch {
+            kotlinx.coroutines.delay(250L)
+            TeleTubePreferences(ctx).saveDownloadHistory(_jobs.value)
+        }
+    }
+
+    fun updateItemRenameInHistory(oldFileName: String, newFileName: String, newDisplayPath: String) {
+        val newTitle = newFileName.substringBeforeLast('.')
+        _jobs.update { list ->
+            list.map { job ->
+                if (!job.fileName.isNullOrBlank() && job.fileName.equals(oldFileName, ignoreCase = true)) {
+                    job.copy(
+                        fileName = newFileName,
+                        title = newTitle,
+                        displayPath = newDisplayPath,
+                        statusLine = if (job.status == DownloadJobStatus.COMPLETED) "Saved to $newDisplayPath" else job.statusLine
+                    )
+                } else job
+            }
+        }
+        persistHistory()
     }
 
     fun enqueue(context: Context, job: DownloadJob) {
@@ -153,9 +179,11 @@ object DownloadQueueManager {
 
     private fun pumpQueue(context: Context) {
         val prefs = TeleTubePreferences(context)
-        val maxConcurrent = prefs.getMaxConcurrentDownloads()
+        val configuredMax = prefs.getMaxConcurrentDownloads()
+        val onWifi = isOnWifi(context)
+        val maxConcurrent = if (onWifi) configuredMax else configuredMax.coerceAtMost(2)
 
-        if (prefs.getWifiOnlyDownloads() && !isOnWifi(context)) {
+        if (prefs.getWifiOnlyDownloads() && !onWifi) {
             _jobs.value
                 .filter { it.status == DownloadJobStatus.QUEUED }
                 .forEach { queued ->
@@ -195,24 +223,54 @@ object DownloadQueueManager {
         prefs: TeleTubePreferences,
         job: DownloadJob
     ) {
-        updateJob(job.id) { it.copy(status = DownloadJobStatus.RUNNING, statusLine = "Starting download...") }
+        updateJob(job.id) { it.copy(status = DownloadJobStatus.RUNNING, statusLine = "Connecting…") }
         val stagingDir = MediaStorage.createStagingDir(context)
+        var lastPct = 0f
+        var lastEta = -1L
+        var lastBytes = 0L
+        var lastTotal = job.totalBytes
+        var lastSpeed = 0L
+        var lastPhase = "Connecting…"
+        var lastSampleTime = System.currentTimeMillis()
         try {
             val request = DownloadEngine.buildJobRequest(job, stagingDir)
             DownloadEngine.executeRequest(context, request, job.id) { progress, etaSeconds, line ->
-                val clean = line.lineSequence().lastOrNull()?.take(80).orEmpty()
-                updateJob(job.id) {
-                    it.copy(
-                        status = DownloadJobStatus.RUNNING,
-                        progressPercent = progress.coerceIn(0f, 100f),
-                        etaSeconds = etaSeconds,
-                        statusLine = clean.ifBlank { "${progress.toInt()}% downloaded" }
-                    )
+                val snap = DownloadEngine.parseProgressLine(line, progress.coerceAtLeast(lastPct), if (etaSeconds >= 0L) etaSeconds else lastEta)
+                val now = System.currentTimeMillis()
+                if (snap != null) {
+                    lastPct = snap.percent
+                    if (snap.bytesDownloaded > 0L) lastBytes = snap.bytesDownloaded
+                    if (snap.totalBytes > 0L) lastTotal = snap.totalBytes
+                    if (snap.bytesPerSec > 0L) {
+                        lastSpeed = snap.bytesPerSec
+                    } else if (lastBytes > 0L && now - lastSampleTime >= 500L) {
+                        lastSampleTime = now
+                    }
+                    if (snap.etaSeconds >= 0L) lastEta = snap.etaSeconds
+                    lastPhase = snap.phaseLine
+                } else if (progress > 0f) {
+                    lastPct = progress.coerceIn(0f, 100f)
+                    if (etaSeconds >= 0L) lastEta = etaSeconds
+                    lastPhase = "Downloading · ${lastPct.toInt()}%"
                 }
-                DownloadForegroundService.updateNotification(context)
+                val isCritical = lastPct >= 99f || lastPhase.startsWith("Converting") || lastPhase.startsWith("Merging") || lastPhase.startsWith("Tagging")
+                if (shouldEmitProgress(job.id, now, force = isCritical)) {
+                    updateJob(job.id) {
+                        it.copy(
+                            status = DownloadJobStatus.RUNNING,
+                            progressPercent = lastPct,
+                            bytesDownloaded = lastBytes,
+                            totalBytes = lastTotal,
+                            bytesPerSec = lastSpeed,
+                            etaSeconds = lastEta,
+                            statusLine = lastPhase
+                        )
+                    }
+                    DownloadForegroundService.updateNotification(context, force = isCritical)
+                }
             }
 
-            val exportedFiles = MediaStorage.exportStagingFiles(context, stagingDir)
+            val exportedFiles = MediaStorage.exportStagingFiles(context, stagingDir, job.subfolderName)
             if (exportedFiles.isEmpty()) {
                 error("Download finished, but no output media file was found.")
             }
@@ -222,6 +280,9 @@ object DownloadQueueManager {
                 val itemId = "local_${exported.fileName}"
                 if (!job.targetFolderId.isNullOrBlank()) {
                     prefs.setItemFolder(itemId, job.targetFolderId)
+                }
+                if (!job.albumName.isNullOrBlank()) {
+                    prefs.setItemAlbum(itemId, job.albumName)
                 }
                 if (!job.targetPlaylistId.isNullOrBlank()) {
                     val playlists = prefs.getPlaylists().map { p ->
@@ -315,33 +376,38 @@ object DownloadQueueManager {
         val target = File(stagingDir, "$safeName.$ext")
         var lastTimestamp = System.currentTimeMillis()
         var lastBytes = 0L
+        var smoothedSpeed = 0L
 
         val result = TdLibManager.downloadFileToPath(fileId, target) { downloaded, total ->
             val now = System.currentTimeMillis()
-            val dtSec = ((now - lastTimestamp) / 1000.0).coerceAtLeast(0.25)
-            val speed = if (downloaded > lastBytes) ((downloaded - lastBytes) / dtSec).toLong() else 0L
-            if (now - lastTimestamp >= 500L) {
+            val dtMs = now - lastTimestamp
+            if (dtMs >= 350L && downloaded > lastBytes) {
+                val instantSpeed = ((downloaded - lastBytes) * 1000L / dtMs.coerceAtLeast(1L)).coerceAtLeast(0L)
+                smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 6 + instantSpeed * 4) / 10)
                 lastTimestamp = now
                 lastBytes = downloaded
             }
             val pct = if (total > 0L) (downloaded * 100f / total).coerceIn(0f, 100f) else 0f
-            val eta = if (speed > 0L && total > downloaded) (total - downloaded) / speed else -1L
-            updateJob(job.id) {
-                it.copy(
-                    status = DownloadJobStatus.RUNNING,
-                    progressPercent = pct,
-                    bytesDownloaded = downloaded,
-                    totalBytes = total,
-                    bytesPerSec = if (speed > 0L) speed else it.bytesPerSec,
-                    etaSeconds = eta,
-                    statusLine = "Telegram · ${pct.toInt()}%"
-                )
+            val eta = if (smoothedSpeed > 0L && total > downloaded) (total - downloaded) / smoothedSpeed else -1L
+            val isComplete = total > 0L && downloaded >= total
+            if (shouldEmitProgress(job.id, now, force = isComplete)) {
+                updateJob(job.id) {
+                    it.copy(
+                        status = DownloadJobStatus.RUNNING,
+                        progressPercent = pct,
+                        bytesDownloaded = downloaded,
+                        totalBytes = total,
+                        bytesPerSec = smoothedSpeed,
+                        etaSeconds = eta,
+                        statusLine = if (pct > 0f) "Telegram · ${pct.toInt()}%" else "Connecting to Telegram…"
+                    )
+                }
+                DownloadForegroundService.updateNotification(context, force = isComplete)
             }
-            DownloadForegroundService.updateNotification(context)
         }
 
         result.onSuccess { file ->
-            val exported = MediaStorage.exportStagingFiles(context, stagingDir)
+            val exported = MediaStorage.exportStagingFiles(context, stagingDir, job.subfolderName)
             val primary = exported.firstOrNull()
             val fileName = primary?.fileName ?: file.name
             val displayPath = primary?.displayPath ?: "Downloads/TeleTube/$fileName"
@@ -510,9 +576,24 @@ object DownloadQueueManager {
         }
     }
 
+    private fun shouldEmitProgress(jobId: String, nowMs: Long, force: Boolean = false): Boolean {
+        if (force) {
+            lastEmitMs[jobId] = nowMs
+            return true
+        }
+        val prev = lastEmitMs[jobId] ?: 0L
+        return if (nowMs - prev >= 180L) {
+            lastEmitMs[jobId] = nowMs
+            true
+        } else false
+    }
+
     private fun updateJob(id: String, persist: Boolean = false, transform: (DownloadJob) -> DownloadJob) {
         _jobs.update { list -> list.map { if (it.id == id) transform(it) else it } }
-        if (persist) persistHistory()
+        if (persist) {
+            lastEmitMs.remove(id)
+            persistHistory()
+        }
     }
 
     private fun isOnWifi(context: Context): Boolean {

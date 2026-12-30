@@ -29,8 +29,13 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
 import coil.compose.AsyncImage
 import com.teletube.app.ui.theme.accentColorForKey
+import java.io.File
 
 /**
  * Lightweight long-press drag-reorder state for LazyColumn items without extra Gradle deps.
@@ -128,6 +133,7 @@ fun ArtworkThumb(
     isVideo: Boolean,
     size: Dp = 48.dp,
     cornerRadius: Dp = 10.dp,
+    miniThumbnailBase64: String? = null,
     modifier: Modifier = Modifier
 ) {
     val accent = remember(title) { accentColorForKey(title) }
@@ -139,6 +145,22 @@ fun ArtworkThumb(
                 Color(0xFF14141A)
             )
         )
+    }
+    val miniBitmap = remember(miniThumbnailBase64) {
+        miniThumbnailBase64?.takeIf { it.isNotBlank() }?.let { b64 ->
+            runCatching {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val coilModel = remember(thumbnailUrl) {
+        when {
+            thumbnailUrl.isNullOrBlank() -> null
+            thumbnailUrl.startsWith("http", true) || thumbnailUrl.startsWith("content://", true) || thumbnailUrl.startsWith("file://", true) -> thumbnailUrl
+            thumbnailUrl.startsWith("/") -> File(thumbnailUrl)
+            else -> thumbnailUrl
+        }
     }
     Box(
         modifier = modifier
@@ -153,9 +175,17 @@ fun ArtworkThumb(
             tint = Color.White.copy(alpha = 0.85f),
             modifier = Modifier.size(size * 0.44f)
         )
-        if (!thumbnailUrl.isNullOrBlank()) {
+        if (miniBitmap != null) {
+            Image(
+                bitmap = miniBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (coilModel != null) {
             AsyncImage(
-                model = thumbnailUrl,
+                model = coilModel,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

@@ -65,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +80,9 @@ import com.teletube.app.model.MediaFolder
 import com.teletube.app.model.MediaFormatOption
 import com.teletube.app.model.MediaPreview
 import com.teletube.app.model.TelegramMediaResult
+import com.teletube.app.model.UnifiedSearchEntry
+import com.teletube.app.model.UnifiedSearchFilter
+import com.teletube.app.storage.MediaStorage
 import com.teletube.app.ui.MainUiState
 import com.teletube.app.ui.components.ArtworkThumb
 import com.teletube.app.ui.components.formatDurationSec
@@ -96,6 +100,7 @@ fun ConverterScreen(
     uiState: MainUiState,
     downloadJobs: List<DownloadJob>,
     onQueryChanged: (String) -> Unit,
+    onSearchFilterSelected: (UnifiedSearchFilter) -> Unit,
     onSubmitOmnibox: () -> Unit,
     onRetryTelegramSearch: () -> Unit,
     onLoadMoreTelegram: () -> Unit,
@@ -105,7 +110,7 @@ fun ConverterScreen(
     onToggleTelegramSelection: (String) -> Unit,
     onDownloadTelegramBatch: (List<TelegramMediaResult>) -> Unit,
     onOpenFormatPreview: (String) -> Unit,
-    onPreviewYoutubeOnline: (url: String, title: String, audioOnly: Boolean, durationSec: Long?, thumbnailUrl: String?) -> Unit,
+    onPreviewYoutubeOnline: (url: String, title: String, audioOnly: Boolean, durationSec: Long?, thumbnailUrl: String?, cachedDirectUrl: String?) -> Unit,
     onDismissPreview: () -> Unit,
     onSelectFormat: (MediaFormatOption) -> Unit,
     onTogglePlaylistEntry: (String) -> Unit,
@@ -156,7 +161,9 @@ fun ConverterScreen(
                 TextButton(onClick = onOpenDownloadsTab) {
                     Text(
                         text = "${activeJobs.size} downloading · $avg%",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.merge(
+                            TextStyle(fontFeatureSettings = "tnum")
+                        ),
                         color = accent,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -287,7 +294,7 @@ fun ConverterScreen(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         if (uiState.query.isBlank()) {
             LazyColumn(
@@ -301,10 +308,12 @@ fun ConverterScreen(
                             title = item.name.substringBeforeLast('.'),
                             subtitle = listOfNotNull(
                                 item.extension.uppercase(),
+                                item.albumName,
                                 item.sourceChannelTitle ?: if (item.telegramRecord != null) "Saved Messages" else "On Device"
                             ).joinToString(" · "),
                             isVideo = item.isVideo,
                             thumbnailUrl = item.thumbnailUrl,
+                            miniThumbnailBase64 = item.miniThumbnailBase64,
                             onClick = {
                                 onPlaySavedItem(item)
                                 onNavigateToPlayer()
@@ -329,7 +338,7 @@ fun ConverterScreen(
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Find songs & videos across your Library, joined & public Telegram channels, and the Web.",
+                                    text = "Find best-matching songs & videos across your Library, Telegram channels, and YouTube.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = muted
                                 )
@@ -339,201 +348,264 @@ fun ConverterScreen(
                 }
             }
         } else {
+            val filteredEntries = remember(uiState.rankedResults, uiState.searchFilter) {
+                when (uiState.searchFilter) {
+                    UnifiedSearchFilter.ALL -> uiState.rankedResults
+                    UnifiedSearchFilter.TOP_MATCH -> uiState.rankedResults.take(5)
+                    UnifiedSearchFilter.AUDIO -> uiState.rankedResults.filter { it.isAudio }
+                    UnifiedSearchFilter.VIDEO -> uiState.rankedResults.filter { it.isVideo }
+                    UnifiedSearchFilter.TELEGRAM -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.TelegramItem>()
+                    UnifiedSearchFilter.YOUTUBE -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.YoutubeItem>()
+                    UnifiedSearchFilter.LIBRARY -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.SavedItem>()
+                }
+            }
+            val topKey = uiState.rankedResults.firstOrNull()?.takeIf { it.score >= 60 }?.key
+            val showTelegramNotices = uiState.searchFilter == UnifiedSearchFilter.ALL ||
+                uiState.searchFilter == UnifiedSearchFilter.TOP_MATCH ||
+                uiState.searchFilter == UnifiedSearchFilter.TELEGRAM ||
+                uiState.searchFilter == UnifiedSearchFilter.AUDIO ||
+                uiState.searchFilter == UnifiedSearchFilter.VIDEO
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(UnifiedSearchFilter.entries, key = { it.name }) { filter ->
+                    val selected = uiState.searchFilter == filter
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSearchFilterSelected(filter) },
+                        label = {
+                            Text(
+                                text = filter.label,
+                                maxLines = 1,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = accent.copy(alpha = 0.2f),
+                            selectedLabelColor = onBg
+                        )
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 112.dp)
             ) {
-                // 1. Saved Library matches
-                if (uiState.savedResults.isNotEmpty()) {
-                    item { SectionLabel("Saved Library") }
-                    items(uiState.savedResults, key = { "saved_${it.id}" }) { item ->
-                        MediaResultRow(
-                            title = item.name.substringBeforeLast('.'),
-                            subtitle = listOfNotNull(
-                                item.extension.uppercase(),
-                                if (item.telegramRecord != null) "Saved Messages" else "Local"
-                            ).joinToString(" · "),
-                            isVideo = item.isVideo,
-                            thumbnailUrl = item.thumbnailUrl,
-                            onClick = {
-                                onPlaySavedItem(item)
-                                onNavigateToPlayer()
-                            }
-                        )
-                        HorizontalDivider(color = onBg.copy(alpha = 0.06f))
-                    }
-                }
-
-                // 2. Telegram Section (always visible during search with real status & retryable errors)
-                item {
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SectionLabel("Telegram Channels & Saved")
+                if (showTelegramNotices && (!tgState.errorMessage.isNullOrBlank() || tgState.isLoading || !tgState.statusNote.isNullOrBlank())) {
+                    item(key = "tg_notice") {
                         if (tgState.isLoading) {
-                            Text("Scanning…", style = MaterialTheme.typography.labelSmall, color = accent)
-                        }
-                    }
-                    if (!tgState.statusNote.isNullOrBlank() && !tgState.isLoading) {
-                        Text(
-                            text = tgState.statusNote,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = muted,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
-                    }
-                    if (!tgState.errorMessage.isNullOrBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.11f))
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Outlined.ErrorOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
                             Text(
-                                text = tgState.errorMessage,
+                                text = "Scanning Telegram channels & YouTube…",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.weight(1f)
+                                color = accent,
+                                modifier = Modifier.padding(bottom = 8.dp)
                             )
-                            TextButton(onClick = onRetryTelegramSearch, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Retry", style = MaterialTheme.typography.labelSmall)
+                        } else if (!tgState.statusNote.isNullOrBlank()) {
+                            Text(
+                                text = tgState.statusNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = muted,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                        }
+                        if (!tgState.errorMessage.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.11f))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = tgState.errorMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onRetryTelegramSearch, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                    Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Retry", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
                 }
 
-                if (tgState.isLoading && uiState.telegramResults.isEmpty()) {
-                    items(2) {
+                if ((uiState.isSearching || tgState.isLoading) && filteredEntries.isEmpty()) {
+                    items(4) {
                         SkeletonResultRow()
                     }
-                }
-
-                items(uiState.telegramResults, key = { "tg_${it.id}" }) { tg ->
-                    val checked = tg.id in uiState.selectedTelegramIds
-                    val sourceLabel = when {
-                        tg.isInSavedMessages -> "Saved Messages"
-                        tg.isPublicChannel -> "Public · ${tg.chatTitle}"
-                        else -> tg.chatTitle
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onStreamTelegram(tg)
-                                onNavigateToPlayer()
-                            }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { onToggleTelegramSelection(tg.id) },
-                            modifier = Modifier.size(32.dp)
+                } else if (filteredEntries.isEmpty()) {
+                    item(key = "empty_filtered") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 44.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = if (checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
-                                contentDescription = "Select file",
-                                tint = if (checked) accent else muted,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        ArtworkThumb(
-                            title = tg.title,
-                            thumbnailUrl = null,
-                            isVideo = tg.isVideo,
-                            size = 44.dp
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = tg.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = onBg,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = listOfNotNull(
-                                    sourceLabel,
-                                    if (tg.isDocumentMedia) "${tg.extension.uppercase()} File" else tg.extension.uppercase(),
-                                    formatDurationSec(tg.durationSeconds).takeIf { it.isNotBlank() },
-                                    formatFileBytes(tg.sizeBytes).takeIf { tg.sizeBytes > 0L }
-                                ).joinToString(" · "),
+                                text = "No ${uiState.searchFilter.label.lowercase()} matches for \"${uiState.query.trim()}\".",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = muted
                             )
-                        }
-                        IconButton(onClick = { onDownloadTelegramBatch(listOf(tg)) }) {
-                            Icon(Icons.Outlined.Download, contentDescription = "Download", tint = onBg)
                         }
                     }
-                    HorizontalDivider(color = onBg.copy(alpha = 0.06f))
                 }
 
-                if (tgState.hasMore || tgState.isLoadingMore) {
-                    item {
-                        Spacer(Modifier.height(8.dp))
+                items(filteredEntries, key = { it.key }) { entry ->
+                    val isTopMatch = entry.key == topKey
+                    when (entry) {
+                        is UnifiedSearchEntry.SavedItem -> {
+                            val item = entry.item
+                            MediaResultRow(
+                                title = item.name.substringBeforeLast('.'),
+                                subtitle = listOfNotNull(
+                                    if (isTopMatch) "Top match" else null,
+                                    "Library",
+                                    item.extension.uppercase(),
+                                    item.albumName,
+                                    if (item.telegramRecord != null) "TeleTube Cloud" else "Local"
+                                ).joinToString(" · "),
+                                isVideo = item.isVideo,
+                                thumbnailUrl = item.thumbnailUrl,
+                                miniThumbnailBase64 = item.miniThumbnailBase64,
+                                emphasizeTopMatch = isTopMatch,
+                                onClick = {
+                                    onPlaySavedItem(item)
+                                    onNavigateToPlayer()
+                                }
+                            )
+                            HorizontalDivider(color = onBg.copy(alpha = 0.06f))
+                        }
+                        is UnifiedSearchEntry.TelegramItem -> {
+                            val tg = entry.item
+                            val checked = tg.id in uiState.selectedTelegramIds
+                            val sourceLabel = when {
+                                tg.isInSavedMessages -> "Saved Messages"
+                                tg.isPublicChannel -> "Public · ${tg.chatTitle}"
+                                else -> tg.chatTitle
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onStreamTelegram(tg)
+                                        onNavigateToPlayer()
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { onToggleTelegramSelection(tg.id) },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                        contentDescription = "Select file",
+                                        tint = if (checked) accent else muted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                ArtworkThumb(
+                                    title = tg.title,
+                                    thumbnailUrl = tg.thumbnailLocalPath,
+                                    miniThumbnailBase64 = tg.miniThumbnailBase64,
+                                    isVideo = tg.isVideo,
+                                    size = 48.dp,
+                                    cornerRadius = 10.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tg.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = onBg,
+                                        fontWeight = if (isTopMatch) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = listOfNotNull(
+                                            if (isTopMatch) "Top match" else null,
+                                            sourceLabel,
+                                            if (tg.isDocumentMedia) "${tg.extension.uppercase()} File" else tg.extension.uppercase(),
+                                            formatDurationSec(tg.durationSeconds).takeIf { it.isNotBlank() },
+                                            formatFileBytes(tg.sizeBytes).takeIf { tg.sizeBytes > 0L }
+                                        ).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall.merge(
+                                            TextStyle(fontFeatureSettings = "tnum")
+                                        ),
+                                        color = if (isTopMatch) accent else muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDownloadTelegramBatch(listOf(tg)) },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Download, contentDescription = "Download", tint = onBg)
+                                }
+                            }
+                            HorizontalDivider(color = onBg.copy(alpha = 0.06f))
+                        }
+                        is UnifiedSearchEntry.YoutubeItem -> {
+                            val res = entry.item
+                            MediaResultRow(
+                                title = res.title,
+                                subtitle = listOfNotNull(
+                                    if (isTopMatch) "Top match" else null,
+                                    "YouTube",
+                                    res.channel,
+                                    formatDurationSec(res.durationSeconds).takeIf { it.isNotBlank() }
+                                ).joinToString(" · "),
+                                isVideo = true,
+                                thumbnailUrl = res.thumbnailUrl,
+                                emphasizeTopMatch = isTopMatch,
+                                onClick = { onOpenFormatPreview(res.url) }
+                            )
+                            HorizontalDivider(color = onBg.copy(alpha = 0.06f))
+                        }
+                    }
+                }
+
+                if (showTelegramNotices && (tgState.hasMore || tgState.isLoadingMore)) {
+                    item(key = "tg_load_more") {
+                        Spacer(Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = onLoadMoreTelegram,
                             enabled = !tgState.isLoadingMore,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(42.dp),
+                                .height(44.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (tgState.isLoadingMore) "Scanning more channels…" else "Load More Results",
+                                text = if (tgState.isLoadingMore) "Scanning more channels…" else "Load More Telegram Results",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
-                }
-
-                // 3. Web (YouTube) matches
-                item {
-                    Spacer(Modifier.height(14.dp))
-                    SectionLabel("Web")
-                }
-
-                if (uiState.isSearching && uiState.webResults.isEmpty()) {
-                    items(3) {
-                        SkeletonResultRow()
-                    }
-                }
-
-                items(uiState.webResults, key = { "web_${it.id}" }) { res ->
-                    MediaResultRow(
-                        title = res.title,
-                        subtitle = listOfNotNull(
-                            res.channel,
-                            formatDurationSec(res.durationSeconds).takeIf { it.isNotBlank() }
-                        ).joinToString(" · "),
-                        isVideo = true,
-                        thumbnailUrl = res.thumbnailUrl,
-                        onClick = { onOpenFormatPreview(res.url) }
-                    )
-                    HorizontalDivider(color = onBg.copy(alpha = 0.06f))
                 }
             }
         }
@@ -559,12 +631,14 @@ fun ConverterScreen(
                 onCreatePlaylistQuick = onCreatePlaylistQuick,
                 onPreviewOnline = {
                     val audioOnly = uiState.selectedFormat?.isVideo == false
+                    val cachedDirect = if (audioOnly) preview.directAudioUrl else preview.directStreamUrl
                     onPreviewYoutubeOnline(
                         preview.url,
                         preview.title,
                         audioOnly,
                         preview.durationSeconds,
-                        preview.thumbnailUrl
+                        preview.thumbnailUrl,
+                        cachedDirect
                     )
                     onDismissPreview()
                     onNavigateToPlayer()
@@ -627,6 +701,8 @@ private fun MediaResultRow(
     subtitle: String,
     isVideo: Boolean,
     thumbnailUrl: String?,
+    miniThumbnailBase64: String? = null,
+    emphasizeTopMatch: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
@@ -639,6 +715,7 @@ private fun MediaResultRow(
         ArtworkThumb(
             title = title,
             thumbnailUrl = thumbnailUrl,
+            miniThumbnailBase64 = miniThumbnailBase64,
             isVideo = isVideo,
             size = 48.dp,
             cornerRadius = 10.dp
@@ -649,15 +726,17 @@ private fun MediaResultRow(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onBackground,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (emphasizeTopMatch) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall.merge(
+                    TextStyle(fontFeatureSettings = "tnum")
+                ),
+                color = if (emphasizeTopMatch) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -766,6 +845,27 @@ private fun PreviewAndFileSelectionSheet(
             Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text("Preview Online")
+        }
+
+        if (preview.isPlaylist || preview.playlistEntries.isNotEmpty()) {
+            val safeFolder = MediaStorage.sanitizeFolderName(preview.title)
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent.copy(alpha = 0.1f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.Folder, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Creates folder \"$safeFolder\" · Album = playlist name · 01 - Title",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onSurface
+                )
+            }
         }
 
         Spacer(Modifier.height(16.dp))
