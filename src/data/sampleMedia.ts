@@ -3,8 +3,9 @@ export type ThemePreference = 'SYSTEM' | 'LIGHT' | 'DARK';
 export type LocalRetentionPolicy = 'KEEP_LOCAL' | 'AUTO_DELETE_AFTER_VERIFIED_UPLOAD';
 export type SearchTab = 'YOUTUBE' | 'TELEGRAM';
 export type TelegramMediaFilter = 'ALL' | 'AUDIO' | 'VIDEO';
-export type TelegramSearchScope = 'MY_CHATS_AND_SAVED' | 'GLOBAL';
+export type TelegramSearchScope = 'MY_CHATS_AND_SAVED' | 'GLOBAL' | 'PUBLIC_CHANNELS';
 export type LibraryViewMode = 'FOLDERS' | 'PLAYLISTS';
+export type FolderSortMode = 'MANUAL' | 'NEWEST' | 'NAME' | 'SIZE';
 export type DownloadJobSource = 'YOUTUBE_LINK' | 'TELEGRAM_MEDIA' | 'TELEGRAM_UPLOAD';
 export type DownloadJobStatus = 'QUEUED' | 'RUNNING' | 'PAUSED' | 'VERIFYING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 
@@ -44,6 +45,13 @@ export interface SearchResultItem {
   playlistEntries?: { id: string; index: number; title: string; durationSeconds: number }[];
 }
 
+export interface TelegramAccountItem {
+  id: string;
+  displayName: string;
+  username: string;
+  maskedPhone: string;
+}
+
 export interface TelegramSearchItem {
   id: string;
   title: string;
@@ -53,6 +61,7 @@ export interface TelegramSearchItem {
   durationSeconds: number;
   sizeBytes: number;
   isSavedMessages: boolean;
+  isPublicChannel?: boolean;
   thumbnail?: string;
 }
 
@@ -60,6 +69,7 @@ export interface MediaFolder {
   id: string;
   name: string;
   parentId: string | null;
+  sortMode?: FolderSortMode;
   manualOrder: string[];
 }
 
@@ -81,6 +91,10 @@ export interface LibraryFileItem {
   isCloudOnly?: boolean;
   isOnlinePreview?: boolean;
   sourceLabel?: string;
+  displayPath?: string;
+  cloudChannelTitle?: string;
+  telegramPostUrl?: string;
+  addedAt?: number;
 }
 
 export interface DownloadJob {
@@ -90,18 +104,63 @@ export interface DownloadJob {
   isVideo: boolean;
   extension: 'mp3' | 'm4a' | 'mp4';
   sizeBytes: number;
+  bytesDownloaded?: number;
+  bytesPerSec?: number;
+  etaSeconds?: number;
   progress: number;
   status: DownloadJobStatus;
   statusLine: string;
+  displayPath?: string;
+  contentUri?: string;
+  cloudChannelTitle?: string;
+  telegramPostUrl?: string;
+  thumbnail?: string;
+  errorMessage?: string;
   targetFolderId: string | null;
   targetPlaylistId: string | null;
   linkedItemId?: string;
+  completedAt?: number;
 }
+
+export interface SampleUpdateInfo {
+  versionName: string;
+  abi: string;
+  sizeBytes: number;
+  sha256Short: string;
+  changelog: string;
+}
+
+export const SAMPLE_UPDATE_INFO: SampleUpdateInfo = {
+  versionName: '2.1.0',
+  abi: 'arm64-v8a',
+  sizeBytes: 38_400_000,
+  sha256Short: '9f4c2b81…e7d3',
+  changelog: 'Automatic TeleTube Cloud channel sync for all downloads, SHA-256 verified in-app APK updates, and release builds on GitHub Releases.',
+};
 
 export const SAMPLE_DRONE_THUMB = '/src/assets/images/thumb_alpine_drone_1798225530215.jpg';
 export const STUDIO_THUMB = '/src/assets/images/thumb_studio_session_1798225528278.jpg';
 export const URBAN_THUMB = '/src/assets/images/thumb_urban_lofi_1798225527958.jpg';
 export const HYBRID_ICON_PREVIEW = '/src/assets/images/teletube_obsidian_logo_1798381842675.jpg';
+
+const ARTWORK_ACCENTS = [
+  '#1E3A5F',
+  '#1B4332',
+  '#4A1D3D',
+  '#3D2B1F',
+  '#2B2D42',
+  '#5C1F2B',
+  '#134E4A',
+  '#3B1E54',
+];
+
+export function accentColorForTitle(title: string): string {
+  let hash = 0;
+  for (let i = 0; i < title.length; i += 1) {
+    hash = (hash * 31 + title.charCodeAt(i)) | 0;
+  }
+  return ARTWORK_ACCENTS[Math.abs(hash) % ARTWORK_ACCENTS.length];
+}
 
 export function buildFormatOptions(durationSeconds: number): FormatOption[] {
   const d = Math.max(30, durationSeconds || 210);
@@ -122,7 +181,7 @@ export function buildYoutubeSearchResults(query: string): SearchResultItem[] {
         id: 'yt_pl_1',
         title: 'Rainy Tokyo Dusk — Full Ambient Playlist',
         channel: 'Kyoto Sound Archive',
-        durationSeconds: 980,
+        durationSeconds: 2680,
         thumbnail: URBAN_THUMB,
         url: clean,
         isPlaylist: true,
@@ -131,6 +190,12 @@ export function buildYoutubeSearchResults(query: string): SearchResultItem[] {
           { id: 'pe_2', index: 2, title: 'Neon Train Reflections', durationSeconds: 268 },
           { id: 'pe_3', index: 3, title: 'Quiet Ramen Alley Tape', durationSeconds: 230 },
           { id: 'pe_4', index: 4, title: 'Midnight Balcony Loop', durationSeconds: 237 },
+          { id: 'pe_5', index: 5, title: 'Vending Machine Glow', durationSeconds: 214 },
+          { id: 'pe_6', index: 6, title: 'Subway Platform Drift', durationSeconds: 256 },
+          { id: 'pe_7', index: 7, title: 'Shibuya Dawn Crossing', durationSeconds: 279 },
+          { id: 'pe_8', index: 8, title: 'Rooftop Antenna Wind', durationSeconds: 242 },
+          { id: 'pe_9', index: 9, title: 'Analog Tape Hiss #3', durationSeconds: 228 },
+          { id: 'pe_10', index: 10, title: 'Last Express Outbound', durationSeconds: 261 },
         ],
       },
     ];
@@ -171,6 +236,15 @@ export function buildYoutubeSearchResults(query: string): SearchResultItem[] {
   ];
 }
 
+export const INITIAL_ACCOUNTS: TelegramAccountItem[] = [
+  {
+    id: 'acc_main',
+    displayName: 'Maya Patel',
+    username: 'mayapatel',
+    maskedPhone: '+1 ******842',
+  },
+];
+
 export const SAMPLE_TELEGRAM_RESULTS: TelegramSearchItem[] = [
   {
     id: 'tg_1',
@@ -181,6 +255,7 @@ export const SAMPLE_TELEGRAM_RESULTS: TelegramSearchItem[] = [
     durationSeconds: 234,
     sizeBytes: 9_400_000,
     isSavedMessages: true,
+    isPublicChannel: false,
     thumbnail: STUDIO_THUMB,
   },
   {
@@ -192,36 +267,39 @@ export const SAMPLE_TELEGRAM_RESULTS: TelegramSearchItem[] = [
     durationSeconds: 184,
     sizeBytes: 62_800_000,
     isSavedMessages: false,
+    isPublicChannel: false,
     thumbnail: SAMPLE_DRONE_THUMB,
   },
   {
     id: 'tg_3',
     title: 'Tokyo Midnight Rain Loop',
-    chatTitle: 'Lo-Fi Archive',
+    chatTitle: 'Lo-Fi Radio HQ',
     extension: 'mp3',
     isVideo: false,
     durationSeconds: 268,
     sizeBytes: 11_100_000,
     isSavedMessages: false,
+    isPublicChannel: true,
     thumbnail: URBAN_THUMB,
   },
   {
     id: 'tg_4',
     title: 'Modular Synth Jam #14',
-    chatTitle: 'Saved Messages',
+    chatTitle: 'Analog Synth Club',
     extension: 'mp4',
     isVideo: true,
     durationSeconds: 310,
     sizeBytes: 148_500_000,
-    isSavedMessages: true,
+    isSavedMessages: false,
+    isPublicChannel: true,
     thumbnail: STUDIO_THUMB,
   },
 ];
 
 export const INITIAL_FOLDERS: MediaFolder[] = [
-  { id: 'fld_music', name: 'Music', parentId: null, manualOrder: [] },
-  { id: 'fld_night', name: 'Late Night', parentId: 'fld_music', manualOrder: ['file_synth', 'file_rain'] },
-  { id: 'fld_films', name: 'Films', parentId: null, manualOrder: ['alp_1'] },
+  { id: 'fld_music', name: 'Music', parentId: null, sortMode: 'MANUAL', manualOrder: [] },
+  { id: 'fld_night', name: 'Late Night', parentId: 'fld_music', sortMode: 'MANUAL', manualOrder: ['file_synth', 'file_rain'] },
+  { id: 'fld_films', name: 'Films', parentId: null, sortMode: 'MANUAL', manualOrder: ['alp_1'] },
 ];
 
 export const INITIAL_PLAYLISTS: CustomPlaylist[] = [
@@ -235,6 +313,11 @@ export const INITIAL_PLAYLISTS: CustomPlaylist[] = [
     name: 'Visual Reels',
     trackIds: ['alp_1'],
   },
+  {
+    id: 'pl_commute',
+    name: 'Morning Commute',
+    trackIds: ['file_warm', 'file_synth'],
+  },
 ];
 
 export const INITIAL_ITEMS: LibraryFileItem[] = [
@@ -247,6 +330,10 @@ export const INITIAL_ITEMS: LibraryFileItem[] = [
     thumbnail: STUDIO_THUMB,
     folderId: 'fld_night',
     inSavedMessages: true,
+    cloudChannelTitle: 'TeleTube Cloud',
+    telegramPostUrl: 'https://t.me/c/2194830192/41',
+    displayPath: 'Downloads/TeleTube/Analog Synth Session (Live).mp3',
+    addedAt: Date.now() - 86_400_000 * 2,
   },
   {
     id: 'file_rain',
@@ -257,7 +344,12 @@ export const INITIAL_ITEMS: LibraryFileItem[] = [
     thumbnail: URBAN_THUMB,
     folderId: 'fld_night',
     inSavedMessages: true,
+    cloudChannelTitle: 'TeleTube Cloud',
+    telegramPostUrl: 'https://t.me/c/2194830192/38',
     isCloudOnly: true,
+    sourceLabel: 'TeleTube Cloud',
+    displayPath: 'TeleTube Cloud',
+    addedAt: Date.now() - 86_400_000 * 4,
   },
   {
     id: 'alp_1',
@@ -267,7 +359,11 @@ export const INITIAL_ITEMS: LibraryFileItem[] = [
     durationSeconds: 184,
     thumbnail: SAMPLE_DRONE_THUMB,
     folderId: 'fld_films',
-    inSavedMessages: false,
+    inSavedMessages: true,
+    cloudChannelTitle: 'TeleTube Cloud',
+    telegramPostUrl: 'https://t.me/c/2194830192/42',
+    displayPath: 'Downloads/TeleTube/Misty Pine Valley at Dawn.mp4',
+    addedAt: Date.now() - 86_400_000,
   },
   {
     id: 'file_warm',
@@ -278,6 +374,59 @@ export const INITIAL_ITEMS: LibraryFileItem[] = [
     thumbnail: STUDIO_THUMB,
     folderId: null,
     inSavedMessages: true,
+    cloudChannelTitle: 'TeleTube Cloud',
+    telegramPostUrl: 'https://t.me/c/2194830192/44',
+    displayPath: 'Downloads/TeleTube/Warm Cassette Rhodes.mp3',
+    addedAt: Date.now() - 3_600_000 * 6,
+  },
+];
+
+export const INITIAL_DOWNLOAD_JOBS: DownloadJob[] = [
+  {
+    id: 'dl_done_1',
+    source: 'YOUTUBE_LINK',
+    title: 'Analog Synth Session (Live)',
+    isVideo: false,
+    extension: 'mp3',
+    sizeBytes: 14_620_000,
+    bytesDownloaded: 14_620_000,
+    bytesPerSec: 0,
+    etaSeconds: 0,
+    progress: 100,
+    status: 'COMPLETED',
+    statusLine: 'Saved to Downloads/TeleTube/Analog Synth Session (Live).mp3',
+    displayPath: 'Downloads/TeleTube/Analog Synth Session (Live).mp3',
+    contentUri: 'content://media/external/downloads/1042',
+    cloudChannelTitle: 'TeleTube Cloud',
+    telegramPostUrl: 'https://t.me/c/2194830192/41',
+    thumbnail: STUDIO_THUMB,
+    targetFolderId: 'fld_night',
+    targetPlaylistId: 'pl_focus',
+    linkedItemId: 'file_synth',
+    completedAt: Date.now() - 3_600_000 * 3,
+  },
+  {
+    id: 'dl_done_2',
+    source: 'TELEGRAM_MEDIA',
+    title: 'Misty Pine Valley at Dawn',
+    isVideo: true,
+    extension: 'mp4',
+    sizeBytes: 38_400_000,
+    bytesDownloaded: 38_400_000,
+    bytesPerSec: 0,
+    etaSeconds: 0,
+    progress: 100,
+    status: 'COMPLETED',
+    statusLine: 'Saved to Downloads/TeleTube/Misty Pine Valley at Dawn.mp4',
+    displayPath: 'Downloads/TeleTube/Misty Pine Valley at Dawn.mp4',
+    contentUri: 'content://media/external/downloads/1048',
+    cloudChannelTitle: 'TeleTube Cloud',
+    telegramPostUrl: 'https://t.me/c/2194830192/42',
+    thumbnail: SAMPLE_DRONE_THUMB,
+    targetFolderId: 'fld_films',
+    targetPlaylistId: 'pl_aerials',
+    linkedItemId: 'alp_1',
+    completedAt: Date.now() - 3_600_000 * 14,
   },
 ];
 
@@ -287,6 +436,19 @@ export function formatFileSize(bytes: number): string {
   if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
   if (mb >= 1) return `${mb.toFixed(1)} MB`;
   return `${Math.round(bytes / 1024)} KB`;
+}
+
+export function formatSpeed(bytesPerSec?: number): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return '';
+  const mb = bytesPerSec / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(1)} MB/s`;
+  return `${Math.round(bytesPerSec / 1024)} KB/s`;
+}
+
+export function formatEta(seconds?: number): string {
+  if (seconds === undefined || seconds < 0) return '';
+  if (seconds >= 60) return `${Math.floor(seconds / 60)}m ${seconds % 60}s left`;
+  return `${seconds}s left`;
 }
 
 export function formatDuration(seconds: number): string {

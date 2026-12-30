@@ -1,8 +1,10 @@
 package com.teletube.app.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.teletube.app.BuildConfig
 import com.teletube.app.data.TeleTubePreferences
 import com.teletube.app.engine.AppUpdateChecker
 import com.teletube.app.engine.DownloadEngine
@@ -14,6 +16,7 @@ import com.teletube.app.model.DownloadJob
 import com.teletube.app.model.DownloadJobSource
 import com.teletube.app.model.EngineState
 import com.teletube.app.model.EngineUpdateState
+import com.teletube.app.model.FolderSortMode
 import com.teletube.app.model.LibraryEntry
 import com.teletube.app.model.LibraryViewMode
 import com.teletube.app.model.LocalRetentionPolicy
@@ -23,11 +26,13 @@ import com.teletube.app.model.MediaPreview
 import com.teletube.app.model.OutputPreset
 import com.teletube.app.model.PlaybackUiState
 import com.teletube.app.model.SearchResult
+import com.teletube.app.model.TelegramAccountRecord
 import com.teletube.app.model.TelegramAuthState
+import com.teletube.app.model.TelegramCloudChannelInfo
 import com.teletube.app.model.TelegramIndexRecord
 import com.teletube.app.model.TelegramMediaFilter
 import com.teletube.app.model.TelegramMediaResult
-import com.teletube.app.model.TelegramSearchScope
+import com.teletube.app.model.TelegramSearchState
 import com.teletube.app.model.ThemePreference
 import com.teletube.app.player.TeleTubePlayerController
 import com.teletube.app.storage.MediaStorage
@@ -38,17 +43,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 data class MainUiState(
     val engineState: EngineState = EngineState.Initializing,
     val engineUpdateState: EngineUpdateState = EngineUpdateState.IDLE,
     val engineUpdateMessage: String? = null,
-    // Single Unified Omnibox (Direct song/video name search + auto-detect links)
+    // Unified Omnibox (Direct search + auto-detect links)
     val query: String = "",
     val isSearching: Boolean = false,
     val savedResults: List<LibraryEntry.MediaFile> = emptyList(),
     val telegramResults: List<TelegramMediaResult> = emptyList(),
+    val telegramSearchState: TelegramSearchState = TelegramSearchState(),
     val webResults: List<SearchResult> = emptyList(),
     val selectedTelegramIds: Set<String> = emptySet(),
     val errorMessage: String? = null,
@@ -67,6 +74,7 @@ data class MainUiState(
     val folders: List<MediaFolder> = emptyList(),
     val playlists: List<CustomPlaylist> = emptyList(),
     val rootManualOrder: List<String> = emptyList(),
+    val rootSortMode: FolderSortMode = FolderSortMode.MANUAL,
     // Settings
     val autoUploadToSavedMessages: Boolean = false,
     val retentionPolicy: LocalRetentionPolicy = LocalRetentionPolicy.KEEP_LOCAL,
@@ -98,10 +106,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     val telegramAuthState: StateFlow<TelegramAuthState> = TdLibManager.authState
+    val telegramAccounts: StateFlow<List<TelegramAccountRecord>> = TdLibManager.accounts
+    val activeAccountId: StateFlow<String> = TdLibManager.activeAccountIdFlow
+    val isAddingAccount: StateFlow<Boolean> = TdLibManager.isAddingAccount
+    val cloudChannel: StateFlow<TelegramCloudChannelInfo?> = TdLibManager.cloudChannel
     val downloadJobs: StateFlow<List<DownloadJob>> = DownloadQueueManager.jobs
     val playbackState: StateFlow<PlaybackUiState> = playerController.state
 
     init {
+        DownloadQueueManager.ensureContext(application)
         TdLibManager.initialize(application)
         viewModelScope.launch {
             val state = DownloadEngine.initialize(application)
@@ -115,6 +128,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     DownloadQueueManager.clearEvent()
                 }
             }
+        }
+        if (BuildConfig.UPDATE_MANIFEST_URL.isNotBlank()) {
+            checkForAppUpdate(silent = true)
         }
         refreshLibrary()
     }
@@ -131,7 +147,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Unified Auto-Detect & Direct Song/Video Name Search ---
+    // --- Unified Auto-Detect & 3-Tier Telegram + Web Search ---
 
     fun onQueryChanged(value: String) {
         _uiState.update { it.copy(query = value, errorMessage = null) }
@@ -143,12 +159,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isSearching = false,
                     savedResults = emptyList(),
                     telegramResults = emptyList(),
+                    telegramSearchState = TelegramSearchState(),
                     webResults = emptyList()
                 )
             }
             return
         }
-        if (isUrl(trimmed)) return // wait for explicit submit/paste trigger to open preview sheet
+        if (isUrl(trimmed)) return
         searchJob = viewModelScope.launch {
             delay(320L)
             runUnifiedSearch(trimmed)
@@ -166,6 +183,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun retryTelegramSearch() {
+        val trimmed = _uiState.value.query.trim()
+        if (trimmed.isBlank() || isUrl(trimmed)) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    telegramSearchState = it.telegramSearchState.copy(isLoading = true, errorMessage = null)
+                )
+            }
+            val resultState = TdLibManager.searchAllSources(
+                query = trimmed,
+                filter = TelegramMediaFilter.ALL,
+                limitPerSource = 16
+            )
+            _uiState.update {
+                it.copy(
+                    telegramSearchState = resultState,
+                    telegramResults = resultState.results
+                )
+            }
+        }
+    }
+
     private suspend fun runUnifiedSearch(query: String) {
         val qLower = query.lowercase()
         val localMatches = _uiState.value.allItems.filter {
@@ -175,32 +215,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 isSearching = true,
                 savedResults = localMatches,
+                telegramSearchState = TelegramSearchState(isLoading = true),
                 errorMessage = null
             )
         }
 
-        // Query Telegram (Saved + chats + global MP3/video) and Web (YouTube) simultaneously
         val tgDeferred = viewModelScope.launch {
-            if (telegramAuthState.value is TelegramAuthState.Ready) {
-                val personal = TdLibManager.searchMedia(
-                    query = query,
-                    filter = TelegramMediaFilter.ALL,
-                    scopeMode = TelegramSearchScope.MY_CHATS_AND_SAVED,
-                    limit = 10
-                ).getOrDefault(emptyList())
-                val global = TdLibManager.searchMedia(
-                    query = query,
-                    filter = TelegramMediaFilter.ALL,
-                    scopeMode = TelegramSearchScope.GLOBAL,
-                    limit = 10
-                ).getOrDefault(emptyList())
-                val merged = (personal + global).distinctBy { "${it.chatId}:${it.messageId}" }
-                _uiState.update { it.copy(telegramResults = merged) }
+            val resultState = TdLibManager.searchAllSources(
+                query = query,
+                filter = TelegramMediaFilter.ALL,
+                limitPerSource = 16
+            )
+            _uiState.update {
+                it.copy(
+                    telegramSearchState = resultState,
+                    telegramResults = resultState.results
+                )
             }
         }
 
         val webDeferred = viewModelScope.launch {
-            DownloadEngine.searchMedia(query, limit = 6)
+            DownloadEngine.searchMedia(query, limit = 8)
                 .onSuccess { list -> _uiState.update { it.copy(webResults = list) } }
                 .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
         }
@@ -261,7 +296,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun previewOnlineYoutube(url: String, title: String, audioOnly: Boolean, durationSec: Long?) {
+    fun previewOnlineYoutube(
+        url: String,
+        title: String,
+        audioOnly: Boolean,
+        durationSec: Long?,
+        thumbnailUrl: String? = null
+    ) {
         viewModelScope.launch {
             _uiState.update { it.copy(toastMessage = "Opening online preview…") }
             DownloadEngine.resolveDirectStream(url, audioOnly)
@@ -277,6 +318,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         contentUri = null,
                         durationSeconds = durationSec,
                         remoteStreamUrl = streamUrl,
+                        thumbnailUrl = thumbnailUrl,
                         isCloudOnly = true
                     )
                     playerController.playItem(item, listOf(item), isOnlinePreview = true)
@@ -306,7 +348,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             isVideo = isVideo,
                             preset = preset,
                             targetFolderId = targetFolderId,
-                            targetPlaylistId = targetPlaylistId
+                            targetPlaylistId = targetPlaylistId,
+                            thumbnailUrl = entry.thumbnailUrl ?: preview.thumbnailUrl
                         )
                     }
             }
@@ -321,6 +364,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         preset = preset,
                         targetFolderId = targetFolderId,
                         targetPlaylistId = targetPlaylistId,
+                        thumbnailUrl = track.coverUrl ?: preview.thumbnailUrl,
                         spotifyTrack = track
                     )
                 }
@@ -335,7 +379,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     preset = preset,
                     customFormatId = fmt?.formatId?.takeUnless { it.startsWith("preset_") },
                     targetFolderId = targetFolderId,
-                    targetPlaylistId = targetPlaylistId
+                    targetPlaylistId = targetPlaylistId,
+                    thumbnailUrl = preview.thumbnailUrl
                 )
             )
         }
@@ -350,19 +395,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 preview = null,
                 selectedFormat = null,
                 selectedPlaylistEntryIds = emptySet(),
-                toastMessage = if (jobs.size == 1) "Added to background queue" else "Queued ${jobs.size} files"
+                toastMessage = if (jobs.size == 1) "Added to Downloads" else "Queued ${jobs.size} files in Downloads"
             )
         }
     }
 
-    // --- Telegram OTP Auth & Direct Actions ---
+    // --- Telegram Multi-Account OTP Auth & Direct Actions ---
 
     fun submitPhone(phone: String) = viewModelScope.launch { TdLibManager.submitPhoneNumber(phone) }
     fun submitOtp(code: String) = viewModelScope.launch { TdLibManager.submitOtpCode(code) }
     fun resendOtp() = viewModelScope.launch { TdLibManager.resendCode() }
     fun submitTwoFactor(password: String) = viewModelScope.launch { TdLibManager.submitTwoFactorPassword(password) }
     fun editPhone() = TdLibManager.editPhoneNumber()
-    fun signOutTelegram() = viewModelScope.launch { TdLibManager.logOut() }
+    fun startAddAccount() = TdLibManager.startAddAccount()
+    fun cancelAddAccount() = TdLibManager.cancelAddAccount()
+    fun switchAccount(accountId: String) {
+        TdLibManager.switchAccount(accountId)
+        _uiState.update {
+            it.copy(
+                telegramResults = emptyList(),
+                telegramSearchState = TelegramSearchState(),
+                toastMessage = "Switched Telegram account"
+            )
+        }
+    }
+    fun signOutAccount(accountId: String) = viewModelScope.launch {
+        TdLibManager.logOut(accountId)
+        _uiState.update { it.copy(toastMessage = "Signed out of account") }
+    }
 
     fun toggleTelegramSelection(id: String) {
         _uiState.update { cur ->
@@ -383,6 +443,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             file = null,
             contentUri = null,
             durationSeconds = item.durationSeconds,
+            sourceChannelTitle = item.chatTitle,
             isCloudOnly = true,
             telegramRecord = TelegramIndexRecord(
                 id = item.id,
@@ -418,25 +479,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 targetPlaylistId = targetPlaylistId,
                 telegramChatId = item.chatId,
                 telegramMessageId = item.messageId,
-                telegramFileId = item.fileId
+                telegramFileId = item.fileId,
+                totalBytes = item.sizeBytes,
+                fileName = item.fileName,
+                mimeType = item.mimeType
             )
         }
         DownloadQueueManager.enqueueAll(getApplication(), jobs)
         _uiState.update {
             it.copy(
                 selectedTelegramIds = emptySet(),
-                toastMessage = if (jobs.size == 1) "Downloading from Telegram" else "Queued ${jobs.size} files"
+                toastMessage = if (jobs.size == 1) "Downloading from Telegram" else "Queued ${jobs.size} Telegram files"
             )
         }
     }
 
-    // --- Queue Controls ---
+    // --- Downloads Tab Controls & Storage Links ---
 
     fun pauseJob(jobId: String) = DownloadQueueManager.pause(jobId)
     fun resumeJob(jobId: String) = DownloadQueueManager.resume(getApplication(), jobId)
     fun cancelJob(jobId: String) = DownloadQueueManager.cancel(jobId)
     fun retryJob(jobId: String) = DownloadQueueManager.retry(getApplication(), jobId)
+    fun removeDownloadJob(jobId: String) = DownloadQueueManager.removeJob(jobId)
     fun clearCompletedJobs() = DownloadQueueManager.clearCompleted()
+
+    fun playDownloadedJob(job: DownloadJob) {
+        val ext = (job.fileName ?: job.title).substringAfterLast('.', if (job.isVideo) "mp4" else "mp3").lowercase()
+        val media = LibraryEntry.MediaFile(
+            id = "dl_${job.id}",
+            name = job.fileName ?: "${job.title}.$ext",
+            lastModified = job.completedAt ?: job.createdAt,
+            extension = ext,
+            sizeBytes = job.totalBytes,
+            mimeType = job.mimeType ?: MediaStorage.mimeTypeFor(ext),
+            file = job.localFilePath?.let { File(it) }?.takeIf { it.exists() },
+            contentUri = job.contentUri?.let { Uri.parse(it) },
+            thumbnailUrl = job.thumbnailUrl,
+            displayPath = job.displayPath,
+            isCloudOnly = false,
+            isCachedLocally = true
+        )
+        playerController.playItem(media, listOf(media))
+    }
+
+    fun openDownloadedFile(job: DownloadJob) {
+        val opened = MediaStorage.openFile(getApplication(), job.contentUri, job.mimeType, job.localFilePath)
+        if (!opened) {
+            _uiState.update { it.copy(toastMessage = "No app found to open this file.") }
+        }
+    }
+
+    fun openDownloadsFolder() {
+        val opened = MediaStorage.openDownloadsFolder(getApplication())
+        if (!opened) {
+            _uiState.update { it.copy(toastMessage = "Open your Files app → Downloads/TeleTube") }
+        }
+    }
+
+    fun copyJobPath(job: DownloadJob) {
+        val path = job.displayPath ?: job.localFilePath ?: job.fileName ?: "Downloads/TeleTube"
+        MediaStorage.copyStoragePath(getApplication(), path)
+        _uiState.update { it.copy(toastMessage = "Copied path: $path") }
+    }
+
+    fun shareDownloadedFile(job: DownloadJob) {
+        MediaStorage.shareUri(getApplication(), job.contentUri, job.mimeType, job.title, job.localFilePath)
+    }
+
+    // --- Video Fullscreen / PiP ---
+
+    fun setVideoFullscreen(fullscreen: Boolean) = playerController.setFullscreen(fullscreen)
+    fun setInPipMode(inPip: Boolean) = playerController.setInPipMode(inPip)
 
     // --- Library Organizer ---
 
@@ -456,17 +569,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(librarySearchQuery = query) }
     }
 
-    fun createFolder(name: String, parentId: String? = _uiState.value.currentFolderId) {
+    fun setFolderSortMode(folderId: String?, mode: FolderSortMode) {
+        if (folderId == null) {
+            _uiState.update { it.copy(rootSortMode = mode) }
+        } else {
+            val updated = prefs.getFolders().map {
+                if (it.id == folderId) it.copy(sortMode = mode) else it
+            }
+            prefs.saveFolders(updated)
+            _uiState.update { it.copy(folders = updated) }
+        }
+    }
+
+    fun createFolder(name: String, parentId: String? = _uiState.value.currentFolderId): String? {
         val trimmed = name.trim()
-        if (trimmed.isBlank()) return
-        val folder = MediaFolder(
-            id = "fld_${UUID.randomUUID().toString().take(8)}",
-            name = trimmed,
-            parentId = parentId
-        )
+        if (trimmed.isBlank()) return null
+        val id = "fld_${UUID.randomUUID().toString().take(8)}"
+        val folder = MediaFolder(id = id, name = trimmed, parentId = parentId)
         val updated = prefs.getFolders() + folder
         prefs.saveFolders(updated)
         _uiState.update { it.copy(folders = updated, toastMessage = "Folder \"$trimmed\" created") }
+        return id
     }
 
     fun deleteFolder(folderId: String) {
@@ -491,32 +614,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun moveItemToFolder(itemId: String, targetFolderId: String?) {
         prefs.setItemFolder(itemId, targetFolderId)
         refreshLibrary()
-        _uiState.update { it.copy(toastMessage = "Moved item") }
+        val label = _uiState.value.folders.firstOrNull { it.id == targetFolderId }?.name ?: "Root"
+        _uiState.update { it.copy(toastMessage = "Moved to $label") }
     }
 
     fun reorderItemsInFolder(folderId: String?, orderedIds: List<String>) {
         if (folderId == null) {
             prefs.setRootManualOrder(orderedIds)
-            _uiState.update { it.copy(rootManualOrder = orderedIds) }
+            _uiState.update { it.copy(rootManualOrder = orderedIds, rootSortMode = FolderSortMode.MANUAL) }
         } else {
             val updated = prefs.getFolders().map {
-                if (it.id == folderId) it.copy(manualItemOrder = orderedIds) else it
+                if (it.id == folderId) it.copy(manualItemOrder = orderedIds, sortMode = FolderSortMode.MANUAL) else it
             }
             prefs.saveFolders(updated)
             _uiState.update { it.copy(folders = updated) }
         }
     }
 
-    fun createPlaylist(name: String) {
+    fun createPlaylist(name: String): String? {
         val trimmed = name.trim()
-        if (trimmed.isBlank()) return
-        val playlist = CustomPlaylist(
-            id = "pl_${UUID.randomUUID().toString().take(8)}",
-            name = trimmed
-        )
+        if (trimmed.isBlank()) return null
+        val id = "pl_${UUID.randomUUID().toString().take(8)}"
+        val playlist = CustomPlaylist(id = id, name = trimmed)
         val updated = listOf(playlist) + prefs.getPlaylists()
         prefs.savePlaylists(updated)
         _uiState.update { it.copy(playlists = updated, toastMessage = "Playlist \"$trimmed\" created") }
+        return id
     }
 
     fun deletePlaylist(playlistId: String) {
@@ -539,7 +662,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         prefs.savePlaylists(updated)
-        _uiState.update { it.copy(playlists = updated, toastMessage = "Added to playlist") }
+        val plName = updated.firstOrNull { it.id == playlistId }?.name ?: "playlist"
+        _uiState.update { it.copy(playlists = updated, toastMessage = "Added to $plName") }
     }
 
     fun removeTrackFromPlaylist(playlistId: String, itemId: String) {
@@ -569,20 +693,103 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(playlists = updated) }
     }
 
+    fun openCloudChannel() {
+        viewModelScope.launch {
+            val info = TdLibManager.cloudChannel.value ?: TdLibManager.ensureCloudChannel()
+            if (info == null) {
+                _uiState.update { it.copy(toastMessage = "Sign in to Telegram to open TeleTube Cloud.") }
+                return@launch
+            }
+            val opened = TdLibManager.openTelegramMessage(getApplication(), info.chatId, 0L)
+            if (!opened) {
+                _uiState.update { it.copy(toastMessage = "Install Telegram to open ${info.title}.") }
+            }
+        }
+    }
+
+    fun reconnectCloudChannel() {
+        viewModelScope.launch {
+            val info = TdLibManager.ensureCloudChannel(forceRefresh = true)
+            _uiState.update {
+                it.copy(
+                    toastMessage = if (info != null) "Connected to ${info.title}"
+                    else "Unable to connect TeleTube Cloud. Check Telegram login."
+                )
+            }
+        }
+    }
+
+    fun openJobInTelegram(job: DownloadJob) {
+        val chatId = job.telegramChatId ?: return
+        val msgId = job.telegramMessageId ?: 0L
+        val opened = TdLibManager.openTelegramMessage(getApplication(), chatId, msgId)
+        if (!opened) {
+            _uiState.update { it.copy(toastMessage = "Install Telegram to open this post.") }
+        }
+    }
+
+    fun openItemInTelegram(item: LibraryEntry.MediaFile) {
+        val rec = item.telegramRecord ?: return
+        val opened = TdLibManager.openTelegramMessage(getApplication(), rec.chatId, rec.messageId)
+        if (!opened) {
+            _uiState.update { it.copy(toastMessage = "Install Telegram to open this post.") }
+        }
+    }
+
     fun uploadItemToSavedMessages(item: LibraryEntry.MediaFile) {
-        val local = item.file ?: return
+        val local = item.file ?: item.contentUri?.let { uri ->
+            MediaStorage.materializeToTempFile(
+                getApplication(),
+                MediaStorage.ExportedMedia(
+                    fileName = item.name,
+                    displayPath = item.displayPath ?: item.name,
+                    mimeType = item.mimeType,
+                    sizeBytes = item.sizeBytes,
+                    contentUri = uri,
+                    localFile = null
+                )
+            )
+        }
+        val tgRec = item.telegramRecord
+        if (local == null && tgRec == null) return
+
+        val channelTitle = prefs.getCloudChannelTitle()
         val job = DownloadJob(
             id = "up_${UUID.randomUUID()}",
             source = DownloadJobSource.TELEGRAM_UPLOAD,
             title = item.name.substringBeforeLast('.'),
-            urlOrRef = local.absolutePath,
+            urlOrRef = item.displayPath ?: local?.absolutePath ?: "tg:${tgRec?.chatId}:${tgRec?.messageId}",
             isVideo = item.isVideo,
             targetFolderId = item.folderId,
-            localFilePath = local.absolutePath,
-            statusLine = "Queued for Saved Messages…"
+            telegramChatId = tgRec?.chatId,
+            telegramMessageId = tgRec?.messageId,
+            cloudChannelTitle = channelTitle,
+            localFilePath = local?.absolutePath,
+            contentUri = item.contentUri?.toString(),
+            displayPath = item.displayPath,
+            mimeType = item.mimeType,
+            fileName = item.name,
+            totalBytes = item.sizeBytes,
+            statusLine = "Queued for $channelTitle…"
         )
         DownloadQueueManager.enqueue(getApplication(), job)
-        _uiState.update { it.copy(toastMessage = "Syncing to Saved Messages") }
+        _uiState.update { it.copy(toastMessage = "Queued for $channelTitle…") }
+    }
+
+    fun openMediaFile(item: LibraryEntry.MediaFile) {
+        val opened = MediaStorage.openFile(
+            getApplication(),
+            item.contentUri?.toString(),
+            item.mimeType,
+            item.file?.absolutePath
+        )
+        if (!opened) _uiState.update { it.copy(toastMessage = "No app found to open this file.") }
+    }
+
+    fun copyMediaPath(item: LibraryEntry.MediaFile) {
+        val path = item.displayPath ?: item.file?.absolutePath ?: item.name
+        MediaStorage.copyStoragePath(getApplication(), path)
+        _uiState.update { it.copy(toastMessage = "Copied path: $path") }
     }
 
     fun deleteMediaItem(item: LibraryEntry.MediaFile) {
@@ -635,10 +842,106 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun checkForAppUpdate() {
+    fun checkForAppUpdate(silent: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update { it.copy(appUpdateState = AppUpdateState.Checking) }
-            _uiState.update { it.copy(appUpdateState = AppUpdateChecker.checkForUpdate()) }
+            if (!silent) {
+                _uiState.update { it.copy(appUpdateState = AppUpdateState.Checking) }
+            }
+            val result = AppUpdateChecker.checkForUpdate()
+            if (silent && result !is AppUpdateState.UpdateAvailable) return@launch
+            _uiState.update { it.copy(appUpdateState = result) }
+        }
+    }
+
+    fun downloadAndInstallAppUpdate() {
+        val info = when (val cur = _uiState.value.appUpdateState) {
+            is AppUpdateState.UpdateAvailable -> cur.info
+            is AppUpdateState.ReadyToInstall -> cur.info
+            is AppUpdateState.PermissionRequired -> cur.info
+            else -> return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    appUpdateState = AppUpdateState.Downloading(
+                        info = info,
+                        progressPercent = 0f,
+                        bytesDownloaded = 0L,
+                        totalBytes = info.sizeBytes
+                    )
+                )
+            }
+            val result = AppUpdateChecker.downloadAndVerifyApk(getApplication(), info) { pct, downloaded, total ->
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = if (pct >= 100f && total > 0L) {
+                            AppUpdateState.Verifying(info)
+                        } else {
+                            AppUpdateState.Downloading(info, pct, downloaded, total)
+                        }
+                    )
+                }
+            }
+            result.onSuccess { apkFile ->
+                when (AppUpdateChecker.installApk(getApplication(), apkFile)) {
+                    AppUpdateChecker.InstallResult.LAUNCHED -> {
+                        _uiState.update {
+                            it.copy(
+                                appUpdateState = AppUpdateState.ReadyToInstall(info, apkFile.absolutePath),
+                                toastMessage = "Opening installer for v${info.versionName}…"
+                            )
+                        }
+                    }
+                    AppUpdateChecker.InstallResult.PERMISSION_REQUIRED -> {
+                        _uiState.update {
+                            it.copy(
+                                appUpdateState = AppUpdateState.PermissionRequired(info, apkFile.absolutePath),
+                                toastMessage = "Allow \"Install unknown apps\" for TeleTube."
+                            )
+                        }
+                    }
+                    AppUpdateChecker.InstallResult.FAILED -> {
+                        _uiState.update {
+                            it.copy(appUpdateState = AppUpdateState.Error("Failed to launch APK installer."))
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(appUpdateState = AppUpdateState.Error(err.message ?: "Update download failed."))
+                }
+            }
+        }
+    }
+
+    fun installPendingApk() {
+        val (info, apkPath) = when (val cur = _uiState.value.appUpdateState) {
+            is AppUpdateState.ReadyToInstall -> cur.info to cur.apkPath
+            is AppUpdateState.PermissionRequired -> cur.info to cur.apkPath
+            else -> return
+        }
+        when (AppUpdateChecker.installApk(getApplication(), File(apkPath))) {
+            AppUpdateChecker.InstallResult.LAUNCHED -> {
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = AppUpdateState.ReadyToInstall(info, apkPath),
+                        toastMessage = "Opening installer for v${info.versionName}…"
+                    )
+                }
+            }
+            AppUpdateChecker.InstallResult.PERMISSION_REQUIRED -> {
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = AppUpdateState.PermissionRequired(info, apkPath),
+                        toastMessage = "Enable \"Install unknown apps\" first."
+                    )
+                }
+            }
+            AppUpdateChecker.InstallResult.FAILED -> {
+                _uiState.update {
+                    it.copy(appUpdateState = AppUpdateState.Error("Downloaded APK is missing. Tap Check Update to retry."))
+                }
+            }
         }
     }
 

@@ -1,45 +1,63 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   Check,
-  ChevronRight,
+  CheckSquare,
   Cloud,
   CloudUpload,
-  Disc3,
+  Copy,
   Download,
+  DownloadCloud,
+  ExternalLink,
   Folder,
-  FolderInput,
+  FolderOpen,
   FolderPlus,
   GripVertical,
-  Home,
+  Library,
   ListMusic,
-  LogOut,
+  Maximize2,
+  Minimize2,
   MoreHorizontal,
-  Music2,
+  MoreVertical,
   Pause,
+  PictureInPicture2,
   Play,
+  PlayCircle,
   Plus,
+  RefreshCw,
   Repeat,
+  Repeat1,
+  RotateCcw,
+  RotateCw,
   Search,
+  Send,
+  Settings,
+  Share2,
+  ShieldCheck,
   Shuffle,
   SkipBack,
   SkipForward,
-  SlidersHorizontal,
+  Square,
   Trash2,
-  Video,
   X,
 } from 'lucide-react';
 import {
+  accentColorForTitle,
   buildFormatOptions,
   buildYoutubeSearchResults,
   CustomPlaylist,
   DownloadJob,
+  FolderSortMode,
   formatDuration,
+  formatEta,
   formatFileSize,
+  formatSpeed,
   FormatOption,
   HYBRID_ICON_PREVIEW,
+  INITIAL_ACCOUNTS,
+  INITIAL_DOWNLOAD_JOBS,
   INITIAL_FOLDERS,
   INITIAL_ITEMS,
   INITIAL_PLAYLISTS,
@@ -49,2074 +67,2666 @@ import {
   MediaFolder,
   OUTPUT_PRESETS,
   SAMPLE_TELEGRAM_RESULTS,
+  SAMPLE_UPDATE_INFO,
   SearchResultItem,
-  STUDIO_THUMB,
+  TelegramAccountItem,
   TelegramSearchItem,
-  URBAN_THUMB,
+  ThemePreference,
 } from '../data/sampleMedia';
-import { TeleTubeLogo } from './TeleTubeLogo';
 
-type DeviceTab = 'search' | 'library' | 'player' | 'settings';
-type AuthStep = 'phone' | 'otp' | 'password';
+type BottomTab = 'search' | 'library' | 'downloads' | 'player' | 'settings';
+type AuthPhase = 'phone' | 'otp' | 'ready';
 
-const URL_REGEX = /(https?:\/\/[^\s]+|(?:www\.)?(?:youtube\.com|youtu\.be|music\.youtube\.com|open\.spotify\.com)\/[^\s]+)/i;
-const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
-
-function MinimalToggle({
-  checked,
-  onChange,
-  dark,
-  label,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  dark: boolean;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-[26px] w-[46px] shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-        checked
-          ? dark
-            ? 'bg-[#F5F5F7]'
-            : 'bg-[#09090B]'
-          : dark
-            ? 'bg-white/[0.12]'
-            : 'bg-black/[0.12]'
-      }`}
-    >
-      <span
-        className={`inline-block h-5 w-5 rounded-full transition-transform ${
-          checked
-            ? dark
-              ? 'translate-x-[23px] bg-[#09090B]'
-              : 'translate-x-[23px] bg-[#FAFAFB]'
-            : dark
-              ? 'translate-x-[3px] bg-[#F5F5F7]/90'
-              : 'translate-x-[3px] bg-white'
-        }`}
-      />
-    </button>
-  );
-}
-
-function MinimalRadioDot({
-  checked,
-  dark,
-}: {
-  checked: boolean;
-  dark: boolean;
-}) {
-  return (
-    <span
-      className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
-        checked
-          ? dark
-            ? 'border-[#F5F5F7] bg-[#F5F5F7] text-[#09090B]'
-            : 'border-[#09090B] bg-[#09090B] text-[#FAFAFB]'
-          : dark
-            ? 'border-white/25 bg-transparent'
-            : 'border-black/20 bg-transparent'
-      }`}
-    >
-      {checked && <Check className="h-3 w-3 stroke-[3]" />}
-    </span>
-  );
-}
+const HISTORY_STORAGE_KEY = 'teletube_preview_downloads_v2';
 
 export function DevicePreview() {
-  // Appearance inside simulated phone
-  const [phoneDark, setPhoneDark] = useState(true);
-
-  // Compulsory Telegram Auth Gate (starts locked)
-  const [authenticated, setAuthenticated] = useState(false);
-  const [authStep, setAuthStep] = useState<AuthStep>('phone');
-  const [phoneInput, setPhoneInput] = useState('+1 555 019 4820');
+  // Multi-account Telegram OTP state
+  const [accounts, setAccounts] = useState<TelegramAccountItem[]>(INITIAL_ACCOUNTS);
+  const [activeAccountId, setActiveAccountId] = useState<string>(INITIAL_ACCOUNTS[0].id);
+  const [authPhase, setAuthPhase] = useState<AuthPhase>('phone');
+  const [isAddingAccount, setIsAddingAccount] = useState(false);
+  const [phoneInput, setPhoneInput] = useState('+1 555 010 9988');
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '']);
-  const [twoFaPassword, setTwoFaPassword] = useState('');
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
 
-  // Navigation & sheets
-  const [tab, setTab] = useState<DeviceTab>('search');
-  const [showQueueSheet, setShowQueueSheet] = useState(false);
+  // 5-tab navigation
+  const [activeTab, setActiveTab] = useState<BottomTab>('search');
+  const [themePref, setThemePref] = useState<ThemePreference>('DARK');
 
-  // Unified omnibox search
-  const [omniboxQuery, setOmniboxQuery] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
-  const [selectedTelegramIds, setSelectedTelegramIds] = useState<Set<string>>(new Set());
+  // Unified Search state (Saved + Telegram joined/public channels + Web)
+  const [query, setQuery] = useState('');
+  const [isSearching, setIsSearching] = useState(false);
+  const [simulateTgError, setSimulateTgError] = useState(false);
+  const [tgSearchError, setTgSearchError] = useState<string | null>(null);
+  const [publicChannelsScanned, setPublicChannelsScanned] = useState(0);
+  const [selectedTgIds, setSelectedTgIds] = useState<string[]>([]);
 
   // Preview & File Selection sheet
   const [previewTarget, setPreviewTarget] = useState<SearchResultItem | null>(null);
-  const [selectedFormatId, setSelectedFormatId] = useState<string>('fmt_mp3_320');
-  const [selectedPlaylistEntryIds, setSelectedPlaylistEntryIds] = useState<Set<string>>(new Set());
-  const [targetFolderId, setTargetFolderId] = useState<string | null>(null);
-  const [targetPlaylistId, setTargetPlaylistId] = useState<string | null>(null);
-  const [showFolderPicker, setShowFolderPicker] = useState(false);
-  const [showPlaylistPicker, setShowPlaylistPicker] = useState(false);
+  const [selectedFormatId, setSelectedFormatId] = useState('fmt_mp3_320');
+  const [selectedEntryIds, setSelectedEntryIds] = useState<string[]>([]);
+  const [previewFolderId, setPreviewFolderId] = useState<string | null>(null);
+  const [previewPlaylistId, setPreviewPlaylistId] = useState<string | null>(null);
 
   // Library state
   const [libraryMode, setLibraryMode] = useState<LibraryViewMode>('FOLDERS');
+  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
+  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [folders, setFolders] = useState<MediaFolder[]>(INITIAL_FOLDERS);
+  const [rootOrder, setRootOrder] = useState<string[]>(['file_warm']);
+  const [rootSortMode, setRootSortMode] = useState<FolderSortMode>('MANUAL');
   const [playlists, setPlaylists] = useState<CustomPlaylist[]>(INITIAL_PLAYLISTS);
   const [items, setItems] = useState<LibraryFileItem[]>(INITIAL_ITEMS);
-  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
-  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
-  const [rootOrder, setRootOrder] = useState<string[]>(['file_warm']);
-  const [organizeItemId, setOrganizeItemId] = useState<string | null>(null);
-  const [createModal, setCreateModal] = useState<'folder' | 'playlist' | null>(null);
+  const [libraryFilter, setLibraryFilter] = useState('');
+  const [menuItemId, setMenuItemId] = useState<string | null>(null);
+  const [moveSheetItem, setMoveSheetItem] = useState<LibraryFileItem | null>(null);
+  const [playlistSheetItem, setPlaylistSheetItem] = useState<LibraryFileItem | null>(null);
+  const [createDialog, setCreateDialog] = useState<'folder' | 'playlist' | null>(null);
   const [createName, setCreateName] = useState('');
-  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+
+  // Persistent Downloads history + live queue
+  const [jobs, setJobs] = useState<DownloadJob[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as DownloadJob[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return INITIAL_DOWNLOAD_JOBS;
+  });
+  const [openFileModal, setOpenFileModal] = useState<DownloadJob | null>(null);
 
   // Player state
-  const [playQueue, setPlayQueue] = useState<LibraryFileItem[]>(INITIAL_ITEMS);
-  const [currentTrack, setCurrentTrack] = useState<LibraryFileItem | null>(INITIAL_ITEMS[0]);
+  const [currentItem, setCurrentItem] = useState<LibraryFileItem | null>(INITIAL_ITEMS[0]);
+  const [queue, setQueue] = useState<LibraryFileItem[]>(INITIAL_ITEMS);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [positionSec, setPositionSec] = useState(54);
-  const [shuffleOn, setShuffleOn] = useState(false);
-  const [repeatMode, setRepeatMode] = useState<'OFF' | 'ALL' | 'ONE'>('OFF');
-  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
-  const [draggedQueueId, setDraggedQueueId] = useState<string | null>(null);
+  const [progressSec, setProgressSec] = useState(42);
+  const [speed, setSpeed] = useState(1);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPip, setIsPip] = useState(false);
+  const [queueDragIdx, setQueueDragIdx] = useState<number | null>(null);
 
-  // Background queue & settings
-  const [jobs, setJobs] = useState<DownloadJob[]>([]);
+  // Settings
   const [autoUpload, setAutoUpload] = useState(true);
-  const [retentionPolicy, setRetentionPolicy] = useState<LocalRetentionPolicy>('KEEP_LOCAL');
+  const [cloudConnected, setCloudConnected] = useState(true);
+  const [retention, setRetention] = useState<LocalRetentionPolicy>('KEEP_LOCAL');
   const [wifiOnly, setWifiOnly] = useState(false);
-  const [maxConcurrency, setMaxConcurrency] = useState<number>(2);
-  const [defaultPresetId, setDefaultPresetId] = useState<string>('audio_mp3_320');
-  const [showPresetPicker, setShowPresetPicker] = useState(false);
-  const [updateNote, setUpdateNote] = useState<string | null>(null);
+  const [maxConcurrent, setMaxConcurrent] = useState(2);
+  const [defaultPresetId, setDefaultPresetId] = useState('audio_mp3_320');
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [updatePhase, setUpdatePhase] = useState<
+    'idle' | 'checking' | 'available' | 'downloading' | 'verifying' | 'permission' | 'ready' | 'installed'
+  >('idle');
+  const [updateProgress, setUpdateProgress] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+
+  const isDark = themePref !== 'LIGHT';
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(jobs.slice(0, 40)));
+    } catch {
+      // ignore quota errors
+    }
+  }, [jobs]);
 
   const showToast = (msg: string) => {
     setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2600);
   };
 
+  // Simulated real-time Telegram channel search status
   useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 2400);
-    return () => window.clearTimeout(t);
-  }, [toast]);
+    const trimmed = query.trim();
+    if (!trimmed || /^https?:\/\//i.test(trimmed)) {
+      setIsSearching(false);
+      setTgSearchError(null);
+      setPublicChannelsScanned(0);
+      return;
+    }
+    setIsSearching(true);
+    setTgSearchError(null);
+    const timer = window.setTimeout(() => {
+      setIsSearching(false);
+      if (simulateTgError) {
+        setTgSearchError('Telegram rate limit reached (FLOOD_WAIT). Tap Retry.');
+        setPublicChannelsScanned(0);
+      } else {
+        setPublicChannelsScanned(trimmed.length >= 2 ? 4 : 0);
+      }
+    }, 360);
+    return () => window.clearTimeout(timer);
+  }, [query, simulateTgError]);
 
-  // Debounce omnibox query
+  // Simulate background download progress with real bytes, speed & ETA
   useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedQuery(omniboxQuery.trim()), 200);
-    return () => window.clearTimeout(t);
-  }, [omniboxQuery]);
-
-  // Live playback progress ticker
-  useEffect(() => {
-    if (!authenticated || !isPlaying || !currentTrack) return;
-    const t = window.setInterval(() => {
-      setPositionSec((prev) => {
-        const next = prev + playbackSpeed;
-        if (next >= currentTrack.durationSeconds) {
-          if (repeatMode === 'ONE') return 0;
-          const idx = playQueue.findIndex((q) => q.id === currentTrack.id);
-          if (idx >= 0 && playQueue.length > 0) {
-            if (shuffleOn && playQueue.length > 1) {
-              const other = playQueue.filter((q) => q.id !== currentTrack.id);
-              const pick = other[Math.floor(Math.random() * other.length)];
-              setCurrentTrack(pick);
-              return 0;
-            }
-            const nextIdx = (idx + 1) % playQueue.length;
-            if (nextIdx === 0 && repeatMode === 'OFF') {
-              setIsPlaying(false);
-              return currentTrack.durationSeconds;
-            }
-            setCurrentTrack(playQueue[nextIdx]);
-            return 0;
-          }
-          setIsPlaying(false);
-          return 0;
-        }
-        return next;
-      });
-    }, 1000);
-    return () => window.clearInterval(t);
-  }, [authenticated, isPlaying, currentTrack, playbackSpeed, repeatMode, shuffleOn, playQueue]);
-
-  // Live background download/upload queue ticker
-  useEffect(() => {
-    if (!authenticated) return;
-    const hasActive = jobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING' || j.status === 'VERIFYING');
-    if (!hasActive) return;
-
+    const active = jobs.some((j) => j.status === 'RUNNING' || j.status === 'VERIFYING');
+    if (!active) return;
     const timer = window.setInterval(() => {
-      setJobs((prev) => {
-        let runningCount = prev.filter((j) => j.status === 'RUNNING' || j.status === 'VERIFYING').length;
-        const newlyFinished: DownloadJob[] = [];
-
-        const updated = prev.map((job) => {
-          if (job.status === 'QUEUED' && runningCount < maxConcurrency) {
-            runningCount += 1;
-            return {
-              ...job,
-              status: 'RUNNING' as const,
-              progress: Math.max(job.progress, 8),
-              statusLine:
-                job.source === 'TELEGRAM_UPLOAD'
-                  ? 'Uploading to Saved Messages…'
-                  : job.source === 'TELEGRAM_MEDIA'
-                    ? 'Downloading from Telegram…'
-                    : 'Fetching media stream…',
-            };
-          }
-
+      setJobs((prev) =>
+        prev.map((job) => {
           if (job.status === 'RUNNING') {
-            const step = job.source === 'TELEGRAM_UPLOAD' ? 24 : 20;
-            const nextProgress = Math.min(100, job.progress + step);
-            if (nextProgress >= 100) {
-              if (job.source === 'TELEGRAM_UPLOAD') {
-                return {
-                  ...job,
-                  progress: 100,
-                  status: 'VERIFYING' as const,
-                  statusLine: 'Verifying remote file ID…',
-                };
-              }
-              newlyFinished.push(job);
+            const step = 12 + Math.random() * 11;
+            const next = Math.min(100, job.progress + step);
+            const downloaded = Math.round((job.sizeBytes * next) / 100);
+            const speedBps = Math.round(2_400_000 + Math.random() * 3_100_000);
+            const remaining = Math.max(0, job.sizeBytes - downloaded);
+            const eta = speedBps > 0 ? Math.ceil(remaining / speedBps) : 0;
+            if (next >= 100) {
               return {
                 ...job,
                 progress: 100,
-                status: 'COMPLETED' as const,
-                statusLine: job.source === 'TELEGRAM_MEDIA' ? 'Saved to Library' : 'Downloaded to TeleTube',
+                bytesDownloaded: job.sizeBytes,
+                bytesPerSec: 0,
+                etaSeconds: 0,
+                status: 'VERIFYING',
+                statusLine: 'Saving to Downloads/TeleTube…',
               };
             }
             return {
               ...job,
-              progress: nextProgress,
-              statusLine:
-                job.source === 'TELEGRAM_UPLOAD'
-                  ? `Uploading · ${nextProgress}%`
-                  : nextProgress > 70 && job.source === 'YOUTUBE_LINK'
-                    ? `Remuxing ${job.extension.toUpperCase()} · ${nextProgress}%`
-                    : `${nextProgress}%`,
+              progress: next,
+              bytesDownloaded: downloaded,
+              bytesPerSec: speedBps,
+              etaSeconds: eta,
+              statusLine: `Downloading · ${Math.round(next)}%`,
             };
           }
-
           if (job.status === 'VERIFYING') {
-            newlyFinished.push(job);
+            const fileName = `${job.title}.${job.extension}`;
+            const displayPath = `Downloads/TeleTube/${fileName}`;
+            const contentUri = `content://media/external/downloads/${1050 + Math.floor(Math.random() * 800)}`;
+            const shouldCloudSync = autoUpload;
+            const postUrl = shouldCloudSync
+              ? `https://t.me/c/2194830192/${50 + Math.floor(Math.random() * 200)}`
+              : undefined;
+            const newItem: LibraryFileItem = {
+              id: job.linkedItemId || `file_${Date.now()}`,
+              name: fileName,
+              extension: job.extension,
+              sizeBytes: job.sizeBytes,
+              durationSeconds: 218,
+              thumbnail: job.thumbnail,
+              folderId: job.targetFolderId,
+              inSavedMessages: shouldCloudSync,
+              cloudChannelTitle: shouldCloudSync ? 'TeleTube Cloud' : undefined,
+              telegramPostUrl: postUrl,
+              displayPath,
+              addedAt: Date.now(),
+            };
+            setItems((cur) => (cur.some((i) => i.name === fileName) ? cur : [newItem, ...cur]));
+            if (job.targetPlaylistId) {
+              setPlaylists((pls) =>
+                pls.map((pl) =>
+                  pl.id === job.targetPlaylistId && !pl.trackIds.includes(newItem.id)
+                    ? { ...pl, trackIds: [...pl.trackIds, newItem.id] }
+                    : pl
+                )
+              );
+            }
+            showToast(
+              shouldCloudSync
+                ? job.source === 'TELEGRAM_MEDIA'
+                  ? `Saved & copied to TeleTube Cloud`
+                  : `Saved & synced to TeleTube Cloud`
+                : `Saved ${fileName}`
+            );
             return {
               ...job,
-              status: 'COMPLETED' as const,
+              status: 'COMPLETED',
+              progress: 100,
+              bytesDownloaded: job.sizeBytes,
+              bytesPerSec: 0,
+              etaSeconds: 0,
+              displayPath,
+              contentUri,
+              cloudChannelTitle: shouldCloudSync ? 'TeleTube Cloud' : undefined,
+              telegramPostUrl: postUrl,
+              completedAt: Date.now(),
+              linkedItemId: newItem.id,
               statusLine:
-                retentionPolicy === 'AUTO_DELETE_AFTER_VERIFIED_UPLOAD'
-                  ? 'Verified · Local copy removed'
-                  : 'Verified in Saved Messages',
+                shouldCloudSync && retention === 'AUTO_DELETE_AFTER_VERIFIED_UPLOAD'
+                  ? 'Verified in TeleTube Cloud · local copy deleted'
+                  : shouldCloudSync
+                  ? 'Saved locally & synced to TeleTube Cloud'
+                  : `Saved to ${displayPath}`,
             };
           }
-
           return job;
-        });
-
-        if (newlyFinished.length > 0) {
-          queueMicrotask(() => {
-            newlyFinished.forEach((done) => {
-              if (done.source === 'TELEGRAM_UPLOAD' && done.linkedItemId) {
-                setItems((cur) =>
-                  cur.map((it) =>
-                    it.id === done.linkedItemId
-                      ? {
-                          ...it,
-                          inSavedMessages: true,
-                          isCloudOnly: retentionPolicy === 'AUTO_DELETE_AFTER_VERIFIED_UPLOAD' ? true : it.isCloudOnly,
-                        }
-                      : it
-                  )
-                );
-                return;
-              }
-
-              const newId = `dl_${done.id}`;
-              const cleanName = done.title.replace(/\.(mp3|m4a|mp4)$/i, '');
-              const newItem: LibraryFileItem = {
-                id: newId,
-                name: `${cleanName}.${done.extension}`,
-                extension: done.extension,
-                sizeBytes: done.sizeBytes,
-                durationSeconds: done.isVideo ? 236 : 214,
-                thumbnail: done.isVideo ? URBAN_THUMB : STUDIO_THUMB,
-                folderId: done.targetFolderId,
-                inSavedMessages: done.source === 'TELEGRAM_MEDIA',
-                isCloudOnly: false,
-              };
-              setItems((cur) => (cur.some((i) => i.id === newId) ? cur : [newItem, ...cur]));
-              if (done.targetFolderId) {
-                setFolders((cur) =>
-                  cur.map((f) =>
-                    f.id === done.targetFolderId && !f.manualOrder.includes(newId)
-                      ? { ...f, manualOrder: [newId, ...f.manualOrder] }
-                      : f
-                  )
-                );
-              } else {
-                setRootOrder((cur) => (cur.includes(newId) ? cur : [newId, ...cur]));
-              }
-              if (done.targetPlaylistId) {
-                setPlaylists((cur) =>
-                  cur.map((p) =>
-                    p.id === done.targetPlaylistId && !p.trackIds.includes(newId)
-                      ? { ...p, trackIds: [...p.trackIds, newId] }
-                      : p
-                  )
-                );
-              }
-
-              if (autoUpload && done.source === 'YOUTUBE_LINK') {
-                setJobs((cur) => [
-                  {
-                    id: `up_${newId}`,
-                    source: 'TELEGRAM_UPLOAD',
-                    title: newItem.name,
-                    isVideo: done.isVideo,
-                    extension: done.extension,
-                    sizeBytes: done.sizeBytes,
-                    progress: 12,
-                    status: 'QUEUED',
-                    statusLine: 'Queued for Saved Messages…',
-                    targetFolderId: done.targetFolderId,
-                    targetPlaylistId: done.targetPlaylistId,
-                    linkedItemId: newId,
-                  },
-                  ...cur,
-                ]);
-              }
-            });
-          });
-        }
-
-        return updated;
-      });
-    }, 550);
-
+        })
+      );
+    }, 520);
     return () => window.clearInterval(timer);
-  }, [authenticated, jobs, maxConcurrency, autoUpload, retentionPolicy]);
+  }, [jobs, autoUpload, retention]);
 
-  // Unified search grouping: Saved, Telegram, Web
-  const isQueryUrl = URL_REGEX.test(debouncedQuery);
+  // Interactive in-app APK updater flow
+  useEffect(() => {
+    if (updatePhase === 'downloading') {
+      const timer = window.setInterval(() => {
+        setUpdateProgress((p) => {
+          const next = Math.min(100, p + 14);
+          if (next >= 100) {
+            setUpdatePhase('verifying');
+          }
+          return next;
+        });
+      }, 240);
+      return () => window.clearInterval(timer);
+    }
+    if (updatePhase === 'verifying') {
+      const timer = window.setTimeout(() => {
+        setUpdatePhase('permission');
+      }, 900);
+      return () => window.clearTimeout(timer);
+    }
+  }, [updatePhase]);
 
-  const groupedResults = useMemo(() => {
-    const q = debouncedQuery.toLowerCase();
-    if (!q || isQueryUrl) {
-      return {
-        saved: items.slice(0, 2),
-        telegram: SAMPLE_TELEGRAM_RESULTS,
-        web: buildYoutubeSearchResults('Late Night Analog'),
+  // Player ticker
+  useEffect(() => {
+    if (!isPlaying || !currentItem) return;
+    const timer = window.setInterval(() => {
+      setProgressSec((p) => {
+        const dur = currentItem.durationSeconds || 210;
+        if (p + speed >= dur) {
+          if (repeatMode === 'one') return 0;
+          const idx = queue.findIndex((i) => i.id === currentItem.id);
+          if (repeatMode === 'all' || (idx >= 0 && idx < queue.length - 1)) {
+            const nextIdx = shuffle
+              ? Math.floor(Math.random() * queue.length)
+              : (idx + 1) % queue.length;
+            setCurrentItem(queue[nextIdx]);
+            return 0;
+          }
+          setIsPlaying(false);
+          return dur;
+        }
+        return p + speed;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isPlaying, currentItem, speed, repeatMode, shuffle, queue]);
+
+  const savedMatches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q || /^https?:\/\//i.test(q)) return [];
+    return items.filter((i) => i.name.toLowerCase().includes(q));
+  }, [items, query]);
+
+  const tgMatches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q || /^https?:\/\//i.test(q) || tgSearchError) return [];
+    const filtered = SAMPLE_TELEGRAM_RESULTS.filter(
+      (t) => t.title.toLowerCase().includes(q) || t.chatTitle.toLowerCase().includes(q)
+    );
+    return filtered.length > 0 ? filtered : SAMPLE_TELEGRAM_RESULTS;
+  }, [query, tgSearchError]);
+
+  const webMatches = useMemo(() => {
+    const q = query.trim();
+    if (!q || /^https?:\/\//i.test(q)) return [];
+    return buildYoutubeSearchResults(q);
+  }, [query]);
+
+  const activeAccount = accounts.find((a) => a.id === activeAccountId) || accounts[0];
+  const activeJobs = jobs.filter(
+    (j) => j.status === 'RUNNING' || j.status === 'QUEUED' || j.status === 'VERIFYING'
+  );
+  const pausedJobs = jobs.filter((j) => j.status === 'PAUSED');
+  const historyJobs = jobs.filter(
+    (j) => j.status === 'COMPLETED' || j.status === 'FAILED' || j.status === 'CANCELLED'
+  );
+  const activeCount = activeJobs.length;
+
+  const breadcrumbs = useMemo(() => {
+    const trail: MediaFolder[] = [];
+    let cur = folders.find((f) => f.id === currentFolderId);
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      trail.push(cur);
+      cur = folders.find((f) => f.id === cur?.parentId);
+    }
+    return trail.reverse();
+  }, [currentFolderId, folders]);
+
+  const activeFolder = folders.find((f) => f.id === currentFolderId);
+  const activeSortMode: FolderSortMode = activeFolder?.sortMode || rootSortMode;
+
+  const currentFolderItems = useMemo(() => {
+    const q = libraryFilter.trim().toLowerCase();
+    const order = activeFolder?.manualOrder || rootOrder;
+    const raw = items.filter(
+      (i) => i.folderId === currentFolderId && (!q || i.name.toLowerCase().includes(q))
+    );
+    if (activeSortMode === 'NEWEST') return [...raw].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    if (activeSortMode === 'NAME') return [...raw].sort((a, b) => a.name.localeCompare(b.name));
+    if (activeSortMode === 'SIZE') return [...raw].sort((a, b) => b.sizeBytes - a.sizeBytes);
+    return [...raw].sort((a, b) => {
+      const ia = order.indexOf(a.id);
+      const ib = order.indexOf(b.id);
+      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+    });
+  }, [items, currentFolderId, libraryFilter, activeFolder, rootOrder, activeSortMode]);
+
+  const childFolders = useMemo(() => {
+    const q = libraryFilter.trim().toLowerCase();
+    return folders.filter(
+      (f) => f.parentId === currentFolderId && (!q || f.name.toLowerCase().includes(q))
+    );
+  }, [folders, currentFolderId, libraryFilter]);
+
+  const formatOptions: FormatOption[] = previewTarget
+    ? buildFormatOptions(previewTarget.durationSeconds)
+    : [];
+
+  // --- Handlers ---
+
+  const submitPhone = () => {
+    if (phoneInput.replace(/\D/g, '').length < 7) {
+      setAuthError('Include country code and valid digits.');
+      return;
+    }
+    setAuthError('');
+    setOtpDigits(['', '', '', '', '']);
+    setAuthPhase('otp');
+    window.setTimeout(() => otpRefs.current[0]?.focus(), 80);
+  };
+
+  const verifyOtpCode = (code: string) => {
+    if (code.length < 5) {
+      setAuthError('Enter the 5-digit code (demo: 12345).');
+      return;
+    }
+    setAuthError('');
+    if (isAddingAccount) {
+      const digits = phoneInput.replace(/\D/g, '');
+      const tail = digits.slice(-3) || '901';
+      const newAcc: TelegramAccountItem = {
+        id: `acc_${Date.now()}`,
+        displayName: `Account ${accounts.length + 1}`,
+        username: `teletube_${accounts.length + 1}`,
+        maskedPhone: `+1 ******${tail}`,
       };
+      setAccounts((prev) => [...prev, newAcc]);
+      setActiveAccountId(newAcc.id);
+      setIsAddingAccount(false);
+      showToast(`Added ${newAcc.displayName}`);
     }
-    const saved = items.filter(
-      (i) =>
-        i.name.toLowerCase().includes(q) ||
-        i.extension.toLowerCase().includes(q)
-    );
-    const telegram = SAMPLE_TELEGRAM_RESULTS.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.chatTitle.toLowerCase().includes(q) ||
-        t.extension.toLowerCase().includes(q)
-    );
-    const web = buildYoutubeSearchResults(debouncedQuery);
-    return {
-      saved,
-      telegram: telegram.length > 0 ? telegram : SAMPLE_TELEGRAM_RESULTS.slice(0, 2),
-      web,
-    };
-  }, [debouncedQuery, isQueryUrl, items]);
-
-  const activeJobsCount = useMemo(
-    () => jobs.filter((j) => j.status === 'QUEUED' || j.status === 'RUNNING' || j.status === 'VERIFYING').length,
-    [jobs]
-  );
-
-  // Format options for active preview sheet
-  const previewFormats = useMemo<FormatOption[]>(
-    () => (previewTarget ? buildFormatOptions(previewTarget.durationSeconds) : []),
-    [previewTarget]
-  );
-
-  const openPreviewSheet = (item: SearchResultItem) => {
-    setPreviewTarget(item);
-    const preferred = buildFormatOptions(item.durationSeconds).find((f) => f.presetId === defaultPresetId);
-    setSelectedFormatId(preferred ? preferred.id : 'fmt_mp3_320');
-    setSelectedPlaylistEntryIds(new Set(item.playlistEntries?.map((e) => e.id) || []));
-    setTargetFolderId(null);
-    setTargetPlaylistId(null);
-    setShowFolderPicker(false);
-    setShowPlaylistPicker(false);
+    setAuthPhase('ready');
+    setActiveTab('search');
   };
 
-  const handleOmniboxSubmit = (raw?: string) => {
-    const val = (raw ?? omniboxQuery).trim();
-    if (!val) return;
-    if (URL_REGEX.test(val)) {
-      const detected = buildYoutubeSearchResults(val)[0];
-      openPreviewSheet(detected);
-    } else {
-      setDebouncedQuery(val);
+  const handleOtpChange = (index: number, raw: string) => {
+    const digit = raw.replace(/\D/g, '').slice(-1);
+    const next = [...otpDigits];
+    next[index] = digit;
+    setOtpDigits(next);
+    if (digit && index < 4) {
+      otpRefs.current[index + 1]?.focus();
+    }
+    const joined = next.join('');
+    if (joined.length === 5) {
+      window.setTimeout(() => verifyOtpCode(joined), 120);
     }
   };
 
-  const playOnlinePreview = (meta: {
-    id: string;
-    title: string;
-    extension: 'mp3' | 'm4a' | 'mp4';
-    durationSeconds: number;
-    thumbnail?: string;
-    sourceLabel: string;
-  }) => {
-    const streamItem: LibraryFileItem = {
-      id: `stream_${meta.id}`,
-      name: `${meta.title}.${meta.extension}`,
-      extension: meta.extension,
-      sizeBytes: 0,
-      durationSeconds: meta.durationSeconds,
-      thumbnail: meta.thumbnail || STUDIO_THUMB,
-      folderId: null,
-      inSavedMessages: meta.sourceLabel === 'Telegram',
-      isOnlinePreview: true,
-      sourceLabel: meta.sourceLabel,
-    };
-    setCurrentTrack(streamItem);
-    setPositionSec(0);
+  const openPreview = (res: SearchResultItem) => {
+    setPreviewTarget(res);
+    setSelectedFormatId(defaultPresetId === 'video_1080p' ? 'fmt_mp4_1080' : 'fmt_mp3_320');
+    setSelectedEntryIds(res.playlistEntries ? res.playlistEntries.map((e) => e.id) : []);
+    setPreviewFolderId(currentFolderId);
+    setPreviewPlaylistId(null);
+  };
+
+  const submitOmnibox = () => {
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    if (/^https?:\/\//i.test(trimmed)) {
+      const list = buildYoutubeSearchResults(trimmed);
+      openPreview({ ...list[0], url: trimmed });
+    }
+  };
+
+  const playMedia = (item: LibraryFileItem, list?: LibraryFileItem[]) => {
+    setCurrentItem(item);
+    setQueue(list && list.length > 0 ? list : [item]);
+    setProgressSec(0);
     setIsPlaying(true);
-    setPreviewTarget(null);
-    setTab('player');
-    showToast(`Streaming preview · ${meta.sourceLabel}`);
+    setIsPip(false);
+    setActiveTab('player');
   };
 
-  const playLibraryItem = (item: LibraryFileItem, queueContext?: LibraryFileItem[]) => {
-    if (queueContext && queueContext.length > 0) {
-      setPlayQueue(queueContext);
-    }
-    setCurrentTrack(item);
-    setPositionSec(0);
-    setIsPlaying(true);
-    setTab('player');
-  };
-
-  const enqueueFromPreview = () => {
+  const enqueuePreviewDownload = () => {
     if (!previewTarget) return;
-    const fmt = previewFormats.find((f) => f.id === selectedFormatId) || previewFormats[0];
-    if (!fmt) return;
+    const fmt = formatOptions.find((f) => f.id === selectedFormatId) || formatOptions[0];
+    const entries = previewTarget.playlistEntries?.filter((e) => selectedEntryIds.includes(e.id));
+    const newJobs: DownloadJob[] =
+      entries && entries.length > 0
+        ? entries.map((e, i) => ({
+            id: `yt_${Date.now()}_${i}`,
+            source: 'YOUTUBE_LINK',
+            title: e.title,
+            isVideo: fmt.isVideo,
+            extension: fmt.extension,
+            sizeBytes: Math.round(fmt.approxBytes / entries.length),
+            bytesDownloaded: 0,
+            bytesPerSec: 0,
+            etaSeconds: 4,
+            progress: 4,
+            status: 'RUNNING',
+            statusLine: 'Starting download…',
+            thumbnail: previewTarget.thumbnail,
+            targetFolderId: previewFolderId,
+            targetPlaylistId: previewPlaylistId,
+          }))
+        : [
+            {
+              id: `yt_${Date.now()}`,
+              source: 'YOUTUBE_LINK',
+              title: previewTarget.title.replace(/\s*\(.+\)$/, ''),
+              isVideo: fmt.isVideo,
+              extension: fmt.extension,
+              sizeBytes: fmt.approxBytes,
+              bytesDownloaded: 0,
+              bytesPerSec: 0,
+              etaSeconds: 5,
+              progress: 5,
+              status: 'RUNNING',
+              statusLine: 'Starting download…',
+              thumbnail: previewTarget.thumbnail,
+              targetFolderId: previewFolderId,
+              targetPlaylistId: previewPlaylistId,
+            },
+          ];
 
-    const entries =
-      previewTarget.isPlaylist && previewTarget.playlistEntries
-        ? previewTarget.playlistEntries.filter((e) => selectedPlaylistEntryIds.has(e.id))
-        : [{ id: previewTarget.id, index: 1, title: previewTarget.title, durationSeconds: previewTarget.durationSeconds }];
-
-    if (entries.length === 0) return;
-
-    const newJobs: DownloadJob[] = entries.map((e, idx) => ({
-      id: `job_${Date.now()}_${idx}`,
-      source: 'YOUTUBE_LINK',
-      title: e.title,
-      isVideo: fmt.isVideo,
-      extension: fmt.extension,
-      sizeBytes: fmt.approxBytes,
-      progress: 0,
-      status: 'QUEUED',
-      statusLine: 'Queued…',
-      targetFolderId,
-      targetPlaylistId,
-    }));
-
-    setJobs((cur) => [...newJobs, ...cur]);
+    setJobs((prev) => [...newJobs, ...prev]);
     setPreviewTarget(null);
-    setShowQueueSheet(true);
-    showToast(`Queued ${newJobs.length} download${newJobs.length > 1 ? 's' : ''}`);
+    setActiveTab('downloads');
+    showToast(newJobs.length === 1 ? 'Added to Downloads' : `Queued ${newJobs.length} files`);
   };
 
-  const enqueueTelegramItems = (list: TelegramSearchItem[]) => {
-    if (list.length === 0) return;
-    const newJobs: DownloadJob[] = list.map((t, idx) => ({
-      id: `tgjob_${Date.now()}_${idx}`,
+  const downloadTelegramBatch = (list: TelegramSearchItem[]) => {
+    const newJobs: DownloadJob[] = list.map((t, i) => ({
+      id: `tg_${Date.now()}_${i}`,
       source: 'TELEGRAM_MEDIA',
       title: t.title,
       isVideo: t.isVideo,
       extension: t.extension,
       sizeBytes: t.sizeBytes,
-      progress: 0,
-      status: 'QUEUED',
-      statusLine: 'Queued from Telegram…',
-      targetFolderId: null,
+      bytesDownloaded: 0,
+      bytesPerSec: 0,
+      etaSeconds: 4,
+      progress: 6,
+      status: 'RUNNING',
+      statusLine: 'Connecting to Telegram…',
+      thumbnail: t.thumbnail,
+      targetFolderId: currentFolderId,
       targetPlaylistId: null,
     }));
-    setJobs((cur) => [...newJobs, ...cur]);
-    setSelectedTelegramIds(new Set());
-    setShowQueueSheet(true);
-    showToast(`Queued ${newJobs.length} Telegram item${newJobs.length > 1 ? 's' : ''}`);
+    setJobs((prev) => [...newJobs, ...prev]);
+    setSelectedTgIds([]);
+    setActiveTab('downloads');
+    showToast(list.length === 1 ? 'Downloading from Telegram' : `Queued ${list.length} Telegram files`);
   };
 
-  const triggerManualUpload = (item: LibraryFileItem) => {
-    setJobs((cur) => [
-      {
-        id: `up_${Date.now()}`,
-        source: 'TELEGRAM_UPLOAD',
-        title: item.name,
-        isVideo: item.extension === 'mp4',
-        extension: item.extension,
-        sizeBytes: item.sizeBytes,
-        progress: 0,
-        status: 'QUEUED',
-        statusLine: 'Queued for Saved Messages…',
-        targetFolderId: item.folderId,
-        targetPlaylistId: null,
-        linkedItemId: item.id,
-      },
-      ...cur,
-    ]);
-    setOrganizeItemId(null);
-    setShowQueueSheet(true);
-  };
-
-  // Auth Gate Actions
-  const handleSendOtp = (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const cleaned = phoneInput.trim();
-    if (cleaned.length < 7) {
-      setAuthError('Enter a valid phone number with country code.');
-      return;
-    }
-    setAuthError(null);
-    setAuthBusy(true);
-    window.setTimeout(() => {
-      setAuthBusy(false);
-      setAuthStep('otp');
-      window.setTimeout(() => otpRefs.current[0]?.focus(), 80);
-    }, 320);
-  };
-
-  const handleOtpInput = (index: number, value: string) => {
-    const digit = value.replace(/\D/g, '').slice(-1);
-    setOtpDigits((prev) => {
-      const next = [...prev];
-      next[index] = digit;
-      return next;
-    });
-    setAuthError(null);
-    if (digit && index < 4) {
-      otpRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
-      otpRefs.current[index - 1]?.focus();
-    }
-  };
-
-  const handleVerifyOtp = (overrideCode?: string) => {
-    const code = overrideCode ?? otpDigits.join('');
-    if (code.length < 5) {
-      setAuthError('Enter the 5-digit verification code.');
-      return;
-    }
-    setAuthError(null);
-    setAuthBusy(true);
-    window.setTimeout(() => {
-      setAuthBusy(false);
-      if (code === '99999') {
-        setAuthStep('password');
-      } else {
-        setAuthenticated(true);
-        setTab('search');
-      }
-    }, 340);
-  };
-
-  const handleDemoHelper = () => {
-    if (authStep === 'phone') {
-      const demo = phoneInput.trim() || '+1 555 019 4820';
-      setPhoneInput(demo);
-      setAuthError(null);
-      setAuthStep('otp');
-      setOtpDigits(['1', '2', '3', '4', '5']);
-    } else if (authStep === 'otp') {
-      setOtpDigits(['1', '2', '3', '4', '5']);
-      setAuthError(null);
-      handleVerifyOtp('12345');
+  const reorderFolderList = (from: number, to: number) => {
+    if (from === to || from < 0 || to < 0) return;
+    const ids = currentFolderItems.map((i) => i.id);
+    if (to >= ids.length) return;
+    const [moved] = ids.splice(from, 1);
+    ids.splice(to, 0, moved);
+    if (currentFolderId === null) {
+      setRootOrder(ids);
+      setRootSortMode('MANUAL');
     } else {
-      setTwoFaPassword('••••••••');
-      setAuthenticated(true);
-      setTab('search');
-    }
-  };
-
-  const handleSignOut = () => {
-    setAuthenticated(false);
-    setAuthStep('phone');
-    setOtpDigits(['', '', '', '', '']);
-    setTwoFaPassword('');
-    setAuthError(null);
-    setIsPlaying(false);
-    setShowQueueSheet(false);
-    setPreviewTarget(null);
-  };
-
-  // Library helpers: breadcrumbs, ordered items, drag & drop
-  const folderBreadcrumbs = useMemo(() => {
-    const trail: MediaFolder[] = [];
-    let cur = folders.find((f) => f.id === activeFolderId);
-    while (cur) {
-      trail.unshift(cur);
-      cur = folders.find((f) => f.id === cur?.parentId);
-    }
-    return trail;
-  }, [folders, activeFolderId]);
-
-  const childFolders = useMemo(
-    () => folders.filter((f) => f.parentId === activeFolderId),
-    [folders, activeFolderId]
-  );
-
-  const visibleFolderItems = useMemo(() => {
-    const inScope = items.filter((i) => i.folderId === activeFolderId);
-    const order = activeFolderId
-      ? folders.find((f) => f.id === activeFolderId)?.manualOrder || []
-      : rootOrder;
-    return [...inScope].sort((a, b) => {
-      const ai = order.indexOf(a.id);
-      const bi = order.indexOf(b.id);
-      if (ai === -1 && bi === -1) return 0;
-      if (ai === -1) return 1;
-      if (bi === -1) return -1;
-      return ai - bi;
-    });
-  }, [items, activeFolderId, folders, rootOrder]);
-
-  const activePlaylist = useMemo(
-    () => playlists.find((p) => p.id === activePlaylistId) || null,
-    [playlists, activePlaylistId]
-  );
-
-  const visiblePlaylistItems = useMemo(() => {
-    if (!activePlaylist) return [];
-    return activePlaylist.trackIds
-      .map((id) => items.find((i) => i.id === id))
-      .filter(Boolean) as LibraryFileItem[];
-  }, [activePlaylist, items]);
-
-  const reorderIds = (ids: string[], fromId: string, toId: string) => {
-    const arr = [...ids];
-    const fromIdx = arr.indexOf(fromId);
-    const toIdx = arr.indexOf(toId);
-    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return arr;
-    const [moved] = arr.splice(fromIdx, 1);
-    arr.splice(toIdx, 0, moved);
-    return arr;
-  };
-
-  const handleLibraryReorder = (fromId: string, toId: string) => {
-    if (libraryMode === 'FOLDERS') {
-      const currentOrder = visibleFolderItems.map((i) => i.id);
-      const next = reorderIds(currentOrder, fromId, toId);
-      if (activeFolderId) {
-        setFolders((cur) => cur.map((f) => (f.id === activeFolderId ? { ...f, manualOrder: next } : f)));
-      } else {
-        setRootOrder(next);
-      }
-    } else if (activePlaylistId) {
-      setPlaylists((cur) =>
-        cur.map((p) => (p.id === activePlaylistId ? { ...p, trackIds: reorderIds(p.trackIds, fromId, toId) } : p))
-      );
-    }
-  };
-
-  const moveLibraryItemStep = (itemId: string, delta: -1 | 1) => {
-    const list = libraryMode === 'FOLDERS' ? visibleFolderItems : visiblePlaylistItems;
-    const idx = list.findIndex((i) => i.id === itemId);
-    const targetIdx = idx + delta;
-    if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
-    handleLibraryReorder(itemId, list[targetIdx].id);
-  };
-
-  const moveItemToFolder = (itemId: string, folderId: string | null) => {
-    setItems((cur) => cur.map((it) => (it.id === itemId ? { ...it, folderId } : it)));
-    if (folderId) {
-      setFolders((cur) =>
-        cur.map((f) =>
-          f.id === folderId && !f.manualOrder.includes(itemId)
-            ? { ...f, manualOrder: [itemId, ...f.manualOrder] }
-            : f
+      setFolders((prev) =>
+        prev.map((f) =>
+          f.id === currentFolderId ? { ...f, manualOrder: ids, sortMode: 'MANUAL' } : f
         )
       );
-    } else {
-      setRootOrder((cur) => (cur.includes(itemId) ? cur : [itemId, ...cur]));
     }
-    setOrganizeItemId(null);
-    showToast('Moved item');
   };
 
-  const toggleItemInPlaylist = (itemId: string, playlistId: string) => {
-    setPlaylists((cur) =>
-      cur.map((p) => {
-        if (p.id !== playlistId) return p;
-        const exists = p.trackIds.includes(itemId);
-        return {
-          ...p,
-          trackIds: exists ? p.trackIds.filter((id) => id !== itemId) : [...p.trackIds, itemId],
-        };
+  const reorderPlaylistList = (playlistId: string, from: number, to: number) => {
+    setPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.id !== playlistId) return pl;
+        const ids = [...pl.trackIds];
+        if (from < 0 || to < 0 || from >= ids.length || to >= ids.length) return pl;
+        const [moved] = ids.splice(from, 1);
+        ids.splice(to, 0, moved);
+        return { ...pl, trackIds: ids };
       })
     );
   };
 
-  const deleteLibraryItem = (itemId: string) => {
-    setItems((cur) => cur.filter((i) => i.id !== itemId));
-    setPlaylists((cur) => cur.map((p) => ({ ...p, trackIds: p.trackIds.filter((id) => id !== itemId) })));
-    if (currentTrack?.id === itemId) {
-      setCurrentTrack(null);
-      setIsPlaying(false);
-    }
-    setOrganizeItemId(null);
-    showToast('Removed from Library');
+  const reorderQueue = (from: number, to: number) => {
+    setQueue((prev) => {
+      if (from < 0 || to < 0 || from >= prev.length || to >= prev.length || from === to) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(from, 1);
+      copy.splice(to, 0, moved);
+      return copy;
+    });
   };
 
-  const handleCreateSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = createName.trim();
-    if (!trimmed) return;
-    if (createModal === 'folder') {
-      const id = `fld_${Date.now()}`;
-      setFolders((cur) => [...cur, { id, name: trimmed, parentId: activeFolderId, manualOrder: [] }]);
-      showToast(`Created folder “${trimmed}”`);
-    } else if (createModal === 'playlist') {
-      const id = `pl_${Date.now()}`;
-      setPlaylists((cur) => [...cur, { id, name: trimmed, trackIds: [] }]);
-      showToast(`Created playlist “${trimmed}”`);
-    }
-    setCreateName('');
-    setCreateModal(null);
+  const createFolderNow = (name: string): string | null => {
+    const clean = name.trim();
+    if (!clean) return null;
+    const id = `fld_${Date.now()}`;
+    setFolders((prev) => [
+      ...prev,
+      { id, name: clean, parentId: currentFolderId, sortMode: 'MANUAL', manualOrder: [] },
+    ]);
+    showToast(`Folder "${clean}" created`);
+    return id;
   };
 
-  const organizedItem = useMemo(
-    () => items.find((i) => i.id === organizeItemId) || null,
-    [items, organizeItemId]
-  );
+  const createPlaylistNow = (name: string): string | null => {
+    const clean = name.trim();
+    if (!clean) return null;
+    const id = `pl_${Date.now()}`;
+    setPlaylists((prev) => [{ id, name: clean, trackIds: [] }, ...prev]);
+    showToast(`Playlist "${clean}" created`);
+    return id;
+  };
 
-  // Palette helpers (luxury monochrome obsidian)
-  const bg = phoneDark ? 'bg-[#09090B]' : 'bg-[#FAFAFB]';
-  const surface = phoneDark ? 'bg-[#121215]' : 'bg-white';
-  const elevated = phoneDark ? 'bg-[#18181C]' : 'bg-[#F2F2F5]';
-  const hairline = phoneDark ? 'border-white/[0.06]' : 'border-black/[0.06]';
-  const ink = phoneDark ? 'text-[#F5F5F7]' : 'text-[#09090B]';
-  const inkMuted = phoneDark ? 'text-[#8E8E93]' : 'text-[#63636A]';
-  const inkSubtle = phoneDark ? 'text-[#58585E]' : 'text-[#9898A0]';
-  const primaryBtn = phoneDark
-    ? 'bg-[#F5F5F7] text-[#09090B] hover:bg-white'
-    : 'bg-[#09090B] text-[#FAFAFB] hover:bg-[#1E1E24]';
+  const handleRetryTelegram = () => {
+    setSimulateTgError(false);
+    setTgSearchError(null);
+    setIsSearching(true);
+    window.setTimeout(() => {
+      setIsSearching(false);
+      setPublicChannelsScanned(4);
+      showToast('Telegram search refreshed');
+    }, 380);
+  };
 
-  const currentFolderName = targetFolderId
-    ? folders.find((f) => f.id === targetFolderId)?.name || 'Root'
-    : 'Downloads/TeleTube';
-  const currentPlaylistName = targetPlaylistId
-    ? playlists.find((p) => p.id === targetPlaylistId)?.name || 'None'
-    : 'None';
-  const currentPresetLabel =
-    OUTPUT_PRESETS.find((p) => p.id === defaultPresetId)?.label || 'MP3 320';
+  const copyText = (text: string) => {
+    try {
+      navigator.clipboard?.writeText(text);
+    } catch {
+      // ignore clipboard errors in sandbox
+    }
+    showToast(`Copied: ${text}`);
+  };
+
+  const bgMain = isDark ? 'bg-[#0B0B0F] text-[#F5F5F7]' : 'bg-[#F7F7FA] text-[#0B0B0F]';
+  const surface = isDark ? 'bg-[#15151B]' : 'bg-white';
+  const surfaceSubtle = isDark ? 'bg-[#1E1E26]' : 'bg-[#ECECF2]';
+  const borderCol = isDark ? 'border-white/[0.08]' : 'border-black/[0.08]';
+  const dividerCol = isDark ? 'divide-white/[0.06]' : 'divide-black/[0.06]';
+  const mutedText = isDark ? 'text-[#9898A6]' : 'text-[#63636E]';
+  const primaryBtn = isDark
+    ? 'bg-[#F5F5F7] text-[#0B0B0F] hover:bg-white'
+    : 'bg-[#0B0B0F] text-white hover:bg-[#1E1E26]';
+  const accentText = isDark ? 'text-[#1DB954]' : 'text-[#15803D]';
+  const accentBg = isDark ? 'bg-[#1DB954]' : 'bg-[#15803D]';
+
+  const currentAccent = currentItem ? accentColorForTitle(currentItem.name) : '#1E3A5F';
 
   return (
-    <div className="flex flex-col items-center gap-5">
-      {/* Subtle controls strip outside device */}
-      <div className="flex items-center gap-4 text-xs">
-        <button
-          type="button"
-          onClick={() => setPhoneDark((d) => !d)}
-          className="text-[#8E8E93] hover:text-[#09090B] dark:hover:text-[#F5F5F7] transition-colors cursor-pointer"
-        >
-          {phoneDark ? 'Obsidian dark' : 'Alabaster light'}
-        </button>
-        <span className="h-3 w-px bg-black/15 dark:bg-white/15" />
-        <button
-          type="button"
-          onClick={handleSignOut}
-          className="text-[#8E8E93] hover:text-[#09090B] dark:hover:text-[#F5F5F7] transition-colors cursor-pointer"
-        >
-          {authenticated ? 'Lock to OTP gate' : 'OTP gate active'}
-        </button>
-      </div>
+    <div className="flex flex-col items-center gap-4">
+      <div className="relative mx-auto w-full max-w-[392px] h-[796px] rounded-[46px] p-[11px] bg-[#16161B] shadow-[0_32px_80px_-20px_rgba(0,0,0,0.65)] ring-1 ring-white/10">
+        <div className="pointer-events-none absolute top-[18px] left-1/2 z-40 h-[24px] w-[108px] -translate-x-1/2 rounded-full bg-black" />
 
-      {/* Sleek Machined Phone Frame */}
-      <div
-        className={`relative w-[364px] max-w-full h-[760px] rounded-[46px] p-[10px] transition-colors ${
-          phoneDark
-            ? 'bg-[#141417] shadow-[0_32px_80px_-20px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.09)]'
-            : 'bg-[#E9E9ED] shadow-[0_32px_70px_-20px_rgba(0,0,0,0.22),0_0_0_1px_rgba(0,0,0,0.08)]'
-        }`}
-      >
-        <div
-          className={`relative flex h-full w-full flex-col overflow-hidden rounded-[37px] ${bg} ${ink} select-none`}
-        >
-          {/* Minimal Status Bar */}
-          <div className="relative z-20 flex h-9 shrink-0 items-center justify-between px-6 pt-1 text-[11px] font-semibold tracking-tight tabular-nums">
+        <div className={`relative flex h-full w-full flex-col overflow-hidden rounded-[36px] ${bgMain}`}>
+          {/* Status bar */}
+          <div className={`flex h-10 shrink-0 items-center justify-between px-6 pt-2 text-[11px] font-semibold tabular-nums ${mutedText}`}>
             <span>9:41</span>
-            <div className={`h-[18px] w-[72px] rounded-full ${phoneDark ? 'bg-black' : 'bg-[#09090B]'}`} />
-            <span className="flex items-center gap-1.5 text-[10px]">
-              <span>5G</span>
-              <span className={`inline-block h-2.5 w-4 rounded-[3px] border ${phoneDark ? 'border-white/50' : 'border-black/40'} p-[1.5px]`}>
-                <span className={`block h-full w-3/4 rounded-[1px] ${phoneDark ? 'bg-[#F5F5F7]' : 'bg-[#09090B]'}`} />
-              </span>
-            </span>
+            <span>5G</span>
           </div>
 
-          {/* ─────────────────────────────────────────────────────────────────
-              COMPULSORY FROSTED TELEGRAM OTP LOGIN GATE
-          ───────────────────────────────────────────────────────────────── */}
-          {!authenticated ? (
-            <div className="relative flex flex-1 flex-col items-center justify-center px-6 pb-8">
-              {/* Atmospheric ambient radial light */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0"
-                style={{
-                  background: phoneDark
-                    ? 'radial-gradient(circle at 50% 22%, rgba(255,255,255,0.085) 0%, rgba(125,211,252,0.04) 32%, transparent 64%)'
-                    : 'radial-gradient(circle at 50% 22%, rgba(9,9,11,0.06) 0%, transparent 60%)',
-                }}
+          {/* Auth Gate (first run or adding a second Telegram account) */}
+          {(authPhase !== 'ready' || isAddingAccount) ? (
+            <div
+              className="flex flex-1 flex-col items-center justify-center px-6"
+              style={{
+                background: isDark
+                  ? 'linear-gradient(180deg, rgba(29,185,84,0.14) 0%, #0B0B0F 48%)'
+                  : 'linear-gradient(180deg, rgba(21,128,61,0.10) 0%, #F7F7FA 48%)',
+              }}
+            >
+              <img
+                src={HYBRID_ICON_PREVIEW}
+                alt="TeleTube"
+                className="h-16 w-16 rounded-2xl object-cover ring-1 ring-white/15 shadow-xl"
               />
+              <h1 className="mt-3.5 font-display text-2xl font-bold tracking-[-0.03em]">
+                {isAddingAccount ? 'Add Telegram Account' : 'TeleTube'}
+              </h1>
+              <p className={`mt-1 text-center text-xs ${mutedText}`}>
+                {isAddingAccount
+                  ? 'Connect another session with its own private library.'
+                  : 'Your music, videos, and Telegram channel library.'}
+              </p>
 
-              <div className="relative z-10 flex w-full flex-col items-center">
-                <div className="mb-4 h-[76px] w-[76px] overflow-hidden rounded-[21px] border border-white/[0.12] bg-[#09090B] shadow-[0_20px_44px_-12px_rgba(0,0,0,0.75)]">
-                  <img
-                    src={HYBRID_ICON_PREVIEW}
-                    alt="TeleTube hybrid play and paper-plane logo"
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full scale-[1.52] object-cover"
-                  />
-                </div>
-                <h1 className="font-display text-[26px] font-bold tracking-[-0.03em]">
-                  TeleTube
-                </h1>
-                <p className={`mt-1 text-[13px] ${inkMuted}`}>
-                  Private media studio &amp; Telegram cloud
-                </p>
+              <div className={`mt-7 w-full rounded-3xl border ${borderCol} ${surface} p-5 shadow-lg`}>
+                {authPhase === 'phone' ? (
+                  <div className="space-y-4">
+                    <div>
+                      <h2 className="text-sm font-semibold">Sign in with Telegram</h2>
+                      <p className={`mt-0.5 text-[11px] ${mutedText}`}>
+                        Receive a 5-digit verification code via Telegram.
+                      </p>
+                    </div>
+                    <input
+                      type="tel"
+                      value={phoneInput}
+                      onChange={(e) => setPhoneInput(e.target.value)}
+                      placeholder="+1 555 010 9988"
+                      className={`w-full rounded-xl border ${borderCol} ${surfaceSubtle} px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-[#1DB954]/50`}
+                    />
+                    {authError && <p className="text-[11px] text-rose-500">{authError}</p>}
+                    <button
+                      type="button"
+                      onClick={submitPhone}
+                      className={`w-full rounded-xl py-2.5 text-sm font-semibold transition-colors cursor-pointer ${primaryBtn}`}
+                    >
+                      Continue
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <div>
+                      <h2 className="text-sm font-semibold">Enter verification code</h2>
+                      <p className={`mt-0.5 text-[11px] ${mutedText}`}>
+                        Sent to {phoneInput} · demo code: <span className="font-mono font-semibold">12345</span>
+                      </p>
+                    </div>
 
-                {/* Frosted glass OTP card */}
-                <div
-                  className={`mt-8 w-full rounded-[26px] border p-5 backdrop-blur-2xl ${
-                    phoneDark
-                      ? 'border-white/[0.08] bg-white/[0.045]'
-                      : 'border-black/[0.07] bg-white/80 shadow-[0_16px_40px_-18px_rgba(0,0,0,0.12)]'
-                  }`}
-                >
-                  {authStep === 'phone' && (
-                    <form onSubmit={handleSendOtp} className="space-y-4">
-                      <div>
-                        <h2 className="font-display text-[15px] font-semibold">Sign in with Telegram</h2>
-                        <p className={`mt-1 text-[12px] leading-relaxed ${inkMuted}`}>
-                          Verify your account with a one-time code to unlock search and Saved Messages.
-                        </p>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label className={`text-[11px] font-medium ${inkMuted}`}>Phone number</label>
+                    {/* 5 segmented OTP digit boxes */}
+                    <div className="flex items-center justify-center gap-2">
+                      {otpDigits.map((digit, i) => (
                         <input
-                          type="tel"
-                          value={phoneInput}
-                          onChange={(e) => {
-                            setPhoneInput(e.target.value);
-                            setAuthError(null);
+                          key={i}
+                          ref={(el) => {
+                            otpRefs.current[i] = el;
                           }}
-                          placeholder="+1 555 019 4820"
-                          className={`w-full rounded-[14px] border px-3.5 py-3 text-[14px] font-medium tabular-nums outline-none transition-colors ${hairline} ${
-                            phoneDark
-                              ? 'bg-black/35 text-[#F5F5F7] placeholder:text-white/25 focus:border-white/30'
-                              : 'bg-[#FAFAFB] text-[#09090B] placeholder:text-black/30 focus:border-black/30'
-                          }`}
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={1}
+                          value={digit}
+                          onChange={(e) => handleOtpChange(i, e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Backspace' && !otpDigits[i] && i > 0) {
+                              otpRefs.current[i - 1]?.focus();
+                            }
+                          }}
+                          className={`h-12 w-11 rounded-xl border text-center font-mono text-lg font-bold outline-none transition-all ${borderCol} ${surfaceSubtle} focus:border-[#1DB954] focus:ring-2 focus:ring-[#1DB954]/40`}
                         />
-                      </div>
-
-                      {authError && <p className="text-[11px] text-[#E11D48]">{authError}</p>}
-
+                      ))}
+                    </div>
+                    {authError && <p className="text-center text-[11px] text-rose-500">{authError}</p>}
+                    <button
+                      type="button"
+                      onClick={() => verifyOtpCode(otpDigits.join(''))}
+                      className={`w-full rounded-xl py-2.5 text-sm font-semibold transition-colors cursor-pointer ${primaryBtn}`}
+                    >
+                      Verify &amp; Enter
+                    </button>
+                    <div className="flex items-center justify-between text-[11px]">
                       <button
-                        type="submit"
-                        disabled={authBusy}
-                        className={`w-full rounded-[14px] py-3 text-[13px] font-semibold transition-all cursor-pointer disabled:opacity-60 ${primaryBtn}`}
+                        type="button"
+                        onClick={() => setAuthPhase('phone')}
+                        className={`${mutedText} cursor-pointer`}
                       >
-                        {authBusy ? 'Sending code…' : 'Continue'}
+                        Change number
                       </button>
-                    </form>
-                  )}
-
-                  {authStep === 'otp' && (
-                    <div className="space-y-4">
                       <button
                         type="button"
                         onClick={() => {
-                          setAuthStep('phone');
-                          setAuthError(null);
+                          setOtpDigits(['1', '2', '3', '4', '5']);
+                          window.setTimeout(() => verifyOtpCode('12345'), 160);
                         }}
-                        className={`inline-flex items-center gap-1 text-[12px] cursor-pointer transition-colors ${
-                          phoneDark ? 'text-[#8E8E93] hover:text-[#F5F5F7]' : 'text-[#63636A] hover:text-[#09090B]'
-                        }`}
+                        className={`font-semibold cursor-pointer ${accentText}`}
                       >
-                        <ArrowLeft className="h-3.5 w-3.5" />
-                        Change number
-                      </button>
-
-                      <div>
-                        <h2 className="font-display text-[15px] font-semibold">Enter verification code</h2>
-                        <p className={`mt-1 text-[12px] tabular-nums ${inkMuted}`}>
-                          Sent to {phoneInput}
-                        </p>
-                      </div>
-
-                      <div className="grid grid-cols-5 gap-2">
-                        {otpDigits.map((digit, i) => (
-                          <input
-                            key={i}
-                            ref={(el) => {
-                              otpRefs.current[i] = el;
-                            }}
-                            type="text"
-                            inputMode="numeric"
-                            maxLength={1}
-                            value={digit}
-                            onChange={(e) => handleOtpInput(i, e.target.value)}
-                            onKeyDown={(e) => handleOtpKeyDown(i, e)}
-                            className={`h-12 w-full rounded-[13px] border text-center text-[18px] font-semibold tabular-nums outline-none transition-colors ${hairline} ${
-                              phoneDark
-                                ? 'bg-black/40 text-[#F5F5F7] focus:border-white/45'
-                                : 'bg-[#FAFAFB] text-[#09090B] focus:border-black/40'
-                            }`}
-                          />
-                        ))}
-                      </div>
-
-                      {authError && <p className="text-[11px] text-[#E11D48]">{authError}</p>}
-
-                      <button
-                        type="button"
-                        onClick={() => handleVerifyOtp()}
-                        disabled={authBusy}
-                        className={`w-full rounded-[14px] py-3 text-[13px] font-semibold transition-all cursor-pointer disabled:opacity-60 ${primaryBtn}`}
-                      >
-                        {authBusy ? 'Verifying…' : 'Verify & Unlock'}
+                        Fill demo code
                       </button>
                     </div>
-                  )}
+                  </div>
+                )}
+              </div>
 
-                  {authStep === 'password' && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        setAuthenticated(true);
-                        setTab('search');
-                      }}
-                      className="space-y-4"
-                    >
-                      <div>
-                        <h2 className="font-display text-[15px] font-semibold">Two-step password</h2>
-                        <p className={`mt-1 text-[12px] ${inkMuted}`}>
-                          Your Telegram account uses a cloud password.
-                        </p>
-                      </div>
-                      <input
-                        type="password"
-                        value={twoFaPassword}
-                        onChange={(e) => setTwoFaPassword(e.target.value)}
-                        placeholder="Cloud password"
-                        className={`w-full rounded-[14px] border px-3.5 py-3 text-[14px] outline-none ${hairline} ${
-                          phoneDark ? 'bg-black/40 text-[#F5F5F7]' : 'bg-[#FAFAFB] text-[#09090B]'
-                        }`}
-                      />
-                      <button
-                        type="submit"
-                        className={`w-full rounded-[14px] py-3 text-[13px] font-semibold cursor-pointer ${primaryBtn}`}
-                      >
-                        Unlock TeleTube
-                      </button>
-                    </form>
-                  )}
-                </div>
-
-                {/* Discreet preview sign-in helper */}
+              {isAddingAccount && (
                 <button
                   type="button"
-                  onClick={handleDemoHelper}
-                  className={`mt-5 text-[11.5px] underline underline-offset-4 decoration-current/30 transition-colors cursor-pointer ${
-                    phoneDark ? 'text-[#58585E] hover:text-[#8E8E93]' : 'text-[#9898A0] hover:text-[#63636A]'
-                  }`}
+                  onClick={() => {
+                    setIsAddingAccount(false);
+                    setAuthPhase('ready');
+                  }}
+                  className={`mt-3 text-xs font-medium cursor-pointer ${mutedText}`}
                 >
-                  {authStep === 'phone'
-                    ? 'Preview mode: continue with demo code 12345'
-                    : authStep === 'otp'
-                      ? 'Preview mode: tap to fill code 12345'
-                      : 'Preview mode: skip password'}
+                  Cancel &amp; Back to Account
                 </button>
-              </div>
+              )}
             </div>
           ) : (
-            /* ─────────────────────────────────────────────────────────────────
-                GATED 4-TAB APP EXPERIENCE
-            ───────────────────────────────────────────────────────────────── */
             <>
-              {/* Slim Top Header */}
-              <div className="flex h-12 shrink-0 items-center justify-between px-5">
-                <span className="inline-flex items-center gap-2 font-display text-[17px] font-bold tracking-[-0.025em]">
-                  {tab === 'search' && <TeleTubeLogo size={22} variant="obsidian" />}
-                  {tab === 'search'
-                    ? 'TeleTube'
-                    : tab === 'library'
-                      ? 'Library'
-                      : tab === 'player'
-                        ? 'Now Playing'
-                        : 'Settings'}
-                </span>
-
-                <button
-                  type="button"
-                  onClick={() => setShowQueueSheet(true)}
-                  aria-label="Open downloads queue"
-                  className={`relative inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium tabular-nums transition-colors cursor-pointer ${hairline} ${surface} ${
-                    phoneDark ? 'text-[#8E8E93] hover:text-[#F5F5F7]' : 'text-[#63636A] hover:text-[#09090B]'
-                  }`}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {activeJobsCount > 0 ? (
-                    <span className={ink}>{activeJobsCount}</span>
-                  ) : jobs.length > 0 ? (
-                    <span>{jobs.length}</span>
-                  ) : null}
-                </button>
-              </div>
-
-              {/* Active Tab Content */}
-              <div className="studio-scroll flex-1 overflow-y-auto px-5 pb-28">
-                {/* ─── SEARCH TAB (UNIFIED OMNIBOX, ZERO TABS) ─── */}
-                {tab === 'search' && (
-                  <div className="space-y-6 pt-1">
-                    {/* Single sleek auto-detect omnibox */}
-                    <div className="space-y-2.5">
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          handleOmniboxSubmit();
-                        }}
-                        className={`flex items-center gap-2.5 rounded-[18px] border px-3.5 py-2.5 transition-colors ${hairline} ${surface} ${
-                          phoneDark ? 'focus-within:border-white/25' : 'focus-within:border-black/25'
-                        }`}
-                      >
-                        <Search className={`h-4 w-4 shrink-0 ${inkMuted}`} />
-                        <input
-                          type="text"
-                          value={omniboxQuery}
-                          onChange={(e) => setOmniboxQuery(e.target.value)}
-                          placeholder="Search a song, video, or paste a link"
-                          className={`min-w-0 flex-1 bg-transparent text-[13.5px] outline-none ${
-                            phoneDark ? 'placeholder:text-[#58585E]' : 'placeholder:text-[#9898A0]'
-                          }`}
-                        />
-                        {omniboxQuery ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOmniboxQuery('');
-                              setDebouncedQuery('');
-                            }}
-                            aria-label="Clear search"
-                            className={`p-0.5 ${inkMuted} cursor-pointer`}
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        ) : null}
-                      </form>
-
-                      {/* Quiet text sample hints */}
-                      {!omniboxQuery && (
-                        <div className={`flex items-center gap-3 px-1 text-[11px] ${inkSubtle}`}>
-                          <span>Try:</span>
-                          <button
-                            type="button"
-                            onClick={() => setOmniboxQuery('Analog drift')}
-                            className="underline underline-offset-4 decoration-current/25 hover:opacity-80 cursor-pointer"
-                          >
-                            Analog drift
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleOmniboxSubmit('https://youtube.com/playlist?list=tokyo_dusk')}
-                            className="underline underline-offset-4 decoration-current/25 hover:opacity-80 cursor-pointer"
-                          >
-                            Sample playlist
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Direct URL auto-detect prompt */}
-                      {isQueryUrl && (
+              {/* Main Tab Viewport */}
+              <div className="studio-scroll relative flex-1 overflow-y-auto">
+                {/* TAB 1: UNIFIED SEARCH */}
+                {activeTab === 'search' && (
+                  <div className="px-4 pb-6 pt-2">
+                    <div className="flex items-center justify-between">
+                      <h1 className="font-display text-2xl font-bold tracking-[-0.03em]">Search</h1>
+                      {activeCount > 0 && (
                         <button
                           type="button"
-                          onClick={() => handleOmniboxSubmit()}
-                          className={`flex w-full items-center justify-between rounded-[16px] px-4 py-3 text-[13px] font-semibold cursor-pointer ${primaryBtn}`}
+                          onClick={() => setActiveTab('downloads')}
+                          className={`text-[11px] font-semibold tabular-nums cursor-pointer ${accentText}`}
                         >
-                          <span>Preview &amp; choose format</span>
-                          <ChevronRight className="h-4 w-4" />
+                          {activeCount} active ·{' '}
+                          {Math.round(
+                            activeJobs.reduce((s, j) => s + j.progress, 0) / activeCount
+                          )}
+                          %
                         </button>
                       )}
                     </div>
 
-                    {/* GROUP 1: SAVED */}
-                    {groupedResults.saved.length > 0 && (
-                      <section className="space-y-2">
-                        <div className="flex items-baseline justify-between px-0.5">
-                          <h3 className={`text-[11px] font-semibold uppercase tracking-[0.08em] ${inkSubtle}`}>
-                            Saved
-                          </h3>
-                          <span className={`text-[11px] tabular-nums ${inkSubtle}`}>
-                            {groupedResults.saved.length}
-                          </span>
-                        </div>
-                        <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                          {groupedResults.saved.map((item) => (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() => playLibraryItem(item, items)}
-                              className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-white/[0.03] cursor-pointer"
-                            >
-                              <img
-                                src={item.thumbnail || STUDIO_THUMB}
-                                alt=""
-                                className="h-10 w-10 shrink-0 rounded-[10px] object-cover"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-[13px] font-medium">
-                                  {item.name.replace(/\.(mp3|m4a|mp4)$/i, '')}
-                                </p>
-                                <p className={`text-[11px] tabular-nums ${inkMuted}`}>
-                                  {item.extension.toUpperCase()} · {formatDuration(item.durationSeconds)}
-                                  {item.inSavedMessages ? ' · Cloud' : ''}
-                                </p>
-                              </div>
-                              <Play className={`h-3.5 w-3.5 shrink-0 ${inkMuted}`} />
-                            </button>
-                          ))}
-                        </div>
-                      </section>
+                    {activeCount > 0 && (
+                      <div
+                        onClick={() => setActiveTab('downloads')}
+                        className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/10 cursor-pointer"
+                      >
+                        <div
+                          className={`h-full transition-all duration-300 ${accentBg}`}
+                          style={{
+                            width: `${Math.round(
+                              activeJobs.reduce((s, j) => s + j.progress, 0) / activeCount
+                            )}%`,
+                          }}
+                        />
+                      </div>
                     )}
 
-                    {/* GROUP 2: TELEGRAM */}
-                    {groupedResults.telegram.length > 0 && (
-                      <section className="space-y-2">
-                        <div className="flex items-baseline justify-between px-0.5">
-                          <h3 className={`text-[11px] font-semibold uppercase tracking-[0.08em] ${inkSubtle}`}>
-                            Telegram
-                          </h3>
-                          <span className={`text-[11px] tabular-nums ${inkSubtle}`}>
-                            {groupedResults.telegram.length}
-                          </span>
-                        </div>
-                        <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                          {groupedResults.telegram.map((tg) => {
-                            const checked = selectedTelegramIds.has(tg.id);
-                            return (
-                              <div key={tg.id} className="flex items-center gap-2.5 px-3 py-2.5">
-                                <button
-                                  type="button"
-                                  aria-label={`Select ${tg.title}`}
-                                  onClick={() =>
-                                    setSelectedTelegramIds((prev) => {
-                                      const next = new Set(prev);
-                                      if (next.has(tg.id)) next.delete(tg.id);
-                                      else next.add(tg.id);
-                                      return next;
-                                    })
-                                  }
-                                  className="cursor-pointer"
-                                >
-                                  <MinimalRadioDot checked={checked} dark={phoneDark} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    playOnlinePreview({
-                                      id: tg.id,
-                                      title: tg.title,
-                                      extension: tg.extension,
-                                      durationSeconds: tg.durationSeconds,
-                                      thumbnail: tg.thumbnail,
-                                      sourceLabel: 'Telegram',
-                                    })
-                                  }
-                                  className="min-w-0 flex-1 text-left cursor-pointer"
-                                >
-                                  <p className="truncate text-[13px] font-medium">{tg.title}</p>
-                                  <p className={`flex items-center gap-1.5 text-[11px] tabular-nums ${inkMuted}`}>
-                                    {tg.isSavedMessages && <Cloud className="h-3 w-3 text-[#7DD3FC]" />}
-                                    <span className="truncate">{tg.chatTitle}</span>
-                                    <span>·</span>
-                                    <span>{tg.extension.toUpperCase()}</span>
-                                    <span>·</span>
-                                    <span>{formatFileSize(tg.sizeBytes)}</span>
-                                  </p>
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label={`Download ${tg.title}`}
-                                  onClick={() => enqueueTelegramItems([tg])}
-                                  className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${elevated} ${
-                                    phoneDark ? 'text-[#8E8E93] hover:text-[#F5F5F7]' : 'text-[#63636A] hover:text-[#09090B]'
-                                  } cursor-pointer`}
-                                >
-                                  <Download className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            );
-                          })}
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        submitOmnibox();
+                      }}
+                      className={`mt-3 flex items-center gap-2 rounded-2xl border ${borderCol} ${surface} px-3.5 py-2.5`}
+                    >
+                      <Search className={`h-4 w-4 shrink-0 ${mutedText}`} />
+                      <input
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        placeholder="Song, video, Telegram channel, or link"
+                        className="w-full bg-transparent text-xs outline-none placeholder:text-[#787886]"
+                      />
+                      {query && (
+                        <button
+                          type="button"
+                          onClick={() => setQuery('')}
+                          className={`${mutedText} cursor-pointer`}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </form>
+
+                    {/* Quick discovery prompts when idle */}
+                    {!query.trim() ? (
+                      <div className="mt-4 space-y-4">
+                        <div className="flex flex-wrap gap-2">
+                          {['Lo-Fi Rain', 'Synth Session', 'https://youtube.com/playlist?list=demo'].map(
+                            (hint) => (
+                              <button
+                                key={hint}
+                                type="button"
+                                onClick={() => setQuery(hint)}
+                                className={`rounded-full border ${borderCol} ${surface} px-3 py-1.5 text-[11px] font-medium cursor-pointer`}
+                              >
+                                {hint.startsWith('http') ? 'Sample Playlist Link' : hint}
+                              </button>
+                            )
+                          )}
                         </div>
 
-                        {selectedTelegramIds.size > 0 && (
+                        <div>
+                          <p className={`mb-2 text-[11px] font-semibold ${mutedText}`}>Recently Saved</p>
+                          <div className={`divide-y ${dividerCol}`}>
+                            {items.slice(0, 6).map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => playMedia(item, items)}
+                                className="flex w-full items-center gap-3 py-2.5 text-left cursor-pointer"
+                              >
+                                <img
+                                  src={item.thumbnail}
+                                  alt=""
+                                  className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-[13px] font-medium">
+                                    {item.name.replace(/\.[^.]+$/, '')}
+                                  </p>
+                                  <p className={`truncate text-[11px] ${mutedText}`}>
+                                    {item.extension.toUpperCase()} ·{' '}
+                                    {item.inSavedMessages ? 'Saved Messages' : 'Downloads/TeleTube'}
+                                  </p>
+                                </div>
+                                <MoreHorizontal className={`h-4 w-4 ${mutedText}`} />
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-4 space-y-4">
+                        {selectedTgIds.length > 0 && (
                           <button
                             type="button"
                             onClick={() =>
-                              enqueueTelegramItems(
-                                groupedResults.telegram.filter((t) => selectedTelegramIds.has(t.id))
+                              downloadTelegramBatch(
+                                tgMatches.filter((t) => selectedTgIds.includes(t.id))
                               )
                             }
-                            className={`w-full rounded-[14px] py-2.5 text-[12.5px] font-semibold cursor-pointer ${primaryBtn}`}
+                            className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold cursor-pointer ${primaryBtn}`}
                           >
-                            Download {selectedTelegramIds.size} selected
+                            <Download className="h-3.5 w-3.5" />
+                            Download {selectedTgIds.length} Selected
                           </button>
                         )}
-                      </section>
-                    )}
 
-                    {/* GROUP 3: WEB (YOUTUBE) */}
-                    <section className="space-y-2">
-                      <div className="flex items-baseline justify-between px-0.5">
-                        <h3 className={`text-[11px] font-semibold uppercase tracking-[0.08em] ${inkSubtle}`}>
-                          Web
-                        </h3>
-                        <span className={`text-[11px] tabular-nums ${inkSubtle}`}>
-                          {groupedResults.web.length}
-                        </span>
-                      </div>
-                      <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                        {groupedResults.web.map((res) => (
-                          <button
-                            key={res.id}
-                            type="button"
-                            onClick={() => openPreviewSheet(res)}
-                            className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-white/[0.03] cursor-pointer"
-                          >
-                            <img
-                              src={res.thumbnail}
-                              alt=""
-                              className="h-11 w-[62px] shrink-0 rounded-[9px] object-cover"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-[13px] font-medium">{res.title}</p>
-                              <p className={`text-[11px] tabular-nums ${inkMuted}`}>
-                                {res.channel} · {formatDuration(res.durationSeconds)}
-                              </p>
-                            </div>
-                            <ChevronRight className={`h-4 w-4 shrink-0 ${inkSubtle}`} />
-                          </button>
-                        ))}
-                      </div>
-                    </section>
-                  </div>
-                )}
-
-                {/* ─── LIBRARY TAB ─── */}
-                {tab === 'library' && (
-                  <div className="space-y-4 pt-1">
-                    {/* Quiet underline switch + Create button */}
-                    <div className={`flex items-center justify-between border-b ${hairline} pb-2`}>
-                      <div className="flex items-center gap-5">
-                        {(['FOLDERS', 'PLAYLISTS'] as LibraryViewMode[]).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => {
-                              setLibraryMode(m);
-                              setActivePlaylistId(null);
-                            }}
-                            className={`relative pb-2 -mb-[9px] text-[13px] font-semibold transition-colors cursor-pointer ${
-                              libraryMode === m ? ink : inkMuted
-                            }`}
-                          >
-                            {m === 'FOLDERS' ? 'Folders' : 'Playlists'}
-                            {libraryMode === m && (
-                              <span
-                                className={`absolute inset-x-0 bottom-0 h-[1.5px] ${
-                                  phoneDark ? 'bg-[#F5F5F7]' : 'bg-[#09090B]'
-                                }`}
-                              />
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCreateName('');
-                          setCreateModal(libraryMode === 'FOLDERS' ? 'folder' : 'playlist');
-                        }}
-                        aria-label={libraryMode === 'FOLDERS' ? 'New folder' : 'New playlist'}
-                        className={`inline-flex h-8 w-8 items-center justify-center rounded-full ${elevated} ${ink} cursor-pointer`}
-                      >
-                        <Plus className="h-4 w-4" />
-                      </button>
-                    </div>
-
-                    {libraryMode === 'FOLDERS' && (
-                      <div className="space-y-3">
-                        {/* Breadcrumbs */}
-                        <div className={`flex flex-wrap items-center gap-1 text-[11.5px] ${inkMuted}`}>
-                          <button
-                            type="button"
-                            onClick={() => setActiveFolderId(null)}
-                            className={`cursor-pointer ${!activeFolderId ? `${ink} font-semibold` : ''}`}
-                          >
-                            TeleTube
-                          </button>
-                          {folderBreadcrumbs.map((b) => (
-                            <React.Fragment key={b.id}>
-                              <ChevronRight className="h-3 w-3 opacity-50" />
-                              <button
-                                type="button"
-                                onClick={() => setActiveFolderId(b.id)}
-                                className={`cursor-pointer ${
-                                  activeFolderId === b.id ? `${ink} font-semibold` : ''
-                                }`}
-                              >
-                                {b.name}
-                              </button>
-                            </React.Fragment>
-                          ))}
-                        </div>
-
-                        {/* Nested subfolders */}
-                        {childFolders.length > 0 && (
-                          <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                            {childFolders.map((folder) => {
-                              const count = items.filter((i) => i.folderId === folder.id).length;
-                              return (
+                        {/* 1. Saved Library */}
+                        {savedMatches.length > 0 && (
+                          <div>
+                            <p className={`mb-1.5 text-[11px] font-semibold ${mutedText}`}>
+                              Saved Library
+                            </p>
+                            <div className={`divide-y ${dividerCol}`}>
+                              {savedMatches.map((item) => (
                                 <button
-                                  key={folder.id}
+                                  key={item.id}
                                   type="button"
-                                  onClick={() => setActiveFolderId(folder.id)}
-                                  className="flex w-full items-center gap-3 px-3.5 py-3 text-left hover:bg-white/[0.03] cursor-pointer"
+                                  onClick={() => playMedia(item, items)}
+                                  className="flex w-full items-center gap-3 py-2 text-left cursor-pointer"
                                 >
-                                  <Folder className={`h-4 w-4 shrink-0 ${inkMuted}`} />
-                                  <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium">
-                                    {folder.name}
-                                  </span>
-                                  <span className={`text-[11px] tabular-nums ${inkSubtle}`}>{count}</span>
-                                  <ChevronRight className={`h-3.5 w-3.5 ${inkSubtle}`} />
+                                  <img
+                                    src={item.thumbnail}
+                                    alt=""
+                                    className="h-10 w-10 rounded-lg object-cover"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-[12px] font-medium">
+                                      {item.name.replace(/\.[^.]+$/, '')}
+                                    </p>
+                                    <p className={`truncate text-[10px] ${mutedText}`}>
+                                      {item.extension.toUpperCase()} · Offline
+                                    </p>
+                                  </div>
+                                  <Play className="h-3.5 w-3.5" />
                                 </button>
-                              );
-                            })}
+                              ))}
+                            </div>
                           </div>
                         )}
 
-                        {/* Draggable file rows */}
-                        <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                          {visibleFolderItems.length === 0 ? (
-                            <p className={`px-4 py-6 text-center text-[12px] ${inkMuted}`}>
-                              Empty folder
+                        {/* 2. Telegram Channels & Saved (with transparent status & retryable error) */}
+                        <div>
+                          <div className="mb-1 flex items-center justify-between">
+                            <p className={`text-[11px] font-semibold ${mutedText}`}>
+                              Telegram Channels &amp; Saved
                             </p>
-                          ) : (
-                            visibleFolderItems.map((item) => (
-                              <div
-                                key={item.id}
-                                draggable
-                                onDragStart={() => setDraggedId(item.id)}
-                                onDragOver={(e) => e.preventDefault()}
-                                onDrop={() => {
-                                  if (draggedId) handleLibraryReorder(draggedId, item.id);
-                                  setDraggedId(null);
-                                }}
-                                className="flex items-center gap-2.5 px-2.5 py-2.5"
+                            <button
+                              type="button"
+                              onClick={() => setSimulateTgError((v) => !v)}
+                              className={`text-[10px] underline cursor-pointer ${mutedText}`}
+                            >
+                              {simulateTgError ? 'Clear error sim' : 'Test error'}
+                            </button>
+                          </div>
+
+                          {isSearching ? (
+                            <div className="space-y-2 py-1">
+                              {[0, 1].map((s) => (
+                                <div key={s} className="flex items-center gap-3 py-1.5">
+                                  <div className={`h-10 w-10 rounded-lg ${surfaceSubtle} animate-pulse`} />
+                                  <div className="flex-1 space-y-1.5">
+                                    <div className={`h-3 w-3/4 rounded ${surfaceSubtle} animate-pulse`} />
+                                    <div className={`h-2.5 w-1/2 rounded ${surfaceSubtle} animate-pulse`} />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : tgSearchError ? (
+                            <div className="flex items-center gap-2 rounded-xl bg-rose-500/12 px-3 py-2.5 text-[11px] text-rose-500">
+                              <AlertCircle className="h-4 w-4 shrink-0" />
+                              <span className="flex-1">{tgSearchError}</span>
+                              <button
+                                type="button"
+                                onClick={handleRetryTelegram}
+                                className="inline-flex items-center gap-1 font-semibold underline cursor-pointer"
                               >
-                                <GripVertical className={`h-3.5 w-3.5 shrink-0 cursor-grab ${inkSubtle}`} />
+                                <RefreshCw className="h-3 w-3" /> Retry
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <p className={`mb-1.5 text-[10px] ${mutedText}`}>
+                                {tgMatches.length} files found
+                                {publicChannelsScanned > 0
+                                  ? ` · ${publicChannelsScanned} public channels scanned`
+                                  : ''}
+                              </p>
+                              <div className={`divide-y ${dividerCol}`}>
+                                {tgMatches.map((tg) => {
+                                  const checked = selectedTgIds.includes(tg.id);
+                                  const sourceLabel = tg.isSavedMessages
+                                    ? 'Saved Messages'
+                                    : tg.isPublicChannel
+                                    ? `Public · ${tg.chatTitle}`
+                                    : tg.chatTitle;
+                                  return (
+                                    <div
+                                      key={tg.id}
+                                      className="flex items-center gap-2 py-2"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSelectedTgIds((prev) =>
+                                            prev.includes(tg.id)
+                                              ? prev.filter((id) => id !== tg.id)
+                                              : [...prev, tg.id]
+                                          )
+                                        }
+                                        className={`cursor-pointer ${checked ? accentText : mutedText}`}
+                                      >
+                                        {checked ? (
+                                          <CheckSquare className="h-4 w-4" />
+                                        ) : (
+                                          <Square className="h-4 w-4" />
+                                        )}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          playMedia({
+                                            id: tg.id,
+                                            name: `${tg.title}.${tg.extension}`,
+                                            extension: tg.extension,
+                                            sizeBytes: tg.sizeBytes,
+                                            durationSeconds: tg.durationSeconds,
+                                            thumbnail: tg.thumbnail,
+                                            folderId: null,
+                                            inSavedMessages: tg.isSavedMessages,
+                                            isCloudOnly: true,
+                                            sourceLabel,
+                                          })
+                                        }
+                                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                                      >
+                                        <img
+                                          src={tg.thumbnail}
+                                          alt=""
+                                          className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                                        />
+                                        <div className="min-w-0 flex-1">
+                                          <p className="truncate text-[12px] font-medium">
+                                            {tg.title}
+                                          </p>
+                                          <p className={`truncate text-[10px] ${mutedText}`}>
+                                            {sourceLabel} · {tg.extension.toUpperCase()} ·{' '}
+                                            {formatDuration(tg.durationSeconds)} ·{' '}
+                                            {formatFileSize(tg.sizeBytes)}
+                                          </p>
+                                        </div>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => downloadTelegramBatch([tg])}
+                                        className="p-1.5 cursor-pointer"
+                                        aria-label="Download"
+                                      >
+                                        <Download className="h-4 w-4" />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </>
+                          )}
+                        </div>
+
+                        {/* 3. Web (YouTube) */}
+                        <div>
+                          <p className={`mb-1.5 text-[11px] font-semibold ${mutedText}`}>Web</p>
+                          <div className={`divide-y ${dividerCol}`}>
+                            {webMatches.map((res) => (
+                              <button
+                                key={res.id}
+                                type="button"
+                                onClick={() => openPreview(res)}
+                                className="flex w-full items-center gap-3 py-2 text-left cursor-pointer"
+                              >
+                                <img
+                                  src={res.thumbnail}
+                                  alt=""
+                                  className="h-10 w-14 shrink-0 rounded-lg object-cover"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-[12px] font-medium">{res.title}</p>
+                                  <p className={`truncate text-[10px] ${mutedText}`}>
+                                    {res.channel} · {formatDuration(res.durationSeconds)}
+                                  </p>
+                                </div>
+                                <MoreHorizontal className={`h-4 w-4 ${mutedText}`} />
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB 2: LIBRARY */}
+                {activeTab === 'library' && (
+                  <div className="px-4 pb-6 pt-2">
+                    <div className="flex items-center justify-between">
+                      <h1 className="font-display text-2xl font-bold tracking-[-0.03em]">Library</h1>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setCreateDialog(libraryMode === 'FOLDERS' ? 'folder' : 'playlist')}
+                          className="rounded-lg p-1.5 cursor-pointer"
+                          aria-label="Create new"
+                        >
+                          {libraryMode === 'FOLDERS' ? (
+                            <FolderPlus className="h-4.5 w-4.5" />
+                          ) : (
+                            <Plus className="h-5 w-5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <input
+                      value={libraryFilter}
+                      onChange={(e) => setLibraryFilter(e.target.value)}
+                      placeholder="Filter folders, playlists, files"
+                      className={`mt-2 w-full rounded-xl border ${borderCol} ${surface} px-3 py-2 text-xs outline-none placeholder:text-[#787886]`}
+                    />
+
+                    {/* Typographic switch */}
+                    <div className={`mt-3 flex gap-6 border-b ${borderCol}`}>
+                      {(['FOLDERS', 'PLAYLISTS'] as LibraryViewMode[]).map((mode) => {
+                        const active = libraryMode === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setLibraryMode(mode)}
+                            className={`relative pb-2 text-xs font-semibold cursor-pointer ${
+                              active ? '' : mutedText
+                            }`}
+                          >
+                            {mode === 'FOLDERS' ? 'Folders' : 'Playlists'}
+                            {active && (
+                              <span className={`absolute inset-x-0 bottom-0 h-[2.5px] rounded-full ${accentBg}`} />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {libraryMode === 'FOLDERS' ? (
+                      <div className="mt-2.5">
+                        {/* Breadcrumbs + Sort selector */}
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1 text-[11px] truncate">
+                            <button
+                              type="button"
+                              onClick={() => setCurrentFolderId(null)}
+                              className={`cursor-pointer ${!currentFolderId ? 'font-semibold' : mutedText}`}
+                            >
+                              Root
+                            </button>
+                            {breadcrumbs.map((f) => (
+                              <React.Fragment key={f.id}>
+                                <span className={mutedText}>/</span>
                                 <button
                                   type="button"
-                                  onClick={() => playLibraryItem(item, visibleFolderItems)}
-                                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                                  onClick={() => setCurrentFolderId(f.id)}
+                                  className={`truncate cursor-pointer ${
+                                    f.id === currentFolderId ? 'font-semibold' : mutedText
+                                  }`}
                                 >
-                                  <img
-                                    src={item.thumbnail || STUDIO_THUMB}
-                                    alt=""
-                                    className="h-10 w-10 shrink-0 rounded-[9px] object-cover"
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <p className="truncate text-[13px] font-medium">
-                                      {item.name.replace(/\.(mp3|m4a|mp4)$/i, '')}
-                                    </p>
-                                    <p className={`flex items-center gap-1.5 text-[11px] tabular-nums ${inkMuted}`}>
-                                      {item.inSavedMessages && <Cloud className="h-3 w-3 text-[#7DD3FC]" />}
-                                      <span>{item.extension.toUpperCase()}</span>
-                                      <span>·</span>
-                                      <span>
-                                        {item.isCloudOnly ? 'Cloud only' : formatFileSize(item.sizeBytes)}
-                                      </span>
+                                  {f.name}
+                                </button>
+                              </React.Fragment>
+                            ))}
+                          </div>
+                          <select
+                            value={activeSortMode}
+                            onChange={(e) => {
+                              const m = e.target.value as FolderSortMode;
+                              if (currentFolderId === null) setRootSortMode(m);
+                              else {
+                                setFolders((prev) =>
+                                  prev.map((f) =>
+                                    f.id === currentFolderId ? { ...f, sortMode: m } : f
+                                  )
+                                );
+                              }
+                            }}
+                            className={`rounded-lg border ${borderCol} ${surface} px-2 py-1 text-[10px] outline-none cursor-pointer`}
+                          >
+                            <option value="MANUAL">Manual</option>
+                            <option value="NEWEST">Newest</option>
+                            <option value="NAME">Name</option>
+                            <option value="SIZE">Size</option>
+                          </select>
+                        </div>
+
+                        <div className={`divide-y ${dividerCol}`}>
+                          {childFolders.map((folder) => (
+                            <div
+                              key={folder.id}
+                              className="flex items-center gap-3 py-2.5"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setCurrentFolderId(folder.id)}
+                                className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                              >
+                                <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${surfaceSubtle}`}>
+                                  <Folder className="h-5 w-5" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-[13px] font-medium">{folder.name}</p>
+                                  <p className={`text-[10px] ${mutedText}`}>
+                                    {items.filter((i) => i.folderId === folder.id).length} items
+                                  </p>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFolders((prev) => prev.filter((f) => f.id !== folder.id))
+                                }
+                                className={`p-1.5 ${mutedText} cursor-pointer`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+
+                          {currentFolderItems.map((item, idx) => (
+                            <div
+                              key={item.id}
+                              draggable
+                              onDragStart={() => setDragIdx(idx)}
+                              onDragOver={(e) => e.preventDefault()}
+                              onDrop={() => {
+                                if (dragIdx !== null) reorderFolderList(dragIdx, idx);
+                                setDragIdx(null);
+                              }}
+                              className={`relative flex items-center gap-2 py-2.5 ${
+                                dragIdx === idx ? surfaceSubtle : ''
+                              }`}
+                            >
+                              <GripVertical className={`h-4 w-4 shrink-0 cursor-grab ${mutedText}`} />
+                              <button
+                                type="button"
+                                onClick={() => playMedia(item, currentFolderItems)}
+                                className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                              >
+                                <img
+                                  src={item.thumbnail}
+                                  alt=""
+                                  className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-[12px] font-medium">
+                                    {item.name.replace(/\.[^.]+$/, '')}
+                                  </p>
+                                  <p className={`truncate text-[10px] ${mutedText}`}>
+                                    {item.extension.toUpperCase()} · {formatFileSize(item.sizeBytes)} ·{' '}
+                                    {item.inSavedMessages
+                                      ? item.cloudChannelTitle || 'TeleTube Cloud'
+                                      : 'On Device'}
+                                  </p>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMenuItemId((cur) => (cur === item.id ? null : item.id))
+                                }
+                                className={`p-1 ${mutedText} cursor-pointer`}
+                              >
+                                <MoreVertical className="h-4 w-4" />
+                              </button>
+
+                              {menuItemId === item.id && (
+                                <div
+                                  className={`absolute right-0 top-11 z-30 w-44 rounded-2xl border ${borderCol} ${surface} p-1.5 shadow-2xl text-xs`}
+                                >
+                                  {idx > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        reorderFolderList(idx, idx - 1);
+                                        setMenuItemId(null);
+                                      }}
+                                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                        isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                      }`}
+                                    >
+                                      <ArrowUp className="h-3.5 w-3.5" /> Move Up
+                                    </button>
+                                  )}
+                                  {idx < currentFolderItems.length - 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        reorderFolderList(idx, idx + 1);
+                                        setMenuItemId(null);
+                                      }}
+                                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                        isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                      }`}
+                                    >
+                                      <ArrowDown className="h-3.5 w-3.5" /> Move Down
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMoveSheetItem(item);
+                                      setMenuItemId(null);
+                                    }}
+                                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                      isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                    }`}
+                                  >
+                                    <Folder className="h-3.5 w-3.5" /> Move to Folder…
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPlaylistSheetItem(item);
+                                      setMenuItemId(null);
+                                    }}
+                                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                      isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                    }`}
+                                  >
+                                    <ListMusic className="h-3.5 w-3.5" /> Add to Playlist…
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      copyText(item.displayPath || `Downloads/TeleTube/${item.name}`);
+                                      setMenuItemId(null);
+                                    }}
+                                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                      isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                    }`}
+                                  >
+                                    <Copy className="h-3.5 w-3.5" /> Copy Path
+                                  </button>
+                                  {item.inSavedMessages && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        showToast(
+                                          `Opening ${item.telegramPostUrl || 'https://t.me/c/2194830192/41'}`
+                                        );
+                                        setMenuItemId(null);
+                                      }}
+                                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                        isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                      }`}
+                                    >
+                                      <Send className="h-3.5 w-3.5" /> Open in Telegram
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const postUrl =
+                                        item.telegramPostUrl ||
+                                        `https://t.me/c/2194830192/${60 + Math.floor(Math.random() * 90)}`;
+                                      setItems((prev) =>
+                                        prev.map((x) =>
+                                          x.id === item.id
+                                            ? {
+                                                ...x,
+                                                inSavedMessages: true,
+                                                cloudChannelTitle: 'TeleTube Cloud',
+                                                telegramPostUrl: postUrl,
+                                              }
+                                            : x
+                                        )
+                                      );
+                                      showToast('Synced to TeleTube Cloud');
+                                      setMenuItemId(null);
+                                    }}
+                                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                      isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                    }`}
+                                  >
+                                    <CloudUpload className="h-3.5 w-3.5" /> Sync to Cloud
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setItems((prev) => prev.filter((x) => x.id !== item.id));
+                                      showToast('Deleted item');
+                                      setMenuItemId(null);
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-rose-500 cursor-pointer hover:bg-rose-500/10"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-3">
+                        {activePlaylistId ? (
+                          (() => {
+                            const pl = playlists.find((p) => p.id === activePlaylistId);
+                            if (!pl) return null;
+                            const tracks = pl.trackIds
+                              .map((tid) => items.find((i) => i.id === tid))
+                              .filter(Boolean) as LibraryFileItem[];
+                            return (
+                              <div>
+                                <div className="mb-2 flex items-center justify-between">
+                                  <button
+                                    type="button"
+                                    onClick={() => setActivePlaylistId(null)}
+                                    className="text-sm font-semibold cursor-pointer"
+                                  >
+                                    ← {pl.name}
+                                  </button>
+                                  {tracks.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => playMedia(tracks[0], tracks)}
+                                      className={`inline-flex items-center gap-1 text-xs font-semibold cursor-pointer ${accentText}`}
+                                    >
+                                      <Play className="h-3.5 w-3.5" /> Play All
+                                    </button>
+                                  )}
+                                </div>
+                                <div className={`divide-y ${dividerCol}`}>
+                                  {tracks.map((tr, idx) => (
+                                    <div key={tr.id} className="flex items-center gap-2 py-2.5">
+                                      <GripVertical className={`h-4 w-4 ${mutedText}`} />
+                                      <button
+                                        type="button"
+                                        onClick={() => playMedia(tr, tracks)}
+                                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                                      >
+                                        <img
+                                          src={tr.thumbnail}
+                                          alt=""
+                                          className="h-9 w-9 rounded-lg object-cover"
+                                        />
+                                        <span className="truncate text-[12px] font-medium">
+                                          {tr.name.replace(/\.[^.]+$/, '')}
+                                        </span>
+                                      </button>
+                                      {idx > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => reorderPlaylistList(pl.id, idx, idx - 1)}
+                                          className={`p-1 ${mutedText} cursor-pointer`}
+                                        >
+                                          <ArrowUp className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                      {idx < tracks.length - 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => reorderPlaylistList(pl.id, idx, idx + 1)}
+                                          className={`p-1 ${mutedText} cursor-pointer`}
+                                        >
+                                          <ArrowDown className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setPlaylists((prev) =>
+                                            prev.map((p) =>
+                                              p.id === pl.id
+                                                ? { ...p, trackIds: p.trackIds.filter((id) => id !== tr.id) }
+                                                : p
+                                            )
+                                          )
+                                        }
+                                        className={`p-1 ${mutedText} cursor-pointer`}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })()
+                        ) : (
+                          <div className={`divide-y ${dividerCol}`}>
+                            {playlists.map((pl) => (
+                              <div key={pl.id} className="flex items-center gap-3 py-2.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setActivePlaylistId(pl.id)}
+                                  className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                                >
+                                  <div className={`flex h-11 w-11 items-center justify-center rounded-xl ${surfaceSubtle}`}>
+                                    <ListMusic className="h-5 w-5" />
+                                  </div>
+                                  <div>
+                                    <p className="text-[13px] font-medium">{pl.name}</p>
+                                    <p className={`text-[10px] ${mutedText}`}>
+                                      {pl.trackIds.length} tracks
                                     </p>
                                   </div>
                                 </button>
                                 <button
                                   type="button"
-                                  aria-label="Organize file"
-                                  onClick={() => setOrganizeItemId(item.id)}
-                                  className={`p-1.5 transition-colors cursor-pointer ${
-                                    phoneDark ? 'text-[#8E8E93] hover:text-[#F5F5F7]' : 'text-[#63636A] hover:text-[#09090B]'
-                                  }`}
+                                  onClick={() =>
+                                    setPlaylists((prev) => prev.filter((p) => p.id !== pl.id))
+                                  }
+                                  className={`p-1.5 ${mutedText} cursor-pointer`}
                                 >
-                                  <MoreHorizontal className="h-4 w-4" />
+                                  <Trash2 className="h-3.5 w-3.5" />
                                 </button>
                               </div>
-                            ))
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {libraryMode === 'PLAYLISTS' && !activePlaylist && (
-                      <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                        {playlists.map((pl) => (
-                          <button
-                            key={pl.id}
-                            type="button"
-                            onClick={() => setActivePlaylistId(pl.id)}
-                            className="flex w-full items-center gap-3 px-3.5 py-3.5 text-left hover:bg-white/[0.03] cursor-pointer"
-                          >
-                            <ListMusic className={`h-4 w-4 shrink-0 ${inkMuted}`} />
-                            <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium">
-                              {pl.name}
-                            </span>
-                            <span className={`text-[11px] tabular-nums ${inkSubtle}`}>
-                              {pl.trackIds.length} tracks
-                            </span>
-                            <ChevronRight className={`h-3.5 w-3.5 ${inkSubtle}`} />
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {libraryMode === 'PLAYLISTS' && activePlaylist && (
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between">
-                          <button
-                            type="button"
-                            onClick={() => setActivePlaylistId(null)}
-                            className={`inline-flex items-center gap-1 text-[12px] ${inkMuted} cursor-pointer`}
-                          >
-                            <ArrowLeft className="h-3.5 w-3.5" />
-                            All playlists
-                          </button>
-                          {visiblePlaylistItems.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => playLibraryItem(visiblePlaylistItems[0], visiblePlaylistItems)}
-                              className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${primaryBtn}`}
-                            >
-                              Play all
-                            </button>
-                          )}
-                        </div>
-                        <h3 className="font-display text-[17px] font-bold">{activePlaylist.name}</h3>
-
-                        <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                          {visiblePlaylistItems.length === 0 ? (
-                            <p className={`px-4 py-6 text-center text-[12px] ${inkMuted}`}>
-                              No tracks yet — add from Folders or Search.
-                            </p>
-                          ) : (
-                            visiblePlaylistItems.map((item) => (
-                              <div
-                                key={item.id}
-                                draggable
-                                onDragStart={() => setDraggedId(item.id)}
-                                onDragOver={(e) => e.preventDefault()}
-                                onDrop={() => {
-                                  if (draggedId) handleLibraryReorder(draggedId, item.id);
-                                  setDraggedId(null);
-                                }}
-                                className="flex items-center gap-2.5 px-2.5 py-2.5"
-                              >
-                                <GripVertical className={`h-3.5 w-3.5 shrink-0 cursor-grab ${inkSubtle}`} />
-                                <button
-                                  type="button"
-                                  onClick={() => playLibraryItem(item, visiblePlaylistItems)}
-                                  className="min-w-0 flex-1 text-left cursor-pointer"
-                                >
-                                  <p className="truncate text-[13px] font-medium">
-                                    {item.name.replace(/\.(mp3|m4a|mp4)$/i, '')}
-                                  </p>
-                                  <p className={`text-[11px] tabular-nums ${inkMuted}`}>
-                                    {formatDuration(item.durationSeconds)} · {item.extension.toUpperCase()}
-                                  </p>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setOrganizeItemId(item.id)}
-                                  className={`p-1.5 ${inkMuted} cursor-pointer`}
-                                >
-                                  <MoreHorizontal className="h-4 w-4" />
-                                </button>
-                              </div>
-                            ))
-                          )}
-                        </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* ─── PLAYER TAB (ATMOSPHERIC STAGE) ─── */}
-                {tab === 'player' && (
-                  <div className="relative space-y-6 pt-2">
-                    {currentTrack ? (
+                {/* TAB 3: DEDICATED DOWNLOADS TAB */}
+                {activeTab === 'downloads' && (
+                  <div className="px-4 pb-6 pt-2 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h1 className="font-display text-2xl font-bold tracking-[-0.03em]">Downloads</h1>
+                        <p className={`text-[10px] ${mutedText}`}>Saved to Downloads/TeleTube</p>
+                      </div>
+                      {historyJobs.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setJobs((prev) =>
+                              prev.filter(
+                                (j) =>
+                                  j.status === 'RUNNING' ||
+                                  j.status === 'QUEUED' ||
+                                  j.status === 'VERIFYING' ||
+                                  j.status === 'PAUSED'
+                              )
+                            )
+                          }
+                          className={`text-[11px] font-medium cursor-pointer ${mutedText}`}
+                        >
+                          Clear done
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => showToast('Opening system Files → Downloads/TeleTube')}
+                      className={`flex w-full items-center justify-center gap-2 rounded-xl border ${borderCol} ${surface} py-2.5 text-xs font-medium cursor-pointer`}
+                    >
+                      <FolderOpen className="h-4 w-4" /> Open Downloads Folder
+                    </button>
+
+                    {(activeJobs.length > 0 || pausedJobs.length > 0) && (
+                      <div className="space-y-2.5">
+                        <p className={`text-[11px] font-semibold ${mutedText}`}>
+                          Active ({activeJobs.length + pausedJobs.length})
+                        </p>
+                        {[...activeJobs, ...pausedJobs].map((job) => (
+                          <div key={job.id} className={`rounded-2xl border ${borderCol} ${surface} p-3`}>
+                            <div className="flex items-center gap-2.5">
+                              <img
+                                src={job.thumbnail}
+                                alt=""
+                                className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs font-semibold">{job.title}</p>
+                                <p className={`truncate text-[10px] ${mutedText}`}>
+                                  {job.source === 'TELEGRAM_MEDIA' ? 'Telegram' : 'Web'} · {job.statusLine}
+                                </p>
+                              </div>
+                              {job.status === 'PAUSED' ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setJobs((prev) =>
+                                      prev.map((j) =>
+                                        j.id === job.id ? { ...j, status: 'RUNNING', statusLine: 'Resuming…' } : j
+                                      )
+                                    )
+                                  }
+                                  className="p-1 cursor-pointer"
+                                >
+                                  <Play className="h-4 w-4" />
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setJobs((prev) =>
+                                      prev.map((j) =>
+                                        j.id === job.id
+                                          ? { ...j, status: 'PAUSED', bytesPerSec: 0, statusLine: 'Paused' }
+                                          : j
+                                      )
+                                    )
+                                  }
+                                  className="p-1 cursor-pointer"
+                                >
+                                  <Pause className="h-4 w-4" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setJobs((prev) =>
+                                    prev.map((j) =>
+                                      j.id === job.id
+                                        ? { ...j, status: 'CANCELLED', bytesPerSec: 0, statusLine: 'Cancelled' }
+                                        : j
+                                    )
+                                  )
+                                }
+                                className={`p-1 ${mutedText} cursor-pointer`}
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            </div>
+                            <div className={`mt-2.5 h-1.5 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
+                              <div
+                                className={`h-full transition-all duration-300 ${
+                                  job.status === 'PAUSED' ? 'bg-zinc-500' : accentBg
+                                }`}
+                                style={{ width: `${Math.round(job.progress)}%` }}
+                              />
+                            </div>
+                            <div className={`mt-1.5 flex items-center justify-between text-[10px] tabular-nums ${mutedText}`}>
+                              <span>
+                                {formatFileSize(job.bytesDownloaded || 0)} / {formatFileSize(job.sizeBytes)}
+                                {job.bytesPerSec ? ` · ${formatSpeed(job.bytesPerSec)}` : ''}
+                                {job.status === 'RUNNING' && job.etaSeconds ? ` · ${formatEta(job.etaSeconds)}` : ''}
+                              </span>
+                              <span className="font-semibold">{Math.round(job.progress)}%</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {historyJobs.length > 0 ? (
+                      <div className="space-y-2.5">
+                        <p className={`text-[11px] font-semibold ${mutedText}`}>
+                          History ({historyJobs.length})
+                        </p>
+                        {historyJobs.map((job) => {
+                          const isDone = job.status === 'COMPLETED';
+                          return (
+                            <div key={job.id} className={`rounded-2xl border ${borderCol} ${surface} p-3`}>
+                              <div className="flex items-center gap-2.5">
+                                <img
+                                  src={job.thumbnail}
+                                  alt=""
+                                  className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-xs font-semibold">{job.title}</p>
+                                  <p
+                                    className={`truncate text-[10px] ${
+                                      isDone ? accentText : job.status === 'FAILED' ? 'text-rose-500' : mutedText
+                                    }`}
+                                  >
+                                    {job.status === 'COMPLETED' ? 'Completed' : job.status} ·{' '}
+                                    {formatFileSize(job.sizeBytes)} ·{' '}
+                                    {job.source === 'TELEGRAM_MEDIA' ? 'Telegram' : 'Web'}
+                                  </p>
+                                </div>
+                                {job.status !== 'COMPLETED' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setJobs((prev) =>
+                                        prev.map((j) =>
+                                          j.id === job.id
+                                            ? { ...j, status: 'RUNNING', progress: 5, statusLine: 'Retrying…' }
+                                            : j
+                                        )
+                                      )
+                                    }
+                                    className="p-1 cursor-pointer"
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setJobs((prev) => prev.filter((j) => j.id !== job.id))}
+                                  className={`p-1 ${mutedText} cursor-pointer`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+
+                              {isDone && (
+                                <>
+                                  {job.telegramPostUrl && (
+                                    <p className={`mt-1.5 flex items-center gap-1 text-[10px] font-medium ${accentText}`}>
+                                      <Cloud className="h-3 w-3 shrink-0" />
+                                      <span className="truncate">
+                                        Saved in {job.cloudChannelTitle || 'TeleTube Cloud'}
+                                      </span>
+                                    </p>
+                                  )}
+                                  <p className={`mt-1 truncate font-mono text-[10px] ${mutedText}`}>
+                                    {job.displayPath || `Downloads/TeleTube/${job.title}.${job.extension}`}
+                                  </p>
+                                  <div className={`mt-2 flex items-center justify-between border-t ${borderCol} pt-2 text-[10.5px]`}>
+                                    <div className="flex items-center gap-2.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const found = items.find((i) => i.id === job.linkedItemId) || {
+                                            id: job.id,
+                                            name: `${job.title}.${job.extension}`,
+                                            extension: job.extension,
+                                            sizeBytes: job.sizeBytes,
+                                            durationSeconds: 210,
+                                            thumbnail: job.thumbnail,
+                                            folderId: job.targetFolderId,
+                                            inSavedMessages: Boolean(job.telegramPostUrl),
+                                            cloudChannelTitle: job.cloudChannelTitle,
+                                            telegramPostUrl: job.telegramPostUrl,
+                                            displayPath: job.displayPath,
+                                          };
+                                          playMedia(found, items);
+                                        }}
+                                        className="inline-flex items-center gap-1 font-semibold cursor-pointer"
+                                      >
+                                        <Play className="h-3.5 w-3.5" /> Play
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setOpenFileModal(job)}
+                                        className="inline-flex items-center gap-1 font-medium cursor-pointer"
+                                      >
+                                        <ExternalLink className="h-3.5 w-3.5" /> File
+                                      </button>
+                                      {job.telegramPostUrl && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            showToast(`Opening Telegram post: ${job.telegramPostUrl}`)
+                                          }
+                                          className={`inline-flex items-center gap-1 font-semibold cursor-pointer ${accentText}`}
+                                        >
+                                          <Send className="h-3 w-3" /> Telegram
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          copyText(
+                                            job.displayPath || `Downloads/TeleTube/${job.title}.${job.extension}`
+                                          )
+                                        }
+                                        className={`p-1 ${mutedText} cursor-pointer`}
+                                      >
+                                        <Copy className="h-3.5 w-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => showToast(`Shared ${job.title}.${job.extension}`)}
+                                        className={`p-1 ${mutedText} cursor-pointer`}
+                                      >
+                                        <Share2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      activeJobs.length === 0 && (
+                        <div className={`py-14 text-center text-xs ${mutedText}`}>
+                          No downloads yet. Search a song or video to start.
+                        </div>
+                      )
+                    )}
+                  </div>
+                )}
+
+                {/* TAB 4: SPOTIFY-STYLE ARTWORK GRADIENT PLAYER */}
+                {activeTab === 'player' && (
+                  <div
+                    className="min-h-full px-4 pb-8 pt-2"
+                    style={{
+                      background: `linear-gradient(180deg, ${currentAccent}${
+                        isDark ? '99' : '40'
+                      } 0%, ${isDark ? '#0B0B0F' : '#F7F7FA'} 52%)`,
+                    }}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h1 className="font-display text-xl font-bold tracking-[-0.03em]">Now Playing</h1>
+                        {currentItem && (
+                          <p className={`text-[10px] ${mutedText}`}>
+                            {currentItem.isCloudOnly
+                              ? `Streaming · ${currentItem.sourceLabel || 'Telegram'}`
+                              : `Offline · ${currentItem.displayPath || 'Downloads/TeleTube'}`}
+                          </p>
+                        )}
+                      </div>
+                      {currentItem?.extension === 'mp4' && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setIsPip(true)}
+                            className="rounded-lg p-1.5 cursor-pointer"
+                            aria-label="Picture in Picture"
+                          >
+                            <PictureInPicture2 className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsFullscreen(true)}
+                            className="rounded-lg p-1.5 cursor-pointer"
+                            aria-label="Fullscreen"
+                          >
+                            <Maximize2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {currentItem ? (
                       <>
-                        {/* Blurred artwork ambient backdrop */}
-                        <div className="relative overflow-hidden rounded-[26px] pt-6 pb-5 px-4 flex flex-col items-center">
-                          <img
-                            src={currentTrack.thumbnail || STUDIO_THUMB}
-                            alt=""
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover blur-3xl opacity-35"
-                          />
-                          <div className="relative z-10 w-[196px] h-[196px] overflow-hidden rounded-[22px] shadow-[0_24px_50px_-14px_rgba(0,0,0,0.65)]">
+                        {/* Artwork or Video Viewport */}
+                        {currentItem.extension === 'mp4' ? (
+                          <div className="relative mt-4 aspect-video w-full overflow-hidden rounded-2xl bg-black shadow-2xl">
                             <img
-                              src={currentTrack.thumbnail || STUDIO_THUMB}
-                              alt={currentTrack.name}
+                              src={currentItem.thumbnail}
+                              alt=""
+                              className="h-full w-full object-cover opacity-90"
+                            />
+                            <div className="absolute bottom-2 right-2 flex items-center gap-1 rounded-lg bg-black/60 p-1 text-white">
+                              <button
+                                type="button"
+                                onClick={() => setIsPip(true)}
+                                className="p-1 cursor-pointer"
+                              >
+                                <PictureInPicture2 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setIsFullscreen(true)}
+                                className="p-1 cursor-pointer"
+                              >
+                                <Maximize2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="mx-auto mt-5 aspect-square w-[84%] overflow-hidden rounded-3xl shadow-[0_24px_50px_-14px_rgba(0,0,0,0.65)]">
+                            <img
+                              src={currentItem.thumbnail}
+                              alt=""
                               className="h-full w-full object-cover"
                             />
                           </div>
+                        )}
 
-                          <div className="relative z-10 mt-5 text-center w-full">
-                            <h2 className="truncate font-display text-[17px] font-bold tracking-[-0.02em]">
-                              {currentTrack.name.replace(/\.(mp3|m4a|mp4)$/i, '')}
-                            </h2>
-                            <p className={`mt-1 text-[11.5px] ${inkMuted}`}>
-                              {currentTrack.isOnlinePreview
-                                ? `Online preview · ${currentTrack.sourceLabel || 'Stream'}`
-                                : currentTrack.isCloudOnly
-                                  ? 'Streaming from Telegram'
-                                  : currentTrack.inSavedMessages
-                                    ? 'Local · Synced to Telegram'
-                                    : `${currentTrack.extension.toUpperCase()} · TeleTube`}
-                            </p>
+                        <div className="mt-5">
+                          <h2 className="truncate font-display text-lg font-bold">
+                            {currentItem.name.replace(/\.[^.]+$/, '')}
+                          </h2>
+                          <p className={`text-xs ${mutedText}`}>
+                            {currentItem.extension.toUpperCase()} · {formatFileSize(currentItem.sizeBytes)}
+                          </p>
+                        </div>
+
+                        <div className="mt-3">
+                          <input
+                            type="range"
+                            min={0}
+                            max={currentItem.durationSeconds || 210}
+                            value={progressSec}
+                            onChange={(e) => setProgressSec(Number(e.target.value))}
+                            className="w-full accent-[#1DB954] cursor-pointer"
+                          />
+                          <div className={`flex justify-between text-[10px] tabular-nums ${mutedText}`}>
+                            <span>{formatDuration(progressSec)}</span>
+                            <span>{formatDuration(currentItem.durationSeconds || 210)}</span>
                           </div>
                         </div>
 
-                        {/* Scrubber */}
-                        <div className="space-y-1.5 px-1">
-                          <div
-                            onClick={(e) => {
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                              setPositionSec(Math.round(ratio * currentTrack.durationSeconds));
-                            }}
-                            className={`relative h-[3px] w-full rounded-full cursor-pointer ${
-                              phoneDark ? 'bg-white/15' : 'bg-black/12'
-                            }`}
-                          >
-                            <div
-                              className={`absolute inset-y-0 left-0 rounded-full ${
-                                phoneDark ? 'bg-[#F5F5F7]' : 'bg-[#09090B]'
-                              }`}
-                              style={{
-                                width: `${Math.min(
-                                  100,
-                                  (positionSec / Math.max(1, currentTrack.durationSeconds)) * 100
-                                )}%`,
-                              }}
-                            />
-                          </div>
-                          <div className={`flex justify-between text-[10.5px] tabular-nums ${inkMuted}`}>
-                            <span>{formatDuration(positionSec)}</span>
-                            <span>{formatDuration(currentTrack.durationSeconds)}</span>
-                          </div>
-                        </div>
-
-                        {/* Transport */}
-                        <div className="flex items-center justify-between px-3">
+                        {/* Bold Transport Row with -10s / +10s */}
+                        <div className="mt-3 flex items-center justify-between">
                           <button
                             type="button"
-                            onClick={() => setShuffleOn((v) => !v)}
-                            aria-label="Shuffle"
-                            className={`p-2 cursor-pointer ${shuffleOn ? ink : inkSubtle}`}
+                            onClick={() => setShuffle((s) => !s)}
+                            className={`p-1.5 cursor-pointer ${shuffle ? accentText : mutedText}`}
                           >
                             <Shuffle className="h-4 w-4" />
                           </button>
                           <button
                             type="button"
+                            onClick={() => setProgressSec((p) => Math.max(0, p - 10))}
+                            className="p-1.5 cursor-pointer"
+                          >
+                            <RotateCcw className="h-4.5 w-4.5" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => {
-                              if (positionSec > 4) {
-                                setPositionSec(0);
-                                return;
-                              }
-                              const idx = playQueue.findIndex((q) => q.id === currentTrack.id);
-                              if (playQueue.length > 0) {
-                                setCurrentTrack(playQueue[(idx - 1 + playQueue.length) % playQueue.length]);
-                                setPositionSec(0);
-                              }
+                              const idx = queue.findIndex((i) => i.id === currentItem.id);
+                              const prevIdx = idx <= 0 ? queue.length - 1 : idx - 1;
+                              setCurrentItem(queue[prevIdx]);
+                              setProgressSec(0);
                             }}
-                            aria-label="Previous"
-                            className={`p-2 ${ink} cursor-pointer`}
+                            className="p-1.5 cursor-pointer"
                           >
                             <SkipBack className="h-5 w-5" />
                           </button>
                           <button
                             type="button"
                             onClick={() => setIsPlaying((p) => !p)}
-                            aria-label={isPlaying ? 'Pause' : 'Play'}
                             className={`flex h-14 w-14 items-center justify-center rounded-full shadow-lg cursor-pointer ${primaryBtn}`}
                           >
                             {isPlaying ? (
-                              <Pause className="h-6 w-6 fill-current" />
+                              <Pause className="h-6 w-6" />
                             ) : (
-                              <Play className="h-6 w-6 fill-current ml-0.5" />
+                              <Play className="h-6 w-6 translate-x-[1px]" />
                             )}
                           </button>
                           <button
                             type="button"
                             onClick={() => {
-                              const idx = playQueue.findIndex((q) => q.id === currentTrack.id);
-                              if (playQueue.length > 0) {
-                                setCurrentTrack(playQueue[(idx + 1) % playQueue.length]);
-                                setPositionSec(0);
-                              }
+                              const idx = queue.findIndex((i) => i.id === currentItem.id);
+                              const nextIdx = (idx + 1) % queue.length;
+                              setCurrentItem(queue[nextIdx]);
+                              setProgressSec(0);
                             }}
-                            aria-label="Next"
-                            className={`p-2 ${ink} cursor-pointer`}
+                            className="p-1.5 cursor-pointer"
                           >
                             <SkipForward className="h-5 w-5" />
                           </button>
                           <button
                             type="button"
                             onClick={() =>
-                              setRepeatMode((m) => (m === 'OFF' ? 'ALL' : m === 'ALL' ? 'ONE' : 'OFF'))
+                              setProgressSec((p) =>
+                                Math.min(currentItem.durationSeconds || 210, p + 10)
+                              )
                             }
-                            aria-label="Repeat"
-                            className={`relative p-2 cursor-pointer ${repeatMode !== 'OFF' ? ink : inkSubtle}`}
+                            className="p-1.5 cursor-pointer"
                           >
-                            <Repeat className="h-4 w-4" />
-                            {repeatMode === 'ONE' && (
-                              <span className="absolute right-0.5 top-0.5 text-[8px] font-bold">1</span>
+                            <RotateCw className="h-4.5 w-4.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRepeatMode((m) =>
+                                m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'
+                              )
+                            }
+                            className={`p-1.5 cursor-pointer ${repeatMode !== 'off' ? accentText : mutedText}`}
+                          >
+                            {repeatMode === 'one' ? (
+                              <Repeat1 className="h-4 w-4" />
+                            ) : (
+                              <Repeat className="h-4 w-4" />
                             )}
                           </button>
                         </div>
 
-                        {/* Speed selector */}
-                        <div className="flex items-center justify-center gap-4 text-[11.5px] tabular-nums">
-                          {PLAYBACK_SPEEDS.map((spd) => (
+                        <div className="mt-2 flex items-center justify-center gap-2">
+                          {[0.75, 1, 1.25, 1.5, 2].map((sp) => (
                             <button
-                              key={spd}
+                              key={sp}
                               type="button"
-                              onClick={() => setPlaybackSpeed(spd)}
-                              className={`cursor-pointer transition-colors ${
-                                playbackSpeed === spd ? `${ink} font-semibold` : inkSubtle
+                              onClick={() => setSpeed(sp)}
+                              className={`rounded-full px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                                speed === sp ? accentText : mutedText
                               }`}
                             >
-                              {spd}×
+                              {sp}x
                             </button>
                           ))}
                         </div>
 
-                        {/* Up Next Queue */}
-                        <section className="space-y-2 pt-1">
-                          <h3 className={`text-[11px] font-semibold uppercase tracking-[0.08em] ${inkSubtle}`}>
-                            Up Next
-                          </h3>
-                          <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                            {playQueue.map((q) => {
-                              const active = q.id === currentTrack.id;
+                        {/* Drag-and-drop Up Next Queue */}
+                        <div className="mt-5">
+                          <div className="mb-2 flex items-center justify-between">
+                            <p className="text-xs font-semibold">Up Next ({queue.length})</p>
+                            <span className={`text-[10px] ${mutedText}`}>Drag to reorder</span>
+                          </div>
+                          <div className="space-y-1">
+                            {queue.map((q, idx) => {
+                              const isCur = q.id === currentItem.id;
                               return (
                                 <div
-                                  key={q.id}
+                                  key={`${q.id}_${idx}`}
                                   draggable
-                                  onDragStart={() => setDraggedQueueId(q.id)}
+                                  onDragStart={() => setQueueDragIdx(idx)}
                                   onDragOver={(e) => e.preventDefault()}
                                   onDrop={() => {
-                                    if (draggedQueueId) {
-                                      setPlayQueue((cur) => {
-                                        const ids = reorderIds(cur.map((x) => x.id), draggedQueueId, q.id);
-                                        return ids
-                                          .map((id) => cur.find((x) => x.id === id))
-                                          .filter(Boolean) as LibraryFileItem[];
-                                      });
-                                    }
-                                    setDraggedQueueId(null);
+                                    if (queueDragIdx !== null) reorderQueue(queueDragIdx, idx);
+                                    setQueueDragIdx(null);
                                   }}
-                                  className="flex items-center gap-2.5 px-3 py-2"
+                                  className={`flex items-center gap-2 rounded-xl px-2 py-1.5 ${
+                                    isCur ? (isDark ? 'bg-white/[0.08]' : 'bg-black/[0.06]') : ''
+                                  }`}
                                 >
-                                  <GripVertical className={`h-3.5 w-3.5 shrink-0 cursor-grab ${inkSubtle}`} />
+                                  <GripVertical className={`h-3.5 w-3.5 cursor-grab ${mutedText}`} />
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      setCurrentTrack(q);
-                                      setPositionSec(0);
-                                      setIsPlaying(true);
-                                    }}
-                                    className="min-w-0 flex-1 text-left cursor-pointer"
+                                    onClick={() => playMedia(q, queue)}
+                                    className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
                                   >
-                                    <p className={`truncate text-[12.5px] ${active ? 'font-semibold' : 'font-normal'}`}>
-                                      {q.name.replace(/\.(mp3|m4a|mp4)$/i, '')}
-                                    </p>
+                                    <img
+                                      src={q.thumbnail}
+                                      alt=""
+                                      className="h-8 w-8 rounded-md object-cover"
+                                    />
+                                    <span
+                                      className={`truncate text-[11px] ${
+                                        isCur ? `font-bold ${accentText}` : ''
+                                      }`}
+                                    >
+                                      {q.name.replace(/\.[^.]+$/, '')}
+                                    </span>
                                   </button>
-                                  <span className={`text-[11px] tabular-nums ${inkSubtle}`}>
-                                    {formatDuration(q.durationSeconds)}
-                                  </span>
+                                  {idx > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => reorderQueue(idx, idx - 1)}
+                                      className={`p-0.5 ${mutedText} cursor-pointer`}
+                                    >
+                                      <ArrowUp className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                  {idx < queue.length - 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => reorderQueue(idx, idx + 1)}
+                                      className={`p-0.5 ${mutedText} cursor-pointer`}
+                                    >
+                                      <ArrowDown className="h-3 w-3" />
+                                    </button>
+                                  )}
                                 </div>
                               );
                             })}
                           </div>
-                        </section>
+                        </div>
                       </>
                     ) : (
-                      <div className="py-24 text-center space-y-2">
-                        <Disc3 className={`mx-auto h-10 w-10 ${inkSubtle}`} />
-                        <p className={`text-[13px] ${inkMuted}`}>Select a track to start listening</p>
-                      </div>
+                      <p className={`mt-8 text-xs ${mutedText}`}>Nothing playing yet.</p>
                     )}
                   </div>
                 )}
 
-                {/* ─── SETTINGS TAB ─── */}
-                {tab === 'settings' && (
-                  <div className="space-y-6 pt-1 text-[13px]">
-                    {/* Account */}
-                    <section className="space-y-2">
-                      <h3 className={`px-1 text-[11px] font-semibold uppercase tracking-[0.08em] ${inkSubtle}`}>
-                        Account
-                      </h3>
-                      <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                        <div className="flex items-center justify-between px-4 py-3">
-                          <div>
-                            <p className="font-medium">@alex_media</p>
-                            <p className={`text-[11px] tabular-nums ${inkMuted}`}>
-                              {phoneInput} · Saved Messages (2 GB)
-                            </p>
-                          </div>
-                          <Cloud className="h-4 w-4 text-[#7DD3FC]" />
-                        </div>
+                {/* TAB 5: SETTINGS (Multi-Account Switcher + Storage + Theme) */}
+                {activeTab === 'settings' && (
+                  <div className="space-y-5 px-4 pb-8 pt-2">
+                    <h1 className="font-display text-2xl font-bold tracking-[-0.03em]">Settings</h1>
+
+                    {/* Multi-Account Telegram Switcher */}
+                    <div>
+                      <div className="mb-2 flex items-center justify-between">
+                        <p className={`text-[11px] font-semibold ${mutedText}`}>Telegram Accounts</p>
                         <button
                           type="button"
-                          onClick={handleSignOut}
-                          className="flex w-full items-center justify-between px-4 py-3 text-[#E11D48] hover:bg-white/[0.03] cursor-pointer"
+                          onClick={() => {
+                            setIsAddingAccount(true);
+                            setAuthPhase('phone');
+                            setPhoneInput('+1 555 019 4401');
+                            setAuthError('');
+                          }}
+                          className={`inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer ${accentText}`}
                         >
-                          <span className="font-medium">Sign out</span>
-                          <LogOut className="h-4 w-4" />
+                          <Plus className="h-3.5 w-3.5" /> Add Account
                         </button>
                       </div>
-                    </section>
+                      <div className={`divide-y ${dividerCol} overflow-hidden rounded-2xl border ${borderCol} ${surface}`}>
+                        {accounts.map((acc) => {
+                          const active = acc.id === activeAccountId;
+                          return (
+                            <div key={acc.id} className="flex items-center gap-3 px-3.5 py-3">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveAccountId(acc.id);
+                                  showToast(`Switched to ${acc.displayName}`);
+                                }}
+                                className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                              >
+                                <div
+                                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                                    active
+                                      ? isDark
+                                        ? 'bg-[#1DB954]/20 text-[#1DB954]'
+                                        : 'bg-[#15803D]/15 text-[#15803D]'
+                                      : surfaceSubtle
+                                  }`}
+                                >
+                                  {acc.displayName.slice(0, 1)}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="flex items-center gap-1.5 truncate text-xs font-semibold">
+                                    {acc.displayName}
+                                    {active && <Check className={`h-3.5 w-3.5 ${accentText}`} />}
+                                  </p>
+                                  <p className={`truncate text-[10px] ${mutedText}`}>
+                                    @{acc.username} · {acc.maskedPhone}
+                                  </p>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const remaining = accounts.filter((a) => a.id !== acc.id);
+                                  if (remaining.length === 0) {
+                                    setAuthPhase('phone');
+                                    setAccounts(INITIAL_ACCOUNTS);
+                                  } else {
+                                    setAccounts(remaining);
+                                    if (active) setActiveAccountId(remaining[0].id);
+                                    showToast(`Signed out ${acc.displayName}`);
+                                  }
+                                }}
+                                className="text-[11px] font-medium text-rose-500 cursor-pointer"
+                              >
+                                Sign Out
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
 
-                    {/* Storage */}
-                    <section className="space-y-2">
-                      <h3 className={`px-1 text-[11px] font-semibold uppercase tracking-[0.08em] ${inkSubtle}`}>
-                        Storage
-                      </h3>
-                      <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                        <div className="flex items-center justify-between gap-3 px-4 py-3">
-                          <div>
-                            <p className="font-medium">Auto-upload to Telegram</p>
-                            <p className={`text-[11px] ${inkMuted}`}>Back up downloads to Saved Messages</p>
+                    {/* TeleTube Cloud & Storage */}
+                    <div className="space-y-2.5">
+                      <p className={`text-[11px] font-semibold ${mutedText}`}>TeleTube Cloud &amp; Storage</p>
+                      <div className={`rounded-2xl border ${borderCol} ${surface} p-3 space-y-2.5`}>
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                              isDark ? 'bg-[#1DB954]/15 text-[#1DB954]' : 'bg-[#15803D]/15 text-[#15803D]'
+                            }`}
+                          >
+                            <Cloud className="h-4.5 w-4.5" />
                           </div>
-                          <MinimalToggle
-                            checked={autoUpload}
-                            onChange={setAutoUpload}
-                            dark={phoneDark}
-                            label="Auto-upload to Telegram"
-                          />
-                        </div>
-
-                        <div className="px-4 py-3 space-y-2.5">
-                          <div>
-                            <p className="font-medium">After verified upload</p>
-                            <p className={`text-[11px] ${inkMuted}`}>
-                              Only deletes local copy after remote verification succeeds
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-semibold">TeleTube Cloud</p>
+                            <p className={`text-[10px] ${mutedText}`}>
+                              {cloudConnected
+                                ? 'Private channel · auto-syncing YouTube, web & Telegram downloads'
+                                : 'Reconnecting private channel…'}
                             </p>
                           </div>
-                          <div className={`grid grid-cols-2 gap-1 rounded-[12px] p-1 ${elevated}`}>
-                            {(
-                              [
-                                { id: 'KEEP_LOCAL', label: 'Keep local' },
-                                { id: 'AUTO_DELETE_AFTER_VERIFIED_UPLOAD', label: 'Auto-delete' },
-                              ] as { id: LocalRetentionPolicy; label: string }[]
-                            ).map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => setRetentionPolicy(opt.id)}
-                                className={`rounded-[9px] py-1.5 text-[11.5px] font-semibold transition-colors cursor-pointer ${
-                                  retentionPolicy === opt.id
-                                    ? phoneDark
-                                      ? 'bg-[#F5F5F7] text-[#09090B]'
-                                      : 'bg-[#09090B] text-[#FAFAFB]'
-                                    : inkMuted
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => showToast('Opening private channel in Telegram')}
+                            className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border ${borderCol} py-1.5 text-[11px] font-semibold cursor-pointer`}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" /> Open Channel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCloudConnected(false);
+                              window.setTimeout(() => {
+                                setCloudConnected(true);
+                                showToast('Connected to TeleTube Cloud');
+                              }, 450);
+                            }}
+                            className={`flex items-center justify-center gap-1 rounded-xl border ${borderCol} px-3 py-1.5 text-[11px] font-medium cursor-pointer`}
+                          >
+                            <RefreshCw className="h-3 w-3" /> Reconnect
+                          </button>
                         </div>
                       </div>
-                    </section>
+                      <button
+                        type="button"
+                        onClick={() => showToast('Opening Downloads/TeleTube')}
+                        className={`flex w-full items-center justify-center gap-2 rounded-xl border ${borderCol} ${surface} py-2 text-xs font-medium cursor-pointer`}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" /> Open Downloads/TeleTube
+                      </button>
+                      <label className="flex items-center justify-between gap-2 py-1 text-xs cursor-pointer">
+                        <span>Auto-sync all downloads to TeleTube Cloud</span>
+                        <input
+                          type="checkbox"
+                          checked={autoUpload}
+                          onChange={(e) => setAutoUpload(e.target.checked)}
+                          className="h-4 w-4 shrink-0 accent-[#1DB954]"
+                        />
+                      </label>
+                      {(['KEEP_LOCAL', 'AUTO_DELETE_AFTER_VERIFIED_UPLOAD'] as LocalRetentionPolicy[]).map(
+                        (pol) => (
+                          <label
+                            key={pol}
+                            className={`flex items-start gap-2.5 rounded-xl border ${borderCol} ${surface} p-2.5 text-[11px] cursor-pointer`}
+                          >
+                            <input
+                              type="radio"
+                              checked={retention === pol}
+                              onChange={() => setRetention(pol)}
+                              className="mt-0.5 accent-[#1DB954]"
+                            />
+                            <span>
+                              <strong className="block">
+                                {pol === 'KEEP_LOCAL'
+                                  ? 'Keep local copy after upload'
+                                  : 'Auto-delete local copy after verified upload'}
+                              </strong>
+                              <span className={mutedText}>
+                                {pol === 'KEEP_LOCAL'
+                                  ? 'Save in Downloads/TeleTube and Telegram.'
+                                  : 'Remove local copy only after TDLib verifies size.'}
+                              </span>
+                            </span>
+                          </label>
+                        )
+                      )}
+                    </div>
 
                     {/* Downloads */}
-                    <section className="space-y-2">
-                      <h3 className={`px-1 text-[11px] font-semibold uppercase tracking-[0.08em] ${inkSubtle}`}>
-                        Downloads
-                      </h3>
-                      <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                        <div className="flex items-center justify-between px-4 py-3">
-                          <span className="font-medium">Wi-Fi only</span>
-                          <MinimalToggle
-                            checked={wifiOnly}
-                            onChange={setWifiOnly}
-                            dark={phoneDark}
-                            label="Wi-Fi only"
-                          />
+                    <div className="space-y-2">
+                      <p className={`text-[11px] font-semibold ${mutedText}`}>Downloads</p>
+                      <label className="flex items-center justify-between text-xs cursor-pointer">
+                        <span>Wi-Fi only</span>
+                        <input
+                          type="checkbox"
+                          checked={wifiOnly}
+                          onChange={(e) => setWifiOnly(e.target.checked)}
+                          className="h-4 w-4 accent-[#1DB954]"
+                        />
+                      </label>
+                      <div className="flex items-center justify-between text-xs">
+                        <span>Concurrent jobs</span>
+                        <div className="flex gap-2">
+                          {[1, 2, 3].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setMaxConcurrent(n)}
+                              className={`px-2 py-0.5 text-xs font-semibold cursor-pointer ${
+                                maxConcurrent === n ? accentText : mutedText
+                              }`}
+                            >
+                              {n}
+                            </button>
+                          ))}
                         </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {OUTPUT_PRESETS.slice(0, 3).map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => setDefaultPresetId(p.id)}
+                            className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                              defaultPresetId === p.id
+                                ? `${accentBg} text-black border-transparent`
+                                : `${borderCol} ${mutedText}`
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-                        <div className="flex items-center justify-between px-4 py-3">
-                          <span className="font-medium">Simultaneous tasks</span>
-                          <div className={`flex items-center gap-1 rounded-[10px] p-0.5 ${elevated}`}>
-                            {[1, 2, 3].map((n) => (
-                              <button
-                                key={n}
-                                type="button"
-                                onClick={() => setMaxConcurrency(n)}
-                                className={`h-7 w-7 rounded-[8px] text-[12px] font-semibold tabular-nums cursor-pointer ${
-                                  maxConcurrency === n
-                                    ? phoneDark
-                                      ? 'bg-[#F5F5F7] text-[#09090B]'
-                                      : 'bg-[#09090B] text-[#FAFAFB]'
-                                    : inkMuted
-                                }`}
-                              >
-                                {n}
-                              </button>
-                            ))}
+                    {/* Appearance & Updates */}
+                    <div className="space-y-2">
+                      <p className={`text-[11px] font-semibold ${mutedText}`}>Appearance</p>
+                      <div className="flex gap-2">
+                        {(['DARK', 'LIGHT', 'SYSTEM'] as ThemePreference[]).map((pref) => (
+                          <button
+                            key={pref}
+                            type="button"
+                            onClick={() => setThemePref(pref)}
+                            className={`rounded-full border px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                              themePref === pref
+                                ? `${accentBg} text-black border-transparent`
+                                : `${borderCol} ${mutedText}`
+                            }`}
+                          >
+                            {pref[0] + pref.slice(1).toLowerCase()}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setUpdateMsg('yt-dlp engine is up to date.')}
+                          className={`flex-1 rounded-xl border ${borderCol} ${surface} py-2 text-[11px] font-semibold cursor-pointer`}
+                        >
+                          Update Engine
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUpdatePhase('checking');
+                            setUpdateProgress(0);
+                            window.setTimeout(() => setUpdatePhase('available'), 550);
+                          }}
+                          className={`flex-1 rounded-xl border ${borderCol} ${surface} py-2 text-[11px] font-semibold cursor-pointer`}
+                        >
+                          {updatePhase === 'checking' ? 'Checking…' : 'Check Update'}
+                        </button>
+                      </div>
+                      {updateMsg && <p className={`text-[10px] ${mutedText}`}>{updateMsg}</p>}
+
+                      {updatePhase !== 'idle' && updatePhase !== 'checking' && (
+                        <div className={`rounded-2xl border ${borderCol} ${surface} p-3 space-y-2`}>
+                          <div className="flex items-center gap-2">
+                            {updatePhase === 'verifying' || updatePhase === 'installed' ? (
+                              <ShieldCheck className={`h-4 w-4 shrink-0 ${accentText}`} />
+                            ) : (
+                              <DownloadCloud className={`h-4 w-4 shrink-0 ${accentText}`} />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold">
+                                {updatePhase === 'installed'
+                                  ? `TeleTube v${SAMPLE_UPDATE_INFO.versionName} ready`
+                                  : `TeleTube v${SAMPLE_UPDATE_INFO.versionName} available`}
+                              </p>
+                              <p className={`text-[10px] ${mutedText}`}>
+                                {SAMPLE_UPDATE_INFO.abi} · {formatFileSize(SAMPLE_UPDATE_INFO.sizeBytes)}
+                              </p>
+                            </div>
                           </div>
-                        </div>
+                          <p className={`text-[10px] ${mutedText}`}>{SAMPLE_UPDATE_INFO.changelog}</p>
 
-                        <button
-                          type="button"
-                          onClick={() => setShowPresetPicker(true)}
-                          className="flex w-full items-center justify-between px-4 py-3 cursor-pointer"
-                        >
-                          <span className="font-medium">Default format</span>
-                          <span className={`inline-flex items-center gap-1 text-[12px] ${inkMuted}`}>
-                            {currentPresetLabel}
-                            <ChevronRight className="h-3.5 w-3.5" />
-                          </span>
-                        </button>
-                      </div>
-                    </section>
+                          {updatePhase === 'available' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUpdateProgress(8);
+                                setUpdatePhase('downloading');
+                              }}
+                              className={`w-full rounded-xl py-2 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                            >
+                              Download &amp; Install
+                            </button>
+                          )}
 
-                    {/* Appearance & App */}
-                    <section className="space-y-2">
-                      <h3 className={`px-1 text-[11px] font-semibold uppercase tracking-[0.08em] ${inkSubtle}`}>
-                        Appearance &amp; App
-                      </h3>
-                      <div className={`divide-y ${hairline} rounded-[18px] border ${hairline} ${surface}`}>
-                        <div className="flex items-center justify-between px-4 py-3">
-                          <span className="font-medium">Obsidian dark theme</span>
-                          <MinimalToggle
-                            checked={phoneDark}
-                            onChange={setPhoneDark}
-                            dark={phoneDark}
-                            label="Obsidian dark theme"
-                          />
+                          {updatePhase === 'downloading' && (
+                            <div className="space-y-1">
+                              <div className={`h-1.5 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
+                                <div
+                                  className={`h-full transition-all duration-200 ${accentBg}`}
+                                  style={{ width: `${updateProgress}%` }}
+                                />
+                              </div>
+                              <div className={`flex justify-between text-[10px] tabular-nums ${mutedText}`}>
+                                <span>
+                                  Downloading APK ·{' '}
+                                  {formatFileSize((SAMPLE_UPDATE_INFO.sizeBytes * updateProgress) / 100)}
+                                </span>
+                                <span className="font-semibold">{updateProgress}%</span>
+                              </div>
+                            </div>
+                          )}
+
+                          {updatePhase === 'verifying' && (
+                            <div className="space-y-1">
+                              <div className={`h-1.5 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
+                                <div className={`h-full w-full animate-pulse ${accentBg}`} />
+                              </div>
+                              <p className={`text-[10px] ${mutedText}`}>
+                                Verifying SHA-256 ({SAMPLE_UPDATE_INFO.sha256Short})…
+                              </p>
+                            </div>
+                          )}
+
+                          {updatePhase === 'permission' && (
+                            <div className="space-y-2">
+                              <p className="text-[10px] text-rose-500">
+                                Allow &ldquo;Install unknown apps&rdquo; for TeleTube to continue.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUpdatePhase('ready');
+                                  showToast('Install permission granted');
+                                }}
+                                className={`w-full rounded-xl py-2 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                              >
+                                Allow &amp; Install
+                              </button>
+                            </div>
+                          )}
+
+                          {updatePhase === 'ready' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUpdatePhase('installed');
+                                showToast(`Launching installer for v${SAMPLE_UPDATE_INFO.versionName}`);
+                              }}
+                              className={`w-full rounded-xl py-2 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                            >
+                              Install Update
+                            </button>
+                          )}
+
+                          {updatePhase === 'installed' && (
+                            <p className={`text-[10px] font-medium ${accentText}`}>
+                              Verified Release APK opened in Android installer.
+                            </p>
+                          )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setUpdateNote('TeleTube 1.0.0 is up to date')}
-                          className="flex w-full items-center justify-between px-4 py-3 cursor-pointer"
-                        >
-                          <span className="font-medium">Version 1.0.0</span>
-                          <span className={`text-[11.5px] ${inkMuted}`}>
-                            {updateNote || 'Check updates'}
-                          </span>
-                        </button>
-                      </div>
-                    </section>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
 
-              {/* Floating Frosted Mini-Player */}
-              {currentTrack && tab !== 'player' && (
-                <div className="absolute inset-x-3 bottom-[68px] z-20">
-                  <div
-                    className={`flex items-center gap-2.5 rounded-[16px] border px-2.5 py-2 backdrop-blur-2xl ${hairline} ${
-                      phoneDark ? 'bg-[#18181C]/90' : 'bg-white/90 shadow-lg'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setTab('player')}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
-                    >
-                      <img
-                        src={currentTrack.thumbnail || STUDIO_THUMB}
-                        alt=""
-                        className="h-9 w-9 shrink-0 rounded-[8px] object-cover"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-[12px] font-semibold">
-                          {currentTrack.name.replace(/\.(mp3|m4a|mp4)$/i, '')}
-                        </p>
-                        <p className={`text-[10px] tabular-nums ${inkMuted}`}>
-                          {currentTrack.isOnlinePreview ? 'Online preview' : formatDuration(positionSec)}
-                        </p>
-                      </div>
-                    </button>
+              {/* Floating PiP Video Window Mock */}
+              {isPip && currentItem && (
+                <div className="absolute bottom-[122px] right-3 z-40 w-[142px] overflow-hidden rounded-xl border border-white/20 bg-black shadow-2xl">
+                  <img
+                    src={currentItem.thumbnail}
+                    alt=""
+                    className="aspect-video w-full object-cover"
+                  />
+                  <div className="flex items-center justify-between bg-black/80 px-2 py-1 text-white">
                     <button
                       type="button"
                       onClick={() => setIsPlaying((p) => !p)}
-                      aria-label={isPlaying ? 'Pause' : 'Play'}
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full cursor-pointer ${primaryBtn}`}
+                      className="cursor-pointer"
                     >
-                      {isPlaying ? (
-                        <Pause className="h-3.5 w-3.5 fill-current" />
-                      ) : (
-                        <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
-                      )}
+                      {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPip(false);
+                        setActiveTab('player');
+                      }}
+                      className="cursor-pointer"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsPip(false)}
+                      className="cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* Bottom 4-Tab Navigation Bar */}
+              {/* Mini-Player Bar */}
+              {activeTab !== 'player' && currentItem && (
+                <div className="px-2 pb-1">
+                  <div
+                    onClick={() => setActiveTab('player')}
+                    className={`overflow-hidden rounded-xl border ${borderCol} ${surface} cursor-pointer`}
+                    style={{
+                      background: `linear-gradient(90deg, ${currentAccent}44 0%, ${
+                        isDark ? '#15151B' : '#FFFFFF'
+                      } 65%)`,
+                    }}
+                  >
+                    <div className="flex items-center gap-2.5 px-2.5 py-2">
+                      <img
+                        src={currentItem.thumbnail}
+                        alt=""
+                        className="h-9 w-9 shrink-0 rounded-lg object-cover"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[11px] font-semibold">
+                          {currentItem.name.replace(/\.[^.]+$/, '')}
+                        </p>
+                        <p className={`truncate text-[10px] ${mutedText}`}>
+                          {currentItem.isCloudOnly ? 'Telegram stream' : isPlaying ? 'Playing' : 'Paused'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIsPlaying((p) => !p);
+                        }}
+                        className="p-1.5 cursor-pointer"
+                      >
+                        {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    <div className="h-[2px] w-full bg-white/10">
+                      <div
+                        className={`h-full ${accentBg}`}
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            (progressSec / (currentItem.durationSeconds || 210)) * 100
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 5-Tab Bottom Navigation Bar */}
               <nav
-                className={`relative z-30 grid h-[60px] shrink-0 grid-cols-4 border-t backdrop-blur-xl ${hairline} ${
-                  phoneDark ? 'bg-[#09090B]/92' : 'bg-[#FAFAFB]/92'
-                }`}
+                className={`grid h-[64px] shrink-0 grid-cols-5 items-center border-t ${borderCol} ${surface} px-1 pb-2`}
               >
                 {(
                   [
-                    { id: 'search', label: 'Search', icon: Home },
-                    { id: 'library', label: 'Library', icon: ListMusic },
-                    { id: 'player', label: 'Player', icon: Disc3 },
-                    { id: 'settings', label: 'Settings', icon: SlidersHorizontal },
-                  ] as { id: DeviceTab; label: string; icon: React.FC<{ className?: string }> }[]
-                ).map((t) => {
-                  const Icon = t.icon;
-                  const active = tab === t.id;
+                    { id: 'search', label: 'Search', icon: Search },
+                    { id: 'library', label: 'Library', icon: Library },
+                    { id: 'downloads', label: 'Downloads', icon: Download },
+                    { id: 'player', label: 'Player', icon: PlayCircle },
+                    { id: 'settings', label: 'Settings', icon: Settings },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
                   return (
                     <button
-                      key={t.id}
+                      key={tab.id}
                       type="button"
-                      onClick={() => setTab(t.id)}
-                      className={`flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
-                        active ? ink : inkSubtle
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`relative flex flex-col items-center justify-center gap-0.5 py-1 text-[9.5px] font-medium cursor-pointer ${
+                        active ? '' : mutedText
                       }`}
                     >
-                      <Icon className="h-[18px] w-[18px]" />
-                      <span className="text-[10px] font-medium whitespace-nowrap">{t.label}</span>
+                      <span
+                        className={`relative flex h-6 w-10 items-center justify-center rounded-full ${
+                          active ? (isDark ? 'bg-[#1DB954]/20' : 'bg-[#15803D]/15') : ''
+                        }`}
+                      >
+                        <Icon className="h-4 w-4" />
+                        {tab.id === 'downloads' && activeCount > 0 && (
+                          <span
+                            className={`absolute -right-0.5 -top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-1 text-[8px] font-bold text-black ${accentBg}`}
+                          >
+                            {activeCount}
+                          </span>
+                        )}
+                      </span>
+                      <span className="truncate whitespace-nowrap">{tab.label}</span>
                     </button>
                   );
                 })}
               </nav>
 
-              {/* ─── PREVIEW & FILE SELECTION FROSTED SHEET ─── */}
+              {/* Preview & File Selection Sheet (full scrollable playlists + all folders/playlists!) */}
               {previewTarget && (
-                <div className="absolute inset-0 z-40 flex flex-col justify-end bg-black/55 backdrop-blur-sm">
-                  <div
-                    className={`studio-scroll max-h-[86%] overflow-y-auto rounded-t-[28px] border-t p-5 space-y-4 ${hairline} ${
-                      phoneDark ? 'bg-[#121215]' : 'bg-white'
-                    }`}
-                  >
-                    <div className="flex items-start gap-3">
-                      <img
-                        src={previewTarget.thumbnail}
-                        alt=""
-                        className="h-14 w-20 shrink-0 rounded-[12px] object-cover"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <h3 className="font-display text-[14.5px] font-semibold leading-snug line-clamp-2">
-                          {previewTarget.title}
-                        </h3>
-                        <p className={`mt-0.5 text-[11px] tabular-nums ${inkMuted}`}>
-                          {previewTarget.channel} · {formatDuration(previewTarget.durationSeconds)}
-                        </p>
-                      </div>
+                <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/60 backdrop-blur-[2px]">
+                  <div className={`studio-scroll max-h-[82%] overflow-y-auto rounded-t-3xl border-t ${borderCol} ${surface} p-4 pb-6`}>
+                    <div className="mb-3 flex items-center justify-between">
+                      <span className={`text-[11px] font-semibold ${mutedText}`}>Preview &amp; Select</span>
                       <button
                         type="button"
                         onClick={() => setPreviewTarget(null)}
-                        className={`p-1 ${inkMuted} cursor-pointer`}
+                        className="p-1 cursor-pointer"
                       >
                         <X className="h-4 w-4" />
                       </button>
                     </div>
 
-                    {/* Direct online preview */}
+                    <div
+                      className="flex items-center gap-3 rounded-2xl p-2.5"
+                      style={{
+                        background: `linear-gradient(90deg, ${accentColorForTitle(
+                          previewTarget.title
+                        )}55 0%, transparent 100%)`,
+                      }}
+                    >
+                      <img
+                        src={previewTarget.thumbnail}
+                        alt=""
+                        className="h-14 w-14 shrink-0 rounded-xl object-cover"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="line-clamp-2 text-sm font-bold">{previewTarget.title}</p>
+                        <p className={`text-[10px] ${mutedText}`}>
+                          {previewTarget.channel} · {formatDuration(previewTarget.durationSeconds)}
+                        </p>
+                      </div>
+                    </div>
+
                     <button
                       type="button"
-                      onClick={() =>
-                        playOnlinePreview({
-                          id: previewTarget.id,
-                          title: previewTarget.title,
-                          extension: 'mp3',
+                      onClick={() => {
+                        const fmt = formatOptions.find((f) => f.id === selectedFormatId);
+                        playMedia({
+                          id: `prev_${previewTarget.id}`,
+                          name: `${previewTarget.title}.${fmt?.extension || 'mp3'}`,
+                          extension: fmt?.extension || 'mp3',
+                          sizeBytes: 0,
                           durationSeconds: previewTarget.durationSeconds,
                           thumbnail: previewTarget.thumbnail,
-                          sourceLabel: 'Web',
-                        })
-                      }
-                      className={`flex w-full items-center justify-center gap-2 rounded-[14px] border py-2.5 text-[12.5px] font-medium cursor-pointer ${hairline} ${elevated}`}
+                          folderId: null,
+                          inSavedMessages: false,
+                          isCloudOnly: true,
+                          isOnlinePreview: true,
+                          sourceLabel: 'Online preview',
+                        });
+                        setPreviewTarget(null);
+                      }}
+                      className={`mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border ${borderCol} py-2 text-xs font-semibold cursor-pointer`}
                     >
-                      <Play className="h-3.5 w-3.5 fill-current" />
-                      Preview online before downloading
+                      <Play className="h-3.5 w-3.5" /> Preview Online
                     </button>
 
-                    {/* Playlist entry selection */}
-                    {previewTarget.isPlaylist && previewTarget.playlistEntries && (
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className={`font-semibold uppercase tracking-[0.06em] ${inkSubtle}`}>
-                            Playlist tracks ({selectedPlaylistEntryIds.size}/{previewTarget.playlistEntries.length})
-                          </span>
+                    <div className="mt-4">
+                      <p className={`mb-1.5 text-[11px] font-semibold ${mutedText}`}>Format</p>
+                      <div className="space-y-1">
+                        {formatOptions.map((opt) => {
+                          const active = selectedFormatId === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setSelectedFormatId(opt.id)}
+                              className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs cursor-pointer ${
+                                active
+                                  ? 'border-[#1DB954]/60 bg-[#1DB954]/12 font-semibold'
+                                  : `border-transparent ${mutedText}`
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              <span>~{formatFileSize(opt.approxBytes)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Full scrollable playlist tracks (all 10 tracks!) */}
+                    {previewTarget.playlistEntries && (
+                      <div className="mt-4">
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <p className={`text-[11px] font-semibold ${mutedText}`}>
+                            Select Files ({selectedEntryIds.length}/
+                            {previewTarget.playlistEntries.length})
+                          </p>
                           <button
                             type="button"
-                            onClick={() => {
-                              const all = previewTarget.playlistEntries!.map((e) => e.id);
-                              setSelectedPlaylistEntryIds(
-                                selectedPlaylistEntryIds.size === all.length ? new Set() : new Set(all)
-                              );
-                            }}
-                            className={`underline cursor-pointer ${inkMuted}`}
+                            onClick={() =>
+                              setSelectedEntryIds(
+                                selectedEntryIds.length < (previewTarget.playlistEntries?.length || 0)
+                                  ? previewTarget.playlistEntries?.map((e) => e.id) || []
+                                  : []
+                              )
+                            }
+                            className={`text-[11px] font-semibold cursor-pointer ${accentText}`}
                           >
-                            {selectedPlaylistEntryIds.size === previewTarget.playlistEntries.length
-                              ? 'Clear'
-                              : 'Select all'}
+                            {selectedEntryIds.length < previewTarget.playlistEntries.length
+                              ? 'Select All'
+                              : 'Clear'}
                           </button>
                         </div>
-                        <div className={`divide-y ${hairline} rounded-[16px] border ${hairline} ${elevated}`}>
+                        <div className={`studio-scroll max-h-40 overflow-y-auto rounded-xl border ${borderCol} p-1.5`}>
                           {previewTarget.playlistEntries.map((entry) => {
-                            const checked = selectedPlaylistEntryIds.has(entry.id);
+                            const checked = selectedEntryIds.includes(entry.id);
                             return (
                               <button
                                 key={entry.id}
                                 type="button"
                                 onClick={() =>
-                                  setSelectedPlaylistEntryIds((prev) => {
-                                    const next = new Set(prev);
-                                    if (next.has(entry.id)) next.delete(entry.id);
-                                    else next.add(entry.id);
-                                    return next;
-                                  })
+                                  setSelectedEntryIds((prev) =>
+                                    prev.includes(entry.id)
+                                      ? prev.filter((id) => id !== entry.id)
+                                      : [...prev, entry.id]
+                                  )
                                 }
-                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left cursor-pointer"
+                                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] cursor-pointer"
                               >
-                                <MinimalRadioDot checked={checked} dark={phoneDark} />
-                                <span className="min-w-0 flex-1 truncate text-[12.5px]">{entry.title}</span>
-                                <span className={`text-[11px] tabular-nums ${inkSubtle}`}>
-                                  {formatDuration(entry.durationSeconds)}
+                                {checked ? (
+                                  <CheckSquare className={`h-3.5 w-3.5 shrink-0 ${accentText}`} />
+                                ) : (
+                                  <Square className={`h-3.5 w-3.5 shrink-0 ${mutedText}`} />
+                                )}
+                                <span className="truncate">
+                                  {entry.index}. {entry.title}
                                 </span>
                               </button>
                             );
@@ -2125,458 +2735,270 @@ export function DevicePreview() {
                       </div>
                     )}
 
-                    {/* Format selection */}
-                    <div className="space-y-1.5">
-                      <p className={`text-[11px] font-semibold uppercase tracking-[0.06em] ${inkSubtle}`}>
-                        Select format
-                      </p>
-                      <div className={`divide-y ${hairline} rounded-[16px] border ${hairline} ${elevated}`}>
-                        {previewFormats.map((fmt) => {
-                          const active = fmt.id === selectedFormatId;
-                          return (
-                            <button
-                              key={fmt.id}
-                              type="button"
-                              onClick={() => setSelectedFormatId(fmt.id)}
-                              className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left cursor-pointer"
-                            >
-                              <MinimalRadioDot checked={active} dark={phoneDark} />
-                              {fmt.isVideo ? (
-                                <Video className={`h-3.5 w-3.5 shrink-0 ${inkMuted}`} />
-                              ) : (
-                                <Music2 className={`h-3.5 w-3.5 shrink-0 ${inkMuted}`} />
-                              )}
-                              <span className="min-w-0 flex-1 text-[12.5px] font-medium">{fmt.label}</span>
-                              <span className={`text-[11px] tabular-nums ${inkMuted}`}>
-                                ~{formatFileSize(fmt.approxBytes)}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Custom Destination Pickers (NO native <select>) */}
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowFolderPicker((v) => !v);
-                          setShowPlaylistPicker(false);
-                        }}
-                        className={`flex items-center justify-between rounded-[13px] border px-3 py-2 text-left text-[11.5px] cursor-pointer ${hairline} ${elevated}`}
-                      >
-                        <div className="min-w-0">
-                          <p className={`text-[10px] ${inkSubtle}`}>Folder</p>
-                          <p className="truncate font-medium">{currentFolderName}</p>
-                        </div>
-                        <ChevronRight className={`h-3.5 w-3.5 shrink-0 ${inkSubtle}`} />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowPlaylistPicker((v) => !v);
-                          setShowFolderPicker(false);
-                        }}
-                        className={`flex items-center justify-between rounded-[13px] border px-3 py-2 text-left text-[11.5px] cursor-pointer ${hairline} ${elevated}`}
-                      >
-                        <div className="min-w-0">
-                          <p className={`text-[10px] ${inkSubtle}`}>Playlist</p>
-                          <p className="truncate font-medium">{currentPlaylistName}</p>
-                        </div>
-                        <ChevronRight className={`h-3.5 w-3.5 shrink-0 ${inkSubtle}`} />
-                      </button>
-                    </div>
-
-                    {showFolderPicker && (
-                      <div className={`divide-y ${hairline} rounded-[14px] border ${hairline} ${surface}`}>
+                    {/* All Folders Picker */}
+                    <div className="mt-4">
+                      <p className={`mb-1.5 text-[11px] font-semibold ${mutedText}`}>Save to Folder</p>
+                      <div className="flex gap-1.5 overflow-x-auto pb-1">
                         <button
                           type="button"
-                          onClick={() => {
-                            setTargetFolderId(null);
-                            setShowFolderPicker(false);
-                          }}
-                          className="flex w-full items-center justify-between px-3 py-2 text-[12px] cursor-pointer"
+                          onClick={() => setPreviewFolderId(null)}
+                          className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                            previewFolderId === null
+                              ? `${accentBg} text-black border-transparent`
+                              : `${borderCol} ${mutedText}`
+                          }`}
                         >
-                          <span>Downloads/TeleTube (Root)</span>
-                          {targetFolderId === null && <Check className="h-3.5 w-3.5" />}
+                          Root
                         </button>
                         {folders.map((f) => (
                           <button
                             key={f.id}
                             type="button"
-                            onClick={() => {
-                              setTargetFolderId(f.id);
-                              setShowFolderPicker(false);
-                            }}
-                            className="flex w-full items-center justify-between px-3 py-2 text-[12px] cursor-pointer"
+                            onClick={() => setPreviewFolderId(f.id)}
+                            className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                              previewFolderId === f.id
+                                ? `${accentBg} text-black border-transparent`
+                                : `${borderCol} ${mutedText}`
+                            }`}
                           >
-                            <span>{f.name}</span>
-                            {targetFolderId === f.id && <Check className="h-3.5 w-3.5" />}
+                            {f.name}
                           </button>
                         ))}
-                      </div>
-                    )}
-
-                    {showPlaylistPicker && (
-                      <div className={`divide-y ${hairline} rounded-[14px] border ${hairline} ${surface}`}>
                         <button
                           type="button"
-                          onClick={() => {
-                            setTargetPlaylistId(null);
-                            setShowPlaylistPicker(false);
-                          }}
-                          className="flex w-full items-center justify-between px-3 py-2 text-[12px] cursor-pointer"
+                          onClick={() => setCreateDialog('folder')}
+                          className={`shrink-0 inline-flex items-center gap-1 rounded-full border ${borderCol} px-2.5 py-1 text-[10px] cursor-pointer`}
                         >
-                          <span>None</span>
-                          {targetPlaylistId === null && <Check className="h-3.5 w-3.5" />}
+                          <Plus className="h-3 w-3" /> New
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* All Playlists Picker */}
+                    <div className="mt-3">
+                      <p className={`mb-1.5 text-[11px] font-semibold ${mutedText}`}>Add to Playlist</p>
+                      <div className="flex gap-1.5 overflow-x-auto pb-1">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewPlaylistId(null)}
+                          className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                            previewPlaylistId === null
+                              ? `${accentBg} text-black border-transparent`
+                              : `${borderCol} ${mutedText}`
+                          }`}
+                        >
+                          None
                         </button>
                         {playlists.map((p) => (
                           <button
                             key={p.id}
                             type="button"
-                            onClick={() => {
-                              setTargetPlaylistId(p.id);
-                              setShowPlaylistPicker(false);
-                            }}
-                            className="flex w-full items-center justify-between px-3 py-2 text-[12px] cursor-pointer"
+                            onClick={() => setPreviewPlaylistId(p.id)}
+                            className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                              previewPlaylistId === p.id
+                                ? `${accentBg} text-black border-transparent`
+                                : `${borderCol} ${mutedText}`
+                            }`}
                           >
-                            <span>{p.name}</span>
-                            {targetPlaylistId === p.id && <Check className="h-3.5 w-3.5" />}
+                            {p.name}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          onClick={() => setCreateDialog('playlist')}
+                          className={`shrink-0 inline-flex items-center gap-1 rounded-full border ${borderCol} px-2.5 py-1 text-[10px] cursor-pointer`}
+                        >
+                          <Plus className="h-3 w-3" /> New
+                        </button>
                       </div>
-                    )}
+                    </div>
 
                     <button
                       type="button"
-                      onClick={enqueueFromPreview}
-                      disabled={previewTarget.isPlaylist && selectedPlaylistEntryIds.size === 0}
-                      className={`w-full rounded-[14px] py-3 text-[13px] font-semibold cursor-pointer disabled:opacity-40 ${primaryBtn}`}
+                      onClick={enqueuePreviewDownload}
+                      className={`mt-4 w-full rounded-xl py-3 text-xs font-semibold cursor-pointer ${primaryBtn}`}
                     >
-                      {previewTarget.isPlaylist
-                        ? `Download ${selectedPlaylistEntryIds.size} selected`
-                        : 'Download in background'}
+                      {previewTarget.playlistEntries && selectedEntryIds.length > 1
+                        ? `Download ${selectedEntryIds.length} Selected`
+                        : 'Download Selected File'}
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* ─── DOWNLOADS QUEUE FROSTED SHEET ─── */}
-              {showQueueSheet && (
-                <div className="absolute inset-0 z-40 flex flex-col justify-end bg-black/55 backdrop-blur-sm">
-                  <div
-                    className={`studio-scroll max-h-[75%] overflow-y-auto rounded-t-[28px] border-t p-5 space-y-4 ${hairline} ${
-                      phoneDark ? 'bg-[#121215]' : 'bg-white'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-display text-[15px] font-semibold">Downloads</h3>
-                      <div className="flex items-center gap-3">
-                        {jobs.some((j) => j.status === 'COMPLETED' || j.status === 'CANCELLED') && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setJobs((cur) => cur.filter((j) => j.status !== 'COMPLETED' && j.status !== 'CANCELLED'))
-                            }
-                            className={`text-[11.5px] ${inkMuted} cursor-pointer`}
-                          >
-                            Clear done
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setShowQueueSheet(false)}
-                          className={`p-1 ${inkMuted} cursor-pointer`}
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {jobs.length === 0 ? (
-                      <p className={`py-10 text-center text-[12.5px] ${inkMuted}`}>
-                        Active YouTube and Telegram transfers appear here.
-                      </p>
-                    ) : (
-                      <div className={`divide-y ${hairline} rounded-[16px] border ${hairline} ${elevated}`}>
-                        {jobs.map((job) => (
-                          <div key={job.id} className="space-y-2 p-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-[12.5px] font-medium">{job.title}</p>
-                                <p className={`text-[10.5px] tabular-nums ${inkMuted}`}>{job.statusLine}</p>
-                              </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                {job.status === 'RUNNING' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setJobs((cur) =>
-                                        cur.map((j) =>
-                                          j.id === job.id ? { ...j, status: 'PAUSED', statusLine: 'Paused' } : j
-                                        )
-                                      )
-                                    }
-                                    className={`p-1 ${inkMuted} cursor-pointer`}
-                                  >
-                                    <Pause className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
-                                {job.status === 'PAUSED' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setJobs((cur) =>
-                                        cur.map((j) =>
-                                          j.id === job.id ? { ...j, status: 'QUEUED', statusLine: 'Resuming…' } : j
-                                        )
-                                      )
-                                    }
-                                    className={`p-1 ${inkMuted} cursor-pointer`}
-                                  >
-                                    <Play className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
-                                {(job.status === 'QUEUED' || job.status === 'RUNNING' || job.status === 'PAUSED') && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setJobs((cur) =>
-                                        cur.map((j) =>
-                                          j.id === job.id ? { ...j, status: 'CANCELLED', statusLine: 'Cancelled' } : j
-                                        )
-                                      )
-                                    }
-                                    className={`p-1 ${inkSubtle} cursor-pointer`}
-                                  >
-                                    <X className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                            <div className={`h-[2px] w-full rounded-full ${phoneDark ? 'bg-white/10' : 'bg-black/10'}`}>
-                              <div
-                                className={`h-full rounded-full transition-all duration-300 ${
-                                  job.status === 'COMPLETED'
-                                    ? 'bg-[#7DD3FC]'
-                                    : phoneDark
-                                      ? 'bg-[#F5F5F7]'
-                                      : 'bg-[#09090B]'
-                                }`}
-                                style={{ width: `${job.progress}%` }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* ─── ORGANIZE ITEM SHEET ─── */}
-              {organizedItem && (
-                <div className="absolute inset-0 z-40 flex flex-col justify-end bg-black/55 backdrop-blur-sm">
-                  <div
-                    className={`studio-scroll max-h-[82%] overflow-y-auto rounded-t-[28px] border-t p-5 space-y-4 ${hairline} ${
-                      phoneDark ? 'bg-[#121215]' : 'bg-white'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate font-display text-[14.5px] font-semibold">
-                          {organizedItem.name.replace(/\.(mp3|m4a|mp4)$/i, '')}
-                        </p>
-                        <p className={`text-[11px] tabular-nums ${inkMuted}`}>
-                          {organizedItem.extension.toUpperCase()} · {formatFileSize(organizedItem.sizeBytes)}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setOrganizeItemId(null)}
-                        className={`p-1 ${inkMuted} cursor-pointer`}
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 text-[12px]">
+              {/* Fullscreen Video Overlay */}
+              {isFullscreen && currentItem && (
+                <div className="absolute inset-0 z-50 flex flex-col justify-between bg-black p-4 text-white">
+                  <div className="flex items-center justify-between pt-6">
+                    <span className="truncate text-sm font-semibold">
+                      {currentItem.name.replace(/\.[^.]+$/, '')}
+                    </span>
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => {
-                          moveLibraryItemStep(organizedItem.id, -1);
-                          setOrganizeItemId(null);
+                          setIsFullscreen(false);
+                          setIsPip(true);
                         }}
-                        className={`inline-flex items-center justify-center gap-1.5 rounded-[12px] py-2 ${elevated} cursor-pointer`}
+                        className="p-2 cursor-pointer"
                       >
-                        <ArrowUp className="h-3.5 w-3.5" /> Move up
+                        <PictureInPicture2 className="h-4.5 w-4.5" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          moveLibraryItemStep(organizedItem.id, 1);
-                          setOrganizeItemId(null);
-                        }}
-                        className={`inline-flex items-center justify-center gap-1.5 rounded-[12px] py-2 ${elevated} cursor-pointer`}
+                        onClick={() => setIsFullscreen(false)}
+                        className="p-2 cursor-pointer"
                       >
-                        <ArrowDown className="h-3.5 w-3.5" /> Move down
-                      </button>
-                    </div>
-
-                    {/* Move to Folder */}
-                    <div className="space-y-1.5">
-                      <p className={`flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] ${inkSubtle}`}>
-                        <FolderInput className="h-3.5 w-3.5" /> Move to folder
-                      </p>
-                      <div className={`divide-y ${hairline} rounded-[14px] border ${hairline} ${elevated}`}>
-                        <button
-                          type="button"
-                          onClick={() => moveItemToFolder(organizedItem.id, null)}
-                          className="flex w-full items-center justify-between px-3 py-2 text-[12px] cursor-pointer"
-                        >
-                          <span>TeleTube (Root)</span>
-                          {organizedItem.folderId === null && <Check className="h-3.5 w-3.5" />}
-                        </button>
-                        {folders.map((f) => (
-                          <button
-                            key={f.id}
-                            type="button"
-                            onClick={() => moveItemToFolder(organizedItem.id, f.id)}
-                            className="flex w-full items-center justify-between px-3 py-2 text-[12px] cursor-pointer"
-                          >
-                            <span>{f.name}</span>
-                            {organizedItem.folderId === f.id && <Check className="h-3.5 w-3.5" />}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Playlists */}
-                    <div className="space-y-1.5">
-                      <p className={`text-[11px] font-semibold uppercase tracking-[0.06em] ${inkSubtle}`}>
-                        Playlists
-                      </p>
-                      <div className={`divide-y ${hairline} rounded-[14px] border ${hairline} ${elevated}`}>
-                        {playlists.map((p) => {
-                          const included = p.trackIds.includes(organizedItem.id);
-                          return (
-                            <button
-                              key={p.id}
-                              type="button"
-                              onClick={() => toggleItemInPlaylist(organizedItem.id, p.id)}
-                              className="flex w-full items-center gap-2.5 px-3 py-2 text-[12px] cursor-pointer"
-                            >
-                              <MinimalRadioDot checked={included} dark={phoneDark} />
-                              <span>{p.name}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col gap-2">
-                      {!organizedItem.inSavedMessages && (
-                        <button
-                          type="button"
-                          onClick={() => triggerManualUpload(organizedItem)}
-                          className={`flex w-full items-center justify-center gap-2 rounded-[13px] py-2.5 text-[12.5px] font-semibold cursor-pointer ${primaryBtn}`}
-                        >
-                          <CloudUpload className="h-4 w-4" />
-                          Upload to Saved Messages
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => deleteLibraryItem(organizedItem.id)}
-                        className="flex w-full items-center justify-center gap-2 rounded-[13px] py-2.5 text-[12.5px] font-medium text-[#E11D48] cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        Delete
+                        <Minimize2 className="h-4.5 w-4.5" />
                       </button>
                     </div>
                   </div>
-                </div>
-              )}
-
-              {/* ─── CREATE FOLDER / PLAYLIST MODAL ─── */}
-              {createModal && (
-                <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 backdrop-blur-sm px-6">
-                  <form
-                    onSubmit={handleCreateSubmit}
-                    className={`w-full rounded-[24px] border p-5 space-y-4 ${hairline} ${
-                      phoneDark ? 'bg-[#121215]' : 'bg-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      {createModal === 'folder' ? (
-                        <FolderPlus className="h-4 w-4" />
-                      ) : (
-                        <ListMusic className="h-4 w-4" />
-                      )}
-                      <h3 className="font-display text-[15px] font-semibold">
-                        {createModal === 'folder' ? 'New folder' : 'New playlist'}
-                      </h3>
-                    </div>
-                    <input
-                      type="text"
-                      autoFocus
-                      value={createName}
-                      onChange={(e) => setCreateName(e.target.value)}
-                      placeholder={createModal === 'folder' ? 'Ambient Sessions' : 'Late Drive'}
-                      className={`w-full rounded-[12px] border px-3.5 py-2.5 text-[13.5px] outline-none ${hairline} ${elevated}`}
+                  <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-zinc-900">
+                    <img
+                      src={currentItem.thumbnail}
+                      alt=""
+                      className="h-full w-full object-cover"
                     />
-                    <div className="flex justify-end gap-2">
+                    <div className="absolute inset-0 flex items-center justify-center gap-6 bg-black/35">
                       <button
                         type="button"
-                        onClick={() => setCreateModal(null)}
-                        className={`rounded-[11px] px-3.5 py-2 text-[12px] ${inkMuted} cursor-pointer`}
+                        onClick={() => setProgressSec((p) => Math.max(0, p - 10))}
+                        className="p-2 cursor-pointer"
                       >
-                        Cancel
+                        <RotateCcw className="h-6 w-6" />
                       </button>
                       <button
-                        type="submit"
-                        className={`rounded-[11px] px-4 py-2 text-[12px] font-semibold cursor-pointer ${primaryBtn}`}
+                        type="button"
+                        onClick={() => setIsPlaying((p) => !p)}
+                        className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-black cursor-pointer"
                       >
-                        Create
+                        {isPlaying ? <Pause className="h-6 w-6" /> : <Play className="h-6 w-6" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setProgressSec((p) => Math.min(currentItem.durationSeconds || 210, p + 10))
+                        }
+                        className="p-2 cursor-pointer"
+                      >
+                        <RotateCw className="h-6 w-6" />
                       </button>
                     </div>
-                  </form>
+                  </div>
+                  <div className="pb-6">
+                    <input
+                      type="range"
+                      min={0}
+                      max={currentItem.durationSeconds || 210}
+                      value={progressSec}
+                      onChange={(e) => setProgressSec(Number(e.target.value))}
+                      className="w-full accent-white cursor-pointer"
+                    />
+                    <div className="flex justify-between text-[11px] tabular-nums opacity-80">
+                      <span>{formatDuration(progressSec)}</span>
+                      <span>{formatDuration(currentItem.durationSeconds || 210)}</span>
+                    </div>
+                  </div>
                 </div>
               )}
 
-              {/* ─── DEFAULT FORMAT PICKER SHEET ─── */}
-              {showPresetPicker && (
-                <div className="absolute inset-0 z-40 flex flex-col justify-end bg-black/55 backdrop-blur-sm">
-                  <div
-                    className={`rounded-t-[26px] border-t p-5 space-y-3 ${hairline} ${
-                      phoneDark ? 'bg-[#121215]' : 'bg-white'
-                    }`}
-                  >
+              {/* Open File Storage Preview Modal */}
+              {openFileModal && (
+                <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 p-5">
+                  <div className={`w-full rounded-2xl border ${borderCol} ${surface} p-4 shadow-2xl space-y-3`}>
                     <div className="flex items-center justify-between">
-                      <h3 className="font-display text-[15px] font-semibold">Default format</h3>
+                      <span className="text-sm font-bold">Storage File Link</span>
                       <button
                         type="button"
-                        onClick={() => setShowPresetPicker(false)}
-                        className={`p-1 ${inkMuted} cursor-pointer`}
+                        onClick={() => setOpenFileModal(null)}
+                        className="cursor-pointer"
                       >
                         <X className="h-4 w-4" />
                       </button>
                     </div>
-                    <div className={`divide-y ${hairline} rounded-[16px] border ${hairline} ${elevated}`}>
-                      {OUTPUT_PRESETS.map((preset) => (
+                    <div className={`rounded-xl ${surfaceSubtle} p-3 text-[11px] space-y-1`}>
+                      <p className="font-semibold">{openFileModal.title}.{openFileModal.extension}</p>
+                      <p className={`font-mono break-all text-[10px] ${mutedText}`}>
+                        {openFileModal.displayPath}
+                      </p>
+                      <p className={`font-mono break-all text-[10px] ${accentText}`}>
+                        {openFileModal.contentUri || 'content://media/external/downloads/1042'}
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          copyText(openFileModal.displayPath || '');
+                          setOpenFileModal(null);
+                        }}
+                        className={`flex-1 rounded-xl border ${borderCol} py-2 text-xs font-semibold cursor-pointer`}
+                      >
+                        Copy Path
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenFileModal(null);
+                          showToast('Launched system media viewer');
+                        }}
+                        className={`flex-1 rounded-xl py-2 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                      >
+                        Open
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Move to Folder Sheet */}
+              {moveSheetItem && (
+                <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/55">
+                  <div className={`rounded-t-3xl border-t ${borderCol} ${surface} p-4 pb-7`}>
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-sm font-bold">Move to Folder</span>
+                      <button
+                        type="button"
+                        onClick={() => setMoveSheetItem(null)}
+                        className="cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="max-h-56 space-y-1 overflow-y-auto">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setItems((prev) =>
+                            prev.map((x) =>
+                              x.id === moveSheetItem.id ? { ...x, folderId: null } : x
+                            )
+                          );
+                          setMoveSheetItem(null);
+                          showToast('Moved to Root');
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs cursor-pointer"
+                      >
+                        <span>Downloads Root</span>
+                        {moveSheetItem.folderId === null && <Check className={`h-4 w-4 ${accentText}`} />}
+                      </button>
+                      {folders.map((f) => (
                         <button
-                          key={preset.id}
+                          key={f.id}
                           type="button"
                           onClick={() => {
-                            setDefaultPresetId(preset.id);
-                            setShowPresetPicker(false);
+                            setItems((prev) =>
+                              prev.map((x) =>
+                                x.id === moveSheetItem.id ? { ...x, folderId: f.id } : x
+                              )
+                            );
+                            setMoveSheetItem(null);
+                            showToast(`Moved to ${f.name}`);
                           }}
-                          className="flex w-full items-center justify-between px-4 py-3 text-[13px] cursor-pointer"
+                          className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs cursor-pointer"
                         >
-                          <span>{preset.label}</span>
-                          {defaultPresetId === preset.id && <Check className="h-4 w-4" />}
+                          <span>{f.name}</span>
+                          {moveSheetItem.folderId === f.id && <Check className={`h-4 w-4 ${accentText}`} />}
                         </button>
                       ))}
                     </div>
@@ -2584,20 +3006,121 @@ export function DevicePreview() {
                 </div>
               )}
 
-              {/* Subtle toast feedback */}
-              {toast && (
-                <div
-                  className={`pointer-events-none absolute top-12 left-1/2 z-50 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-[11px] font-medium whitespace-nowrap backdrop-blur-xl ${hairline} ${
-                    phoneDark ? 'bg-[#18181C]/95 text-[#F5F5F7]' : 'bg-white/95 text-[#09090B] shadow-md'
-                  }`}
-                >
-                  {toast}
+              {/* Add to Playlist Sheet */}
+              {playlistSheetItem && (
+                <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/55">
+                  <div className={`rounded-t-3xl border-t ${borderCol} ${surface} p-4 pb-7`}>
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-sm font-bold">Add to Playlist</span>
+                      <button
+                        type="button"
+                        onClick={() => setPlaylistSheetItem(null)}
+                        className="cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="max-h-56 space-y-1 overflow-y-auto">
+                      {playlists.map((pl) => {
+                        const has = pl.trackIds.includes(playlistSheetItem.id);
+                        return (
+                          <button
+                            key={pl.id}
+                            type="button"
+                            onClick={() => {
+                              if (!has) {
+                                setPlaylists((prev) =>
+                                  prev.map((p) =>
+                                    p.id === pl.id
+                                      ? { ...p, trackIds: [...p.trackIds, playlistSheetItem.id] }
+                                      : p
+                                  )
+                                );
+                              }
+                              setPlaylistSheetItem(null);
+                              showToast(`Added to ${pl.name}`);
+                            }}
+                            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs cursor-pointer"
+                          >
+                            <span>
+                              {pl.name} ({pl.trackIds.length})
+                            </span>
+                            {has && <Check className={`h-4 w-4 ${accentText}`} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Create Folder / Playlist Dialog */}
+              {createDialog && (
+                <div className="absolute inset-0 z-[60] flex items-center justify-center bg-black/60 p-5">
+                  <div className={`w-full rounded-2xl border ${borderCol} ${surface} p-4 shadow-2xl space-y-3`}>
+                    <h3 className="text-sm font-bold">
+                      {createDialog === 'folder' ? 'New Folder' : 'New Playlist'}
+                    </h3>
+                    <input
+                      autoFocus
+                      value={createName}
+                      onChange={(e) => setCreateName(e.target.value)}
+                      placeholder={createDialog === 'folder' ? 'Folder name' : 'Playlist name'}
+                      className={`w-full rounded-xl border ${borderCol} ${surfaceSubtle} px-3 py-2 text-xs outline-none`}
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreateDialog(null);
+                          setCreateName('');
+                        }}
+                        className={`px-3 py-1.5 text-xs ${mutedText} cursor-pointer`}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (createDialog === 'folder') {
+                            const id = createFolderNow(createName);
+                            if (id && previewTarget) setPreviewFolderId(id);
+                          } else {
+                            const id = createPlaylistNow(createName);
+                            if (id && previewTarget) setPreviewPlaylistId(id);
+                          }
+                          setCreateDialog(null);
+                          setCreateName('');
+                        }}
+                        className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                      >
+                        Create
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
             </>
           )}
+
+          {/* Toast */}
+          {toast && (
+            <div className="pointer-events-none absolute inset-x-4 bottom-[74px] z-[70] flex justify-center">
+              <div className="rounded-full bg-[#1C1C24] px-3.5 py-1.5 text-[11px] font-medium text-white shadow-xl ring-1 ring-white/10">
+                {toast}
+              </div>
+            </div>
+          )}
+
+          {/* Home indicator */}
+          <div className="pointer-events-none absolute bottom-1.5 left-1/2 h-[4px] w-[112px] -translate-x-1/2 rounded-full bg-current opacity-25" />
         </div>
       </div>
+
+      {/* Concise caption below phone */}
+      <p className="text-center text-xs text-[#63636A] dark:text-[#8E8E93]">
+        Interactive TeleTube v2.1 preview · Demo OTP: <span className="font-mono font-semibold">12345</span> · Active account: <span className="font-medium">{activeAccount?.displayName}</span>
+      </p>
     </div>
   );
 }

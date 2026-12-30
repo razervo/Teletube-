@@ -6,7 +6,13 @@
     <external-files-path
         name="app_staging_media"
         path="MediaStaging/" />
+    <external-files-path
+        name="app_fallback_downloads"
+        path="Download/TeleTube/" />
     <cache-path
         name="telegram_stream_cache"
         path="TelegramCache/" />
+    <cache-path
+        name="app_updates"
+        path="AppUpdates/" />
 </paths>

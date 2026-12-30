@@ -1,14 +1,21 @@
 package com.teletube.app.engine
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import com.teletube.app.BuildConfig
 import com.teletube.app.model.AppUpdateInfo
 import com.teletube.app.model.AppUpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 object AppUpdateChecker {
 
@@ -71,6 +78,124 @@ object AppUpdateChecker {
         }.getOrElse { error ->
             AppUpdateState.Error(error.message ?: "Failed to check for updates.")
         }
+    }
+
+    /**
+     * Downloads the matching release APK to cacheDir/AppUpdates/, verifies SHA-256 digest while
+     * streaming, and removes corrupt partial files immediately on mismatch or failure.
+     */
+    suspend fun downloadAndVerifyApk(
+        context: Context,
+        info: AppUpdateInfo,
+        onProgress: (progressPercent: Float, bytesDownloaded: Long, totalBytes: Long) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val updatesDir = File(context.cacheDir, "AppUpdates").apply {
+            mkdirs()
+            // Remove stale previous APKs to keep cache tidy
+            listFiles()?.forEach { old -> if (old.isFile) old.delete() }
+        }
+        val safeName = "TeleTube-v${info.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")}-${info.abi}.apk"
+        val targetFile = File(updatesDir, safeName)
+        val tmpFile = File(updatesDir, "$safeName.part")
+
+        runCatching {
+            require(info.downloadUrl.startsWith("https://", ignoreCase = true)) {
+                "Update download URL must use HTTPS."
+            }
+
+            val conn = (URL(info.downloadUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                instanceFollowRedirects = true
+            }
+
+            try {
+                if (conn.responseCode !in 200..299) {
+                    error("Download failed (HTTP ${conn.responseCode}).")
+                }
+                val headerLength = conn.contentLengthLong
+                val totalBytes = if (headerLength > 0L) headerLength else info.sizeBytes
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(16 * 1024)
+                var downloaded = 0L
+                var lastEmit = 0L
+
+                conn.inputStream.use { inp ->
+                    tmpFile.outputStream().use { out ->
+                        while (true) {
+                            val read = inp.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= 120L || (totalBytes > 0L && downloaded >= totalBytes)) {
+                                lastEmit = now
+                                val pct = if (totalBytes > 0L) (downloaded * 100f / totalBytes).coerceIn(0f, 100f) else 0f
+                                onProgress(pct, downloaded, totalBytes)
+                            }
+                        }
+                    }
+                }
+
+                val expectedSha = info.sha256.trim().lowercase()
+                if (expectedSha.isNotBlank()) {
+                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (actualSha != expectedSha) {
+                        tmpFile.delete()
+                        error("APK checksum verification failed. Please retry.")
+                    }
+                }
+
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                targetFile
+            } finally {
+                conn.disconnect()
+            }
+        }.onFailure {
+            tmpFile.delete()
+            targetFile.delete()
+        }
+    }
+
+    enum class InstallResult {
+        LAUNCHED,
+        PERMISSION_REQUIRED,
+        FAILED
+    }
+
+    fun installApk(context: Context, apkFile: File): InstallResult {
+        if (!apkFile.exists() || apkFile.length() == 0L) return InstallResult.FAILED
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            runCatching {
+                val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(permIntent)
+            }
+            return InstallResult.PERMISSION_REQUIRED
+        }
+
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(installIntent)
+            InstallResult.LAUNCHED
+        }.getOrDefault(InstallResult.FAILED)
     }
 
     private fun httpGet(urlString: String): String? {

@@ -3,6 +3,7 @@ package com.teletube.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,11 +11,24 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -27,25 +41,35 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.teletube.app.model.AppUpdateState
+import com.teletube.app.model.EngineUpdateState
 import com.teletube.app.model.LocalRetentionPolicy
 import com.teletube.app.model.OutputPreset
+import com.teletube.app.model.TelegramAccountRecord
 import com.teletube.app.model.TelegramAuthState
+import com.teletube.app.model.TelegramCloudChannelInfo
 import com.teletube.app.model.ThemePreference
 import com.teletube.app.ui.MainUiState
-import com.teletube.app.ui.theme.AlabasterPrimary
-import com.teletube.app.ui.theme.ObsidianCanvas
-import com.teletube.app.ui.theme.PlatinumMuted
-import com.teletube.app.ui.theme.SubtleSignalRose
+import com.teletube.app.ui.components.formatFileBytes
 
 @Composable
 fun SettingsScreen(
     uiState: MainUiState,
     telegramAuth: TelegramAuthState,
-    onSignOutTelegram: () -> Unit,
+    accounts: List<TelegramAccountRecord>,
+    activeAccountId: String,
+    cloudChannel: TelegramCloudChannelInfo?,
+    onAddAccount: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onSignOutAccount: (String) -> Unit,
+    onOpenCloudChannel: () -> Unit,
+    onReconnectCloudChannel: () -> Unit,
+    onOpenDownloadsFolder: () -> Unit,
     onAutoUploadChanged: (Boolean) -> Unit,
     onRetentionPolicyChanged: (LocalRetentionPolicy) -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
@@ -53,9 +77,17 @@ fun SettingsScreen(
     onDefaultPresetChanged: (OutputPreset) -> Unit,
     onThemeChanged: (ThemePreference) -> Unit,
     onCheckAppUpdate: () -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit,
+    onInstallReadyApk: () -> Unit,
     onUpdateExtractor: () -> Unit
 ) {
     val profile = (telegramAuth as? TelegramAuthState.Ready)?.profile
+    val onBg = MaterialTheme.colorScheme.onBackground
+    val surface = MaterialTheme.colorScheme.surface
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val primary = MaterialTheme.colorScheme.primary
+    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val accent = MaterialTheme.colorScheme.secondary
 
     Column(
         modifier = Modifier
@@ -68,70 +100,240 @@ fun SettingsScreen(
         Text(
             text = "Settings",
             style = MaterialTheme.typography.headlineSmall,
+            color = onBg,
             fontWeight = FontWeight.Bold,
             letterSpacing = (-0.5).sp
         )
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(16.dp))
 
-        // 1. Account (Sign Out returns to mandatory OTP gate)
-        SettingsSectionHeader("Account")
+        // Top Update Banner when a release update is actionable
+        when (val s = uiState.appUpdateState) {
+            is AppUpdateState.UpdateAvailable,
+            is AppUpdateState.Downloading,
+            is AppUpdateState.Verifying,
+            is AppUpdateState.ReadyToInstall,
+            is AppUpdateState.PermissionRequired -> {
+                AppUpdateStatusCard(
+                    state = s,
+                    onDownloadAndInstall = onDownloadAndInstallUpdate,
+                    onInstallReadyApk = onInstallReadyApk
+                )
+                Spacer(Modifier.height(18.dp))
+            }
+            else -> Spacer(Modifier.height(6.dp))
+        }
+
+        // 1. Multi-Account Telegram Switcher
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SettingsSectionHeader("Telegram Accounts")
+            TextButton(onClick = onAddAccount) {
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add Account", color = onBg, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = Color.White.copy(alpha = 0.04f),
+            color = surface,
+            tonalElevation = 1.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        text = profile?.displayName ?: "Telegram Account",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val displayAccounts = if (accounts.isNotEmpty()) {
+                    accounts
+                } else if (profile != null) {
+                    listOf(
+                        TelegramAccountRecord(
+                            accountId = activeAccountId,
+                            userId = profile.userId,
+                            displayName = profile.displayName,
+                            username = profile.username,
+                            maskedPhone = profile.maskedPhone
+                        )
                     )
-                    Text(
-                        text = listOfNotNull(
-                            profile?.username?.let { "@$it" },
-                            profile?.maskedPhone
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = PlatinumMuted
-                    )
+                } else {
+                    emptyList()
                 }
-                TextButton(onClick = onSignOutTelegram) {
-                    Text("Sign Out", color = SubtleSignalRose)
+
+                displayAccounts.forEachIndexed { idx, acc ->
+                    val isActive = acc.accountId == activeAccountId
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isActive) { onSwitchAccount(acc.accountId) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isActive) accent.copy(alpha = 0.22f)
+                                    else MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = acc.displayName.take(1).uppercase().ifBlank { "T" },
+                                color = if (isActive) accent else onBg,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = acc.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = onBg,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (isActive) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(
+                                        Icons.Outlined.CheckCircle,
+                                        contentDescription = "Active",
+                                        tint = accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = listOfNotNull(
+                                    acc.username?.let { "@$it" },
+                                    acc.maskedPhone.takeIf { it.isNotBlank() },
+                                    if (isActive) "Active" else "Tap to switch"
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(onClick = { onSignOutAccount(acc.accountId) }) {
+                            Text("Sign Out", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    if (idx < displayAccounts.lastIndex) {
+                        HorizontalDivider(color = onBg.copy(alpha = 0.06f))
+                    }
                 }
             }
         }
 
         Spacer(Modifier.height(24.dp))
 
-        // 2. Storage & Auto-Cleanup
-        SettingsSectionHeader("Storage")
+        // 2. TeleTube Cloud & Storage
+        SettingsSectionHeader("TeleTube Cloud & Storage")
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = surface,
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Outlined.CloudDone,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = cloudChannel?.title ?: "TeleTube Cloud",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = onBg,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                cloudChannel == null -> "Private channel · connects automatically when signed in"
+                                cloudChannel.isFallbackSavedMessages -> "Using Saved Messages fallback · tap Reconnect to retry private channel"
+                                else -> "Private channel · auto-syncing YouTube, web & Telegram downloads"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = muted
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenCloudChannel,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Channel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onReconnectCloudChannel,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reconnect")
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onOpenDownloadsFolder,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Open Downloads/TeleTube")
+        }
+        Spacer(Modifier.height(10.dp))
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Auto-upload to Saved Messages", style = MaterialTheme.typography.bodyMedium)
-                Text("Sync completed downloads privately", style = MaterialTheme.typography.bodySmall, color = PlatinumMuted)
+                Text("Auto-sync all downloads to TeleTube Cloud", style = MaterialTheme.typography.bodyMedium, color = onBg)
+                Text("Sync YouTube, web & Telegram downloads privately", style = MaterialTheme.typography.bodySmall, color = muted)
             }
             Switch(
                 checked = uiState.autoUploadToSavedMessages,
                 onCheckedChange = onAutoUploadChanged,
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = ObsidianCanvas,
-                    checkedTrackColor = AlabasterPrimary
+                    checkedThumbColor = onPrimary,
+                    checkedTrackColor = primary
                 )
             )
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         LocalRetentionPolicy.entries.forEach { policy ->
             val selected = uiState.retentionPolicy == policy
             Row(
@@ -145,37 +347,39 @@ fun SettingsScreen(
                     selected = selected,
                     onClick = { onRetentionPolicyChanged(policy) },
                     colors = RadioButtonDefaults.colors(
-                        selectedColor = AlabasterPrimary,
-                        unselectedColor = PlatinumMuted
+                        selectedColor = primary,
+                        unselectedColor = muted
                     )
                 )
                 Spacer(Modifier.width(6.dp))
                 Column {
-                    Text(policy.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    Text(policy.subtitle, style = MaterialTheme.typography.bodySmall, color = PlatinumMuted)
+                    Text(policy.title, style = MaterialTheme.typography.bodyMedium, color = onBg, fontWeight = FontWeight.Medium)
+                    Text(policy.subtitle, style = MaterialTheme.typography.bodySmall, color = muted)
                 }
             }
         }
 
-        HorizontalDivider(modifier = Modifier.padding(vertical = 20.dp), color = Color.White.copy(alpha = 0.06f))
+        HorizontalDivider(modifier = Modifier.padding(vertical = 20.dp), color = onBg.copy(alpha = 0.08f))
 
         // 3. Background Downloads
         SettingsSectionHeader("Downloads")
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Wi-Fi only", style = MaterialTheme.typography.bodyMedium)
-                Text("Pause queued background jobs on cellular", style = MaterialTheme.typography.bodySmall, color = PlatinumMuted)
+                Text("Wi-Fi only", style = MaterialTheme.typography.bodyMedium, color = onBg)
+                Text("Pause queued background jobs on cellular", style = MaterialTheme.typography.bodySmall, color = muted)
             }
             Switch(
                 checked = uiState.wifiOnlyDownloads,
                 onCheckedChange = onWifiOnlyChanged,
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = ObsidianCanvas,
-                    checkedTrackColor = AlabasterPrimary
+                    checkedThumbColor = onPrimary,
+                    checkedTrackColor = primary
                 )
             )
         }
@@ -186,14 +390,14 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Concurrent jobs", style = MaterialTheme.typography.bodyMedium)
+            Text("Concurrent jobs", style = MaterialTheme.typography.bodyMedium, color = onBg)
             Row {
                 listOf(1, 2, 3).forEach { count ->
                     val active = uiState.maxConcurrentDownloads == count
                     TextButton(onClick = { onMaxConcurrentChanged(count) }) {
                         Text(
                             "$count",
-                            color = if (active) AlabasterPrimary else PlatinumMuted,
+                            color = if (active) accent else muted,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
                         )
                     }
@@ -201,20 +405,21 @@ fun SettingsScreen(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Default quality", style = MaterialTheme.typography.bodySmall, color = muted)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(OutputPreset.AUDIO_MP3_320, OutputPreset.VIDEO_1080P, OutputPreset.VIDEO_720P).forEach { preset ->
                 val active = uiState.defaultPreset == preset
                 TextButton(onClick = { onDefaultPresetChanged(preset) }) {
                     Text(
                         preset.label,
-                        color = if (active) AlabasterPrimary else PlatinumMuted,
+                        color = if (active) accent else muted,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                     )
                 }
             }
         }
 
-        HorizontalDivider(modifier = Modifier.padding(vertical = 20.dp), color = Color.White.copy(alpha = 0.06f))
+        HorizontalDivider(modifier = Modifier.padding(vertical = 20.dp), color = onBg.copy(alpha = 0.08f))
 
         // 4. Appearance & Updates
         SettingsSectionHeader("Appearance")
@@ -224,24 +429,209 @@ fun SettingsScreen(
                 TextButton(onClick = { onThemeChanged(pref) }) {
                     Text(
                         pref.label,
-                        color = if (active) AlabasterPrimary else PlatinumMuted,
+                        color = if (active) accent else muted,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
+        val isUpdateBusy = uiState.appUpdateState is AppUpdateState.Checking ||
+            uiState.appUpdateState is AppUpdateState.Downloading ||
+            uiState.appUpdateState is AppUpdateState.Verifying
+
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = onUpdateExtractor, shape = RoundedCornerShape(12.dp)) {
-                Text("Update Engine", color = AlabasterPrimary)
+                Text(
+                    if (uiState.engineUpdateState == EngineUpdateState.UPDATING) "Updating…" else "Update Engine"
+                )
             }
-            OutlinedButton(onClick = onCheckAppUpdate, shape = RoundedCornerShape(12.dp)) {
-                Text("Check Update", color = AlabasterPrimary)
+            OutlinedButton(
+                onClick = onCheckAppUpdate,
+                enabled = !isUpdateBusy,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(if (uiState.appUpdateState is AppUpdateState.Checking) "Checking…" else "Check Update")
             }
         }
 
-        Spacer(Modifier.height(104.dp))
+        if (!uiState.engineUpdateMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(uiState.engineUpdateMessage, style = MaterialTheme.typography.labelSmall, color = muted)
+        }
+
+        Spacer(Modifier.height(8.dp))
+        when (val s = uiState.appUpdateState) {
+            is AppUpdateState.Idle -> Unit
+            is AppUpdateState.NotConfigured -> Text(
+                "No update feed configured for this build.",
+                style = MaterialTheme.typography.labelSmall,
+                color = muted
+            )
+            is AppUpdateState.Checking -> Text(
+                "Checking for updates…",
+                style = MaterialTheme.typography.labelSmall,
+                color = muted
+            )
+            is AppUpdateState.UpToDate -> Text(
+                "Up to date (v${s.currentVersion})",
+                style = MaterialTheme.typography.labelSmall,
+                color = accent
+            )
+            is AppUpdateState.Error -> Text(
+                "${s.message} Tap Check Update to retry.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error
+            )
+            is AppUpdateState.UpdateAvailable,
+            is AppUpdateState.Downloading,
+            is AppUpdateState.Verifying,
+            is AppUpdateState.ReadyToInstall,
+            is AppUpdateState.PermissionRequired -> AppUpdateStatusCard(
+                state = s,
+                onDownloadAndInstall = onDownloadAndInstallUpdate,
+                onInstallReadyApk = onInstallReadyApk
+            )
+        }
+
+        Spacer(Modifier.height(112.dp))
+    }
+}
+
+@Composable
+private fun AppUpdateStatusCard(
+    state: AppUpdateState,
+    onDownloadAndInstall: () -> Unit,
+    onInstallReadyApk: () -> Unit
+) {
+    val onBg = MaterialTheme.colorScheme.onBackground
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val accent = MaterialTheme.colorScheme.secondary
+    val surface = MaterialTheme.colorScheme.surface
+
+    val info = when (state) {
+        is AppUpdateState.UpdateAvailable -> state.info
+        is AppUpdateState.Downloading -> state.info
+        is AppUpdateState.Verifying -> state.info
+        is AppUpdateState.ReadyToInstall -> state.info
+        is AppUpdateState.PermissionRequired -> state.info
+        else -> return
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = surface,
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.SystemUpdate, null, tint = accent, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "TeleTube v${info.versionName} available",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = onBg,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            info.abi,
+                            info.sizeBytes.takeIf { it > 0L }?.let { formatFileBytes(it) }
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = muted
+                    )
+                }
+            }
+
+            if (info.changelog.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = info.changelog,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            when (state) {
+                is AppUpdateState.UpdateAvailable -> {
+                    Button(
+                        onClick = onDownloadAndInstall,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Download & Install")
+                    }
+                }
+                is AppUpdateState.Downloading -> {
+                    LinearProgressIndicator(
+                        progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = accent,
+                        trackColor = onBg.copy(alpha = 0.08f)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    val sizeLine = if (state.totalBytes > 0L) {
+                        "${formatFileBytes(state.bytesDownloaded)} / ${formatFileBytes(state.totalBytes)}"
+                    } else {
+                        formatFileBytes(state.bytesDownloaded)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Downloading APK · $sizeLine", style = MaterialTheme.typography.labelSmall, color = muted)
+                        Text("${state.progressPercent.toInt()}%", style = MaterialTheme.typography.labelSmall, color = onBg, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                is AppUpdateState.Verifying -> {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = accent,
+                        trackColor = onBg.copy(alpha = 0.08f)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("Verifying SHA-256 checksum…", style = MaterialTheme.typography.labelSmall, color = muted)
+                }
+                is AppUpdateState.ReadyToInstall -> {
+                    Button(
+                        onClick = onInstallReadyApk,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Install Update")
+                    }
+                }
+                is AppUpdateState.PermissionRequired -> {
+                    Text(
+                        "Allow \"Install unknown apps\" for TeleTube, then tap below to finish installing.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = onInstallReadyApk,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Allow & Install")
+                    }
+                }
+                else -> Unit
+            }
+        }
     }
 }
 
@@ -251,7 +641,7 @@ private fun SettingsSectionHeader(text: String) {
         text = text,
         style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.SemiBold,
-        color = PlatinumMuted,
-        modifier = Modifier.padding(bottom = 10.dp)
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(bottom = 8.dp)
     )
 }

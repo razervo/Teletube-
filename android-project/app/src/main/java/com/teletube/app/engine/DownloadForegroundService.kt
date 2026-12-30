@@ -97,7 +97,9 @@ class DownloadForegroundService : Service() {
                 else -> "Downloading ${active.size} items"
             }
             val avgProgress = if (active.isEmpty()) 100 else active.map { it.progressPercent }.average().toInt()
-            val text = lead?.statusLine ?: "All downloads finished."
+            val text = lead?.let {
+                if (it.bytesPerSec > 0L) "${it.statusLine} · ${it.bytesPerSec / 1024L} KB/s" else it.statusLine
+            } ?: "All downloads finished."
 
             val openIntent = PendingIntent.getActivity(
                 context,

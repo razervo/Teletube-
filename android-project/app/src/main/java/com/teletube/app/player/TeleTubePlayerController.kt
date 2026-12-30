@@ -9,7 +9,6 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaController
@@ -17,6 +16,7 @@ import androidx.media3.session.SessionToken
 import com.teletube.app.model.LibraryEntry
 import com.teletube.app.model.PlaybackUiState
 import com.teletube.app.model.RepeatModeState
+import com.teletube.app.ui.theme.accentColorHexForKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,10 +30,11 @@ import java.io.File
 
 /**
  * Unified Media3 controller supporting:
- * - Local files (Downloads/TeleTube)
+ * - Local files & Scoped Storage content:// URIs (Downloads/TeleTube)
  * - Direct online preview streams (YouTube HTTP streams before downloading)
  * - Telegram MP3/video streaming via TdLibStreamDataSource (partial-byte seeking, zero wait)
- * - Full queue management including drag-and-drop queue reordering
+ * - Artwork metadata, accent tinting, fullscreen video & Picture-in-Picture flags
+ * - Full queue management including long-press drag-and-drop reordering
  */
 @OptIn(UnstableApi::class)
 class TeleTubePlayerController(context: Context) {
@@ -101,7 +102,7 @@ class TeleTubePlayerController(context: Context) {
                         )
                     }
                 }
-                delay(400L)
+                delay(350L)
             }
         }
     }
@@ -112,8 +113,8 @@ class TeleTubePlayerController(context: Context) {
         isOnlinePreview: Boolean = false
     ) {
         val uri = when {
-            item.file?.exists() == true -> android.net.Uri.fromFile(item.file)
             item.contentUri != null -> item.contentUri
+            item.file?.exists() == true -> android.net.Uri.fromFile(item.file)
             item.telegramRecord?.cachedLocalPath?.let { File(it).exists() } == true ->
                 android.net.Uri.fromFile(File(item.telegramRecord.cachedLocalPath!!))
             item.telegramRecord != null -> TdLibStreamDataSource.buildUri(item.telegramRecord.fileId)
@@ -124,30 +125,45 @@ class TeleTubePlayerController(context: Context) {
             }
         }
 
-        val idx = queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+        val normalizedQueue = if (queue.any { it.id == item.id }) queue else listOf(item) + queue
+        val idx = normalizedQueue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
         val streamingCloud = uri.scheme == TdLibStreamDataSource.SCHEME || isOnlinePreview
+        val cleanTitle = item.name.substringBeforeLast('.')
+        val accentHex = accentColorHexForKey(cleanTitle)
 
         _state.update {
             it.copy(
                 currentItem = item,
-                queue = queue,
+                queue = normalizedQueue,
                 currentIndex = idx,
                 isOnlinePreview = isOnlinePreview,
                 streamingFromCloud = streamingCloud,
+                artworkUrl = item.thumbnailUrl,
+                accentColorHex = accentHex,
+                isFullscreenVideo = if (!item.isVideo) false else it.isFullscreenVideo,
                 errorMessage = null,
                 positionMs = 0L
             )
         }
 
+        val metadataBuilder = MediaMetadata.Builder()
+            .setTitle(cleanTitle)
+            .setArtist(
+                when {
+                    !item.sourceChannelTitle.isNullOrBlank() -> item.sourceChannelTitle
+                    isOnlinePreview -> "Online preview"
+                    streamingCloud -> "Telegram Saved Messages"
+                    else -> "TeleTube Library"
+                }
+            )
+        if (!item.thumbnailUrl.isNullOrBlank()) {
+            runCatching { metadataBuilder.setArtworkUri(android.net.Uri.parse(item.thumbnailUrl)) }
+        }
+
         val mediaItem = MediaItem.Builder()
             .setUri(uri)
             .setMediaId(item.id)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(item.name.substringBeforeLast('.'))
-                    .setArtist(if (streamingCloud) "Streaming online" else "TeleTube Library")
-                    .build()
-            )
+            .setMediaMetadata(metadataBuilder.build())
             .build()
 
         player.setMediaItem(mediaItem)
@@ -159,6 +175,21 @@ class TeleTubePlayerController(context: Context) {
         _state.update { cur ->
             if (cur.queue.any { it.id == item.id }) cur
             else cur.copy(queue = cur.queue + item)
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        _state.update { cur ->
+            if (index !in cur.queue.indices) return@update cur
+            val mutable = cur.queue.toMutableList()
+            val removed = mutable.removeAt(index)
+            val newIndex = when {
+                mutable.isEmpty() -> -1
+                removed.id == cur.currentItem?.id -> cur.currentIndex.coerceIn(0, mutable.lastIndex)
+                index < cur.currentIndex -> (cur.currentIndex - 1).coerceAtLeast(0)
+                else -> cur.currentIndex
+            }
+            cur.copy(queue = mutable, currentIndex = newIndex)
         }
     }
 
@@ -180,12 +211,15 @@ class TeleTubePlayerController(context: Context) {
     }
 
     fun seekTo(positionMs: Long) {
-        player.seekTo(positionMs.coerceAtLeast(0L))
-        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val clamped = positionMs.coerceAtLeast(0L)
+        player.seekTo(clamped)
+        _state.update { it.copy(positionMs = clamped) }
     }
 
     fun skipBy(deltaMs: Long) {
-        val next = (player.currentPosition + deltaMs).coerceIn(0L, player.duration.coerceAtLeast(0L))
+        val dur = player.duration.coerceAtLeast(0L)
+        val raw = player.currentPosition + deltaMs
+        val next = if (dur > 0L) raw.coerceIn(0L, dur) else raw.coerceAtLeast(0L)
         seekTo(next)
     }
 
@@ -229,6 +263,18 @@ class TeleTubePlayerController(context: Context) {
     fun setPlaybackSpeed(speed: Float) {
         player.setPlaybackSpeed(speed)
         _state.update { it.copy(playbackSpeed = speed) }
+    }
+
+    fun setFullscreen(fullscreen: Boolean) {
+        _state.update { it.copy(isFullscreenVideo = fullscreen) }
+    }
+
+    fun setInPipMode(inPip: Boolean) {
+        _state.update { it.copy(inPipMode = inPip) }
+    }
+
+    fun clearError() {
+        _state.update { it.copy(errorMessage = null) }
     }
 
     private fun handleTrackEnded() {

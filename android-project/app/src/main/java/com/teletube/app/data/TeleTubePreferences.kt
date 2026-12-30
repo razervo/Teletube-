@@ -5,10 +5,14 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.teletube.app.model.CustomPlaylist
+import com.teletube.app.model.DownloadJob
+import com.teletube.app.model.DownloadJobSource
+import com.teletube.app.model.DownloadJobStatus
 import com.teletube.app.model.FolderSortMode
 import com.teletube.app.model.LocalRetentionPolicy
 import com.teletube.app.model.MediaFolder
 import com.teletube.app.model.OutputPreset
+import com.teletube.app.model.TelegramAccountRecord
 import com.teletube.app.model.TelegramIndexRecord
 import com.teletube.app.model.ThemePreference
 import org.json.JSONArray
@@ -43,22 +47,94 @@ class TeleTubePreferences(context: Context) {
     private val foldersFile: File = File(appContext.filesDir, "media_folders.json")
     private val playlistsFile: File = File(appContext.filesDir, "custom_playlists.json")
     private val itemMetaFile: File = File(appContext.filesDir, "media_item_meta.json")
+    private val downloadHistoryFile: File = File(appContext.filesDir, "download_history.json")
+    private val accountsFile: File = File(appContext.filesDir, "telegram_accounts.json")
 
-    fun getOrCreateTdLibDbKey(): ByteArray {
-        val existing = securePrefs.getString(KEY_TDLIB_DB_KEY, null)
+    // --- Per-Account Encrypted TDLib Database Keys ---
+
+    fun getOrCreateTdLibDbKey(accountId: String = DEFAULT_ACCOUNT_ID): ByteArray {
+        val keyName = if (accountId == DEFAULT_ACCOUNT_ID) KEY_TDLIB_DB_KEY else "${KEY_TDLIB_DB_KEY}_$accountId"
+        val existing = securePrefs.getString(keyName, null)
         if (!existing.isNullOrBlank()) {
             return runCatching { Base64.getDecoder().decode(existing) }
-                .getOrElse { generateAndSaveKey() }
+                .getOrElse { generateAndSaveKey(keyName) }
         }
-        return generateAndSaveKey()
+        return generateAndSaveKey(keyName)
     }
 
-    private fun generateAndSaveKey(): ByteArray {
+    fun removeTdLibDbKey(accountId: String) {
+        val keyName = if (accountId == DEFAULT_ACCOUNT_ID) KEY_TDLIB_DB_KEY else "${KEY_TDLIB_DB_KEY}_$accountId"
+        securePrefs.edit().remove(keyName).apply()
+    }
+
+    private fun generateAndSaveKey(keyName: String): ByteArray {
         val key = ByteArray(32)
         SecureRandom().nextBytes(key)
-        securePrefs.edit().putString(KEY_TDLIB_DB_KEY, Base64.getEncoder().encodeToString(key)).apply()
+        securePrefs.edit().putString(keyName, Base64.getEncoder().encodeToString(key)).apply()
         return key
     }
+
+    // --- Multi-Account Telegram Registry ---
+
+    fun getActiveAccountId(): String =
+        prefs.getString(KEY_ACTIVE_ACCOUNT_ID, DEFAULT_ACCOUNT_ID)?.takeIf { it.isNotBlank() } ?: DEFAULT_ACCOUNT_ID
+
+    fun setActiveAccountId(accountId: String) {
+        prefs.edit().putString(KEY_ACTIVE_ACCOUNT_ID, accountId).apply()
+    }
+
+    fun getAccounts(): List<TelegramAccountRecord> {
+        if (!accountsFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(accountsFile.readText())
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("accountId")
+                    if (id.isBlank()) continue
+                    add(
+                        TelegramAccountRecord(
+                            accountId = id,
+                            userId = o.optLong("userId"),
+                            displayName = o.optString("displayName", "Telegram User"),
+                            username = o.optString("username").takeIf { it.isNotBlank() },
+                            maskedPhone = o.optString("maskedPhone"),
+                            addedAt = o.optLong("addedAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun upsertAccount(account: TelegramAccountRecord) {
+        val list = getAccounts().toMutableList()
+        val idx = list.indexOfFirst { it.accountId == account.accountId || (account.userId != 0L && it.userId == account.userId) }
+        if (idx >= 0) list[idx] = account else list.add(account)
+        saveAccounts(list)
+    }
+
+    fun removeAccount(accountId: String) {
+        saveAccounts(getAccounts().filterNot { it.accountId == accountId })
+    }
+
+    private fun saveAccounts(accounts: List<TelegramAccountRecord>) {
+        val arr = JSONArray()
+        accounts.forEach { a ->
+            arr.put(
+                JSONObject()
+                    .put("accountId", a.accountId)
+                    .put("userId", a.userId)
+                    .put("displayName", a.displayName)
+                    .put("username", a.username ?: "")
+                    .put("maskedPhone", a.maskedPhone)
+                    .put("addedAt", a.addedAt)
+            )
+        }
+        atomicWrite(accountsFile, arr.toString())
+    }
+
+    // --- Core Settings ---
 
     fun getThemePreference(): ThemePreference {
         val raw = prefs.getString(KEY_THEME, ThemePreference.DARK.name)
@@ -78,10 +154,31 @@ class TeleTubePreferences(context: Context) {
     }
 
     fun getAutoUploadToSavedMessages(): Boolean =
-        prefs.getBoolean(KEY_AUTO_UPLOAD, false)
+        prefs.getBoolean(KEY_AUTO_UPLOAD, true)
 
     fun setAutoUploadToSavedMessages(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_UPLOAD, enabled).apply()
+    }
+
+    fun getCloudChannelId(accountId: String = getActiveAccountId()): Long =
+        prefs.getLong("${KEY_CLOUD_CHANNEL_ID}_$accountId", 0L)
+
+    fun setCloudChannel(accountId: String, chatId: Long, title: String) {
+        prefs.edit()
+            .putLong("${KEY_CLOUD_CHANNEL_ID}_$accountId", chatId)
+            .putString("${KEY_CLOUD_CHANNEL_TITLE}_$accountId", title)
+            .apply()
+    }
+
+    fun getCloudChannelTitle(accountId: String = getActiveAccountId()): String =
+        prefs.getString("${KEY_CLOUD_CHANNEL_TITLE}_$accountId", null)?.takeIf { it.isNotBlank() }
+            ?: "TeleTube Cloud"
+
+    fun clearCloudChannel(accountId: String) {
+        prefs.edit()
+            .remove("${KEY_CLOUD_CHANNEL_ID}_$accountId")
+            .remove("${KEY_CLOUD_CHANNEL_TITLE}_$accountId")
+            .apply()
     }
 
     fun getRetentionPolicy(): LocalRetentionPolicy {
@@ -107,6 +204,103 @@ class TeleTubePreferences(context: Context) {
 
     fun setMaxConcurrentDownloads(count: Int) {
         prefs.edit().putInt(KEY_MAX_CONCURRENT, count.coerceIn(1, 3)).apply()
+    }
+
+    // --- Persistent Download Queue & Storage Link History ---
+
+    fun getDownloadHistory(): List<DownloadJob> {
+        if (!downloadHistoryFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(downloadHistoryFile.readText())
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    if (id.isBlank()) continue
+                    val source = runCatching {
+                        DownloadJobSource.valueOf(o.optString("source", DownloadJobSource.YOUTUBE_LINK.name))
+                    }.getOrDefault(DownloadJobSource.YOUTUBE_LINK)
+                    val savedStatus = runCatching {
+                        DownloadJobStatus.valueOf(o.optString("status", DownloadJobStatus.COMPLETED.name))
+                    }.getOrDefault(DownloadJobStatus.COMPLETED)
+                    val effectiveStatus = when (savedStatus) {
+                        DownloadJobStatus.RUNNING, DownloadJobStatus.VERIFYING, DownloadJobStatus.QUEUED ->
+                            DownloadJobStatus.PAUSED
+                        else -> savedStatus
+                    }
+                    add(
+                        DownloadJob(
+                            id = id,
+                            source = source,
+                            title = o.optString("title", "Media"),
+                            urlOrRef = o.optString("urlOrRef"),
+                            isVideo = o.optBoolean("isVideo", false),
+                            preset = OutputPreset.byId(o.optString("presetId")),
+                            targetFolderId = o.optString("targetFolderId").takeIf { it.isNotBlank() },
+                            targetPlaylistId = o.optString("targetPlaylistId").takeIf { it.isNotBlank() },
+                            telegramChatId = o.optLong("telegramChatId", 0L).takeIf { it != 0L },
+                            telegramMessageId = o.optLong("telegramMessageId", 0L).takeIf { it != 0L },
+                            telegramFileId = o.optInt("telegramFileId", 0).takeIf { it != 0 },
+                            cloudChannelTitle = o.optString("cloudChannelTitle").takeIf { it.isNotBlank() },
+                            localFilePath = o.optString("localFilePath").takeIf { it.isNotBlank() },
+                            contentUri = o.optString("contentUri").takeIf { it.isNotBlank() },
+                            displayPath = o.optString("displayPath").takeIf { it.isNotBlank() },
+                            mimeType = o.optString("mimeType").takeIf { it.isNotBlank() },
+                            fileName = o.optString("fileName").takeIf { it.isNotBlank() },
+                            thumbnailUrl = o.optString("thumbnailUrl").takeIf { it.isNotBlank() },
+                            progressPercent = o.optDouble("progressPercent", 0.0).toFloat(),
+                            bytesDownloaded = o.optLong("bytesDownloaded", 0L),
+                            totalBytes = o.optLong("totalBytes", 0L),
+                            statusLine = if (effectiveStatus == DownloadJobStatus.PAUSED && savedStatus != DownloadJobStatus.PAUSED) {
+                                "Interrupted · Tap Retry"
+                            } else {
+                                o.optString("statusLine", effectiveStatus.label)
+                            },
+                            status = effectiveStatus,
+                            errorMessage = o.optString("errorMessage").takeIf { it.isNotBlank() },
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                            completedAt = o.optLong("completedAt", 0L).takeIf { it > 0L }
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveDownloadHistory(jobs: List<DownloadJob>) {
+        val arr = JSONArray()
+        jobs.take(60).forEach { j ->
+            arr.put(
+                JSONObject()
+                    .put("id", j.id)
+                    .put("source", j.source.name)
+                    .put("title", j.title)
+                    .put("urlOrRef", j.urlOrRef)
+                    .put("isVideo", j.isVideo)
+                    .put("presetId", j.preset.id)
+                    .put("targetFolderId", j.targetFolderId ?: "")
+                    .put("targetPlaylistId", j.targetPlaylistId ?: "")
+                    .put("telegramChatId", j.telegramChatId ?: 0L)
+                    .put("telegramMessageId", j.telegramMessageId ?: 0L)
+                    .put("telegramFileId", j.telegramFileId ?: 0)
+                    .put("cloudChannelTitle", j.cloudChannelTitle ?: "")
+                    .put("localFilePath", j.localFilePath ?: "")
+                    .put("contentUri", j.contentUri ?: "")
+                    .put("displayPath", j.displayPath ?: "")
+                    .put("mimeType", j.mimeType ?: "")
+                    .put("fileName", j.fileName ?: "")
+                    .put("thumbnailUrl", j.thumbnailUrl ?: "")
+                    .put("progressPercent", j.progressPercent.toDouble())
+                    .put("bytesDownloaded", j.bytesDownloaded)
+                    .put("totalBytes", j.totalBytes)
+                    .put("statusLine", j.statusLine)
+                    .put("status", j.status.name)
+                    .put("errorMessage", j.errorMessage ?: "")
+                    .put("createdAt", j.createdAt)
+                    .put("completedAt", j.completedAt ?: 0L)
+            )
+        }
+        atomicWrite(downloadHistoryFile, arr.toString())
     }
 
     // --- Telegram Saved Messages / Drive Index ---
@@ -141,7 +335,8 @@ class TeleTubePreferences(context: Context) {
                             durationSeconds = o.optLong("durationSeconds", -1L).takeIf { it > 0 },
                             folderId = o.optString("folderId").takeIf { it.isNotBlank() },
                             tags = tags,
-                            cachedLocalPath = o.optString("cachedLocalPath").takeIf { it.isNotBlank() }
+                            cachedLocalPath = o.optString("cachedLocalPath").takeIf { it.isNotBlank() },
+                            accountId = o.optString("accountId").takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -184,6 +379,7 @@ class TeleTubePreferences(context: Context) {
                     .put("folderId", r.folderId ?: "")
                     .put("tags", JSONArray(r.tags))
                     .put("cachedLocalPath", r.cachedLocalPath ?: "")
+                    .put("accountId", r.accountId ?: "")
             )
         }
         atomicWrite(indexFile, arr.toString())
@@ -353,16 +549,24 @@ class TeleTubePreferences(context: Context) {
     }
 
     private fun atomicWrite(target: File, content: String) {
+        target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, "${target.name}.tmp")
         tmp.writeText(content)
-        tmp.renameTo(target)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content)
+            tmp.delete()
+        }
     }
 
     companion object {
+        const val DEFAULT_ACCOUNT_ID = "default"
+        private const val KEY_ACTIVE_ACCOUNT_ID = "active_tg_account_id"
         private const val KEY_TDLIB_DB_KEY = "tdlib_db_key"
         private const val KEY_THEME = "theme_pref"
         private const val KEY_DEFAULT_PRESET = "default_preset"
         private const val KEY_AUTO_UPLOAD = "auto_upload_saved_messages"
+        private const val KEY_CLOUD_CHANNEL_ID = "cloud_channel_id"
+        private const val KEY_CLOUD_CHANNEL_TITLE = "cloud_channel_title"
         private const val KEY_RETENTION_POLICY = "retention_policy"
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_MAX_CONCURRENT = "max_concurrent_downloads"

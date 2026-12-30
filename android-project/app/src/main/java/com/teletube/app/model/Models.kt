@@ -125,7 +125,8 @@ enum class SearchTab(val label: String) {
 
 enum class TelegramSearchScope(val label: String) {
     MY_CHATS_AND_SAVED("My Chats & Saved"),
-    GLOBAL("Global")
+    GLOBAL("Global"),
+    PUBLIC_CHANNELS("Public Channels")
 }
 
 enum class TelegramMediaFilter(val label: String) {
@@ -151,6 +152,30 @@ data class TelegramUserProfile(
     val displayName: String,
     val username: String?,
     val maskedPhone: String
+)
+
+data class TelegramAccountRecord(
+    val accountId: String,
+    val userId: Long,
+    val displayName: String,
+    val username: String? = null,
+    val maskedPhone: String = "",
+    val addedAt: Long = System.currentTimeMillis()
+)
+
+data class TelegramCloudChannelInfo(
+    val chatId: Long,
+    val title: String,
+    val isFallbackSavedMessages: Boolean = false
+)
+
+data class TelegramSearchState(
+    val isLoading: Boolean = false,
+    val chatsLoaded: Boolean = false,
+    val publicChannelsScanned: Int = 0,
+    val statusNote: String? = null,
+    val errorMessage: String? = null,
+    val results: List<TelegramMediaResult> = emptyList()
 )
 
 sealed interface TelegramAuthState {
@@ -184,7 +209,8 @@ data class TelegramIndexRecord(
     val durationSeconds: Long? = null,
     val folderId: String? = null,
     val tags: List<String> = emptyList(),
-    val cachedLocalPath: String? = null
+    val cachedLocalPath: String? = null,
+    val accountId: String? = null
 )
 
 data class TelegramMediaResult(
@@ -204,6 +230,7 @@ data class TelegramMediaResult(
     val sizeBytes: Long,
     val dateEpochSeconds: Long,
     val isInSavedMessages: Boolean,
+    val isPublicChannel: Boolean = false,
     val alreadyInLibrary: Boolean = false
 )
 
@@ -268,7 +295,7 @@ data class MediaPreview(
 )
 
 enum class DownloadJobSource(val label: String) {
-    YOUTUBE_LINK("YouTube / Link"),
+    YOUTUBE_LINK("Web / YouTube"),
     TELEGRAM_MEDIA("Telegram"),
     TELEGRAM_UPLOAD("Saved Messages Sync")
 }
@@ -296,17 +323,25 @@ data class DownloadJob(
     val telegramChatId: Long? = null,
     val telegramMessageId: Long? = null,
     val telegramFileId: Int? = null,
+    val cloudChannelTitle: String? = null,
     val localFilePath: String? = null,
+    val contentUri: String? = null,
+    val displayPath: String? = null,
+    val mimeType: String? = null,
+    val fileName: String? = null,
+    val thumbnailUrl: String? = null,
     val useAria2c: Boolean = true,
     val spotifyTrack: SpotifyTrack? = null,
     val progressPercent: Float = 0f,
     val bytesDownloaded: Long = 0L,
     val totalBytes: Long = 0L,
+    val bytesPerSec: Long = 0L,
     val etaSeconds: Long = -1L,
     val statusLine: String = "Waiting in queue...",
     val status: DownloadJobStatus = DownloadJobStatus.QUEUED,
     val errorMessage: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val completedAt: Long? = null
 )
 
 data class MediaFolder(
@@ -344,6 +379,15 @@ sealed interface AppUpdateState {
     data object Checking : AppUpdateState
     data class UpToDate(val currentVersion: String) : AppUpdateState
     data class UpdateAvailable(val info: AppUpdateInfo) : AppUpdateState
+    data class Downloading(
+        val info: AppUpdateInfo,
+        val progressPercent: Float,
+        val bytesDownloaded: Long,
+        val totalBytes: Long
+    ) : AppUpdateState
+    data class Verifying(val info: AppUpdateInfo) : AppUpdateState
+    data class ReadyToInstall(val info: AppUpdateInfo, val apkPath: String) : AppUpdateState
+    data class PermissionRequired(val info: AppUpdateInfo, val apkPath: String) : AppUpdateState
     data class Error(val message: String) : AppUpdateState
 }
 
@@ -366,6 +410,9 @@ sealed interface LibraryEntry {
         val folderId: String? = null,
         val telegramRecord: TelegramIndexRecord? = null,
         val remoteStreamUrl: String? = null,
+        val thumbnailUrl: String? = null,
+        val displayPath: String? = null,
+        val sourceChannelTitle: String? = null,
         val isCloudOnly: Boolean = false,
         val isCachedLocally: Boolean = false
     ) : LibraryEntry {
@@ -392,6 +439,10 @@ data class PlaybackUiState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
     val streamingFromCloud: Boolean = false,
+    val artworkUrl: String? = null,
+    val accentColorHex: Long = 0xFF1E3A5F,
+    val isFullscreenVideo: Boolean = false,
+    val inPipMode: Boolean = false,
     val errorMessage: String? = null
 )
 

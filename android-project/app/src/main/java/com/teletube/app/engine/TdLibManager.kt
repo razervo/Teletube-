@@ -1,14 +1,18 @@
 package com.teletube.app.engine
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import com.teletube.app.BuildConfig
 import com.teletube.app.data.TeleTubePreferences
+import com.teletube.app.model.TelegramAccountRecord
 import com.teletube.app.model.TelegramAuthState
+import com.teletube.app.model.TelegramCloudChannelInfo
 import com.teletube.app.model.TelegramIndexRecord
 import com.teletube.app.model.TelegramMediaFilter
 import com.teletube.app.model.TelegramMediaResult
-import com.teletube.app.model.TelegramSearchScope
+import com.teletube.app.model.TelegramSearchState
 import com.teletube.app.model.TelegramUserProfile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -20,18 +24,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * TDLib (MTProto) client for TeleTube:
- * - Zero Bot API setup: users sign in exclusively with Phone Number + OTP (+ optional 2FA password).
- * - Uses developer-level TELEGRAM_API_ID / TELEGRAM_API_HASH injected at build time.
- * - Searches MP3/Audio and Video across Saved Messages, personal chats/channels, and global Telegram.
+ * Multi-account TDLib (MTProto) client for TeleTube:
+ * - Supports multiple isolated Telegram sessions (unique DB/files/key per account) with OTP login.
+ * - Preloads joined chats once after login and discovers public Telegram channels matching the query.
+ * - Surfaces transparent search status & error notices instead of silently returning empty lists.
  * - Streams files via partial byte downloads and uploads up to 2 GB directly to Saved Messages.
  */
 object TdLibManager {
@@ -39,52 +45,161 @@ object TdLibManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
-    private var client: Client? = null
-
-    @Volatile
     private var appContext: Context? = null
 
     @Volatile
     private var prefs: TeleTubePreferences? = null
 
+    private val clients = ConcurrentHashMap<String, Client>()
+    private val accountAuthStates = ConcurrentHashMap<String, TelegramAuthState>()
+    private val accountUserIds = ConcurrentHashMap<String, Long>()
+    private val chatsLoadedAccounts = ConcurrentHashMap<String, Boolean>()
+
     @Volatile
-    private var myUserId: Long = 0L
+    private var activeAccountId: String = TeleTubePreferences.DEFAULT_ACCOUNT_ID
+
+    @Volatile
+    private var pendingAddAccountId: String? = null
 
     private val _authState = MutableStateFlow<TelegramAuthState>(TelegramAuthState.Initializing)
     val authState: StateFlow<TelegramAuthState> = _authState.asStateFlow()
 
+    private val _accounts = MutableStateFlow<List<TelegramAccountRecord>>(emptyList())
+    val accounts: StateFlow<List<TelegramAccountRecord>> = _accounts.asStateFlow()
+
+    private val _activeAccountIdFlow = MutableStateFlow(TeleTubePreferences.DEFAULT_ACCOUNT_ID)
+    val activeAccountIdFlow: StateFlow<String> = _activeAccountIdFlow.asStateFlow()
+
+    private val _isAddingAccount = MutableStateFlow(false)
+    val isAddingAccount: StateFlow<Boolean> = _isAddingAccount.asStateFlow()
+
+    private val _cloudChannel = MutableStateFlow<TelegramCloudChannelInfo?>(null)
+    val cloudChannel: StateFlow<TelegramCloudChannelInfo?> = _cloudChannel.asStateFlow()
+
     private val fileProgressListeners = ConcurrentHashMap<Int, (Long, Long, String?) -> Unit>()
     private val pendingUploads = ConcurrentHashMap<Long, CompletableDeferred<TdApi.Message>>()
-    private val chatTitleCache = ConcurrentHashMap<Long, String>()
+    private val chatTitleCache = ConcurrentHashMap<Long, Pair<String, Boolean>>()
+
+    const val CLOUD_CHANNEL_NAME = "TeleTube Cloud"
 
     fun isBuildConfigured(): Boolean =
         BuildConfig.TELEGRAM_API_ID > 0 && BuildConfig.TELEGRAM_API_HASH.isNotBlank()
 
     fun initialize(context: Context) {
-        if (client != null) return
-        appContext = context.applicationContext
-        prefs = TeleTubePreferences(context.applicationContext)
+        if (appContext == null) {
+            appContext = context.applicationContext
+            prefs = TeleTubePreferences(context.applicationContext)
+            activeAccountId = prefs?.getActiveAccountId() ?: TeleTubePreferences.DEFAULT_ACCOUNT_ID
+            _activeAccountIdFlow.value = activeAccountId
+            _accounts.value = prefs?.getAccounts().orEmpty()
+        }
 
         if (!isBuildConfigured()) {
             _authState.value = TelegramAuthState.UnconfiguredBuild
             return
         }
 
-        client = Client.create(
-            { obj -> handleUpdate(obj) },
+        ensureClient(activeAccountId)
+        // Warm any additional saved accounts lazily only when switched to, keeping RAM calm.
+    }
+
+    private fun currentFocusedAccountId(): String = pendingAddAccountId ?: activeAccountId
+
+    private fun dbDirFor(ctx: Context, accountId: String): File =
+        if (accountId == TeleTubePreferences.DEFAULT_ACCOUNT_ID) {
+            File(ctx.filesDir, "tdlib_db")
+        } else {
+            File(ctx.filesDir, "tdlib_accounts/$accountId/db")
+        }.apply { mkdirs() }
+
+    private fun filesDirFor(ctx: Context, accountId: String): File =
+        if (accountId == TeleTubePreferences.DEFAULT_ACCOUNT_ID) {
+            File(ctx.cacheDir, "tdlib_files")
+        } else {
+            File(ctx.cacheDir, "tdlib_accounts/$accountId/files")
+        }.apply { mkdirs() }
+
+    private fun ensureClient(accountId: String): Client? {
+        val ctx = appContext ?: return null
+        if (!isBuildConfigured()) {
+            _authState.value = TelegramAuthState.UnconfiguredBuild
+            return null
+        }
+        clients[accountId]?.let { existing ->
+            accountAuthStates[accountId]?.let { state ->
+                if (accountId == currentFocusedAccountId()) _authState.value = state
+            }
+            return existing
+        }
+
+        accountAuthStates[accountId] = TelegramAuthState.Initializing
+        if (accountId == currentFocusedAccountId()) {
+            _authState.value = TelegramAuthState.Initializing
+        }
+
+        val created = Client.create(
+            { obj -> handleUpdate(accountId, obj) },
             { err ->
-                _authState.value = TelegramAuthState.Error(
+                val errState = TelegramAuthState.Error(
                     err.message ?: "Unexpected Telegram client error."
                 )
+                accountAuthStates[accountId] = errState
+                if (accountId == currentFocusedAccountId()) _authState.value = errState
             },
             { _ -> }
         )
+        clients[accountId] = created
+        return created
     }
 
-    private fun handleUpdate(obj: TdApi.Object) {
+    fun startAddAccount() {
+        val newId = "acc_${UUID.randomUUID().toString().take(8)}"
+        pendingAddAccountId = newId
+        _isAddingAccount.value = true
+        ensureClient(newId)
+    }
+
+    fun cancelAddAccount() {
+        val pending = pendingAddAccountId ?: return
+        pendingAddAccountId = null
+        _isAddingAccount.value = false
+        if (accountAuthStates[pending] !is TelegramAuthState.Ready) {
+            clients.remove(pending)?.send(TdApi.Close()) { }
+            accountAuthStates.remove(pending)
+            appContext?.let { ctx ->
+                dbDirFor(ctx, pending).deleteRecursively()
+                filesDirFor(ctx, pending).deleteRecursively()
+            }
+            prefs?.removeTdLibDbKey(pending)
+        }
+        _authState.value = accountAuthStates[activeAccountId] ?: TelegramAuthState.WaitPhoneNumber
+    }
+
+    fun switchAccount(accountId: String) {
+        if (accountId == activeAccountId && !_isAddingAccount.value) return
+        pendingAddAccountId = null
+        _isAddingAccount.value = false
+        activeAccountId = accountId
+        _activeAccountIdFlow.value = accountId
+        prefs?.setActiveAccountId(accountId)
+        chatTitleCache.clear()
+        _cloudChannel.value = null
+        val cachedState = accountAuthStates[accountId]
+        if (cachedState != null) {
+            _authState.value = cachedState
+            if (cachedState is TelegramAuthState.Ready) {
+                scope.launch { ensureCloudChannel(accountId) }
+            }
+        } else {
+            ensureClient(accountId)
+        }
+    }
+
+    private fun handleUpdate(accountId: String, obj: TdApi.Object) {
         when (obj) {
-            is TdApi.UpdateAuthorizationState -> handleAuthState(obj.authorizationState)
+            is TdApi.UpdateAuthorizationState -> handleAuthState(accountId, obj.authorizationState)
             is TdApi.UpdateFile -> {
+                if (accountId != activeAccountId) return
                 val file = obj.file
                 val localPath = file.local.path.takeIf { file.local.isDownloadingCompleted && it.isNotBlank() }
                 fileProgressListeners[file.id]?.invoke(
@@ -105,14 +220,22 @@ object TdLibManager {
         }
     }
 
-    private fun handleAuthState(state: TdApi.AuthorizationState) {
+    private fun emitAuthState(accountId: String, state: TelegramAuthState) {
+        accountAuthStates[accountId] = state
+        if (accountId == currentFocusedAccountId()) {
+            _authState.value = state
+        }
+    }
+
+    private fun handleAuthState(accountId: String, state: TdApi.AuthorizationState) {
         when (state) {
             is TdApi.AuthorizationStateWaitTdlibParameters -> {
                 val ctx = appContext ?: return
-                val dbDir = File(ctx.filesDir, "tdlib_db").apply { mkdirs() }
-                val filesDir = File(ctx.cacheDir, "tdlib_files").apply { mkdirs() }
-                val dbKey = prefs?.getOrCreateTdLibDbKey() ?: ByteArray(32)
-                sendAsync(
+                val dbDir = dbDirFor(ctx, accountId)
+                val filesDir = filesDirFor(ctx, accountId)
+                val dbKey = prefs?.getOrCreateTdLibDbKey(accountId) ?: ByteArray(32)
+                sendAsyncOn(
+                    accountId,
                     TdApi.SetTdlibParameters().apply {
                         useTestDc = false
                         databaseDirectory = dbDir.absolutePath
@@ -132,7 +255,7 @@ object TdLibManager {
                 )
             }
             is TdApi.AuthorizationStateWaitPhoneNumber -> {
-                _authState.value = TelegramAuthState.WaitPhoneNumber
+                emitAuthState(accountId, TelegramAuthState.WaitPhoneNumber)
             }
             is TdApi.AuthorizationStateWaitCode -> {
                 val info = state.codeInfo
@@ -141,183 +264,402 @@ object TdLibManager {
                     is TdApi.AuthenticationCodeTypeSms -> type.length
                     else -> 5
                 }
-                _authState.value = TelegramAuthState.WaitCode(
-                    maskedPhone = maskPhone(info.phoneNumber),
-                    codeLength = codeLength,
-                    resendTimeoutSec = info.timeout.coerceAtLeast(30)
+                emitAuthState(
+                    accountId,
+                    TelegramAuthState.WaitCode(
+                        maskedPhone = maskPhone(info.phoneNumber),
+                        codeLength = codeLength,
+                        resendTimeoutSec = info.timeout.coerceAtLeast(30)
+                    )
                 )
             }
             is TdApi.AuthorizationStateWaitPassword -> {
-                _authState.value = TelegramAuthState.WaitPassword(
-                    passwordHint = state.passwordHint.orEmpty()
+                emitAuthState(
+                    accountId,
+                    TelegramAuthState.WaitPassword(passwordHint = state.passwordHint.orEmpty())
                 )
             }
             is TdApi.AuthorizationStateReady -> {
                 scope.launch {
-                    val me = runCatching { send<TdApi.User>(TdApi.GetMe()) }.getOrNull()
+                    val me = runCatching { sendOn<TdApi.User>(accountId, TdApi.GetMe()) }.getOrNull()
                     if (me != null) {
-                        myUserId = me.id
+                        accountUserIds[accountId] = me.id
                         val fullName = listOf(me.firstName, me.lastName)
                             .filter { it.isNotBlank() }
                             .joinToString(" ")
                             .ifBlank { "Telegram User" }
                         val username = me.usernames?.activeUsernames?.firstOrNull()
-                        _authState.value = TelegramAuthState.Ready(
+                        val masked = maskPhone(me.phoneNumber)
+
+                        val record = TelegramAccountRecord(
+                            accountId = accountId,
+                            userId = me.id,
+                            displayName = fullName,
+                            username = username,
+                            maskedPhone = masked
+                        )
+                        prefs?.upsertAccount(record)
+                        _accounts.value = prefs?.getAccounts().orEmpty()
+
+                        if (pendingAddAccountId == accountId) {
+                            pendingAddAccountId = null
+                            _isAddingAccount.value = false
+                            activeAccountId = accountId
+                            _activeAccountIdFlow.value = accountId
+                            prefs?.setActiveAccountId(accountId)
+                            chatTitleCache.clear()
+                        }
+
+                        val readyState = TelegramAuthState.Ready(
                             TelegramUserProfile(
                                 userId = me.id,
                                 displayName = fullName,
                                 username = username,
-                                maskedPhone = maskPhone(me.phoneNumber)
+                                maskedPhone = masked
                             )
                         )
+                        emitAuthState(accountId, readyState)
+
+                        // Preload chats and ensure the private TeleTube Cloud channel is ready
+                        preloadChats(accountId)
+                        ensureCloudChannel(accountId)
                     }
                 }
             }
             is TdApi.AuthorizationStateClosing,
             is TdApi.AuthorizationStateLoggingOut -> {
-                _authState.value = TelegramAuthState.Initializing
+                emitAuthState(accountId, TelegramAuthState.Initializing)
             }
             is TdApi.AuthorizationStateClosed -> {
-                client = null
-                myUserId = 0L
-                _authState.value = if (isBuildConfigured()) {
-                    TelegramAuthState.WaitPhoneNumber
-                } else {
-                    TelegramAuthState.UnconfiguredBuild
+                clients.remove(accountId)
+                accountUserIds.remove(accountId)
+                chatsLoadedAccounts.remove(accountId)
+                accountAuthStates.remove(accountId)
+                if (accountId == currentFocusedAccountId()) {
+                    emitAuthState(
+                        accountId,
+                        if (isBuildConfigured()) TelegramAuthState.WaitPhoneNumber else TelegramAuthState.UnconfiguredBuild
+                    )
                 }
             }
             else -> Unit
         }
     }
 
+    private suspend fun preloadChats(accountId: String) {
+        if (chatsLoadedAccounts[accountId] == true) return
+        runCatching {
+            withTimeoutOrNull(6_000L) {
+                sendOn<TdApi.Ok>(
+                    accountId,
+                    TdApi.LoadChats().apply {
+                        this.chatList = TdApi.ChatListMain()
+                        this.limit = 50
+                    }
+                )
+            }
+        }
+        chatsLoadedAccounts[accountId] = true
+    }
+
     suspend fun submitPhoneNumber(phone: String): Result<Unit> = runCatching {
+        val targetId = currentFocusedAccountId()
         val cleaned = phone.trim()
         require(cleaned.length >= 7) { "Enter a valid phone number with country code (e.g. +1...)." }
         val settings = TdApi.PhoneNumberAuthenticationSettings()
-        send<TdApi.Ok>(TdApi.SetAuthenticationPhoneNumber(cleaned, settings))
+        sendOn<TdApi.Ok>(targetId, TdApi.SetAuthenticationPhoneNumber(cleaned, settings))
         Unit
     }.onFailure { err ->
-        _authState.value = TelegramAuthState.Error(
-            message = humanizeTdError(err.message),
-            fallbackState = TelegramAuthState.WaitPhoneNumber
+        val targetId = currentFocusedAccountId()
+        emitAuthState(
+            targetId,
+            TelegramAuthState.Error(
+                message = humanizeTdError(err.message),
+                fallbackState = TelegramAuthState.WaitPhoneNumber
+            )
         )
     }
 
     suspend fun submitOtpCode(code: String): Result<Unit> = runCatching {
+        val targetId = currentFocusedAccountId()
         val cleaned = code.trim()
         require(cleaned.length >= 4) { "Enter the verification code sent by Telegram." }
-        send<TdApi.Ok>(TdApi.CheckAuthenticationCode(cleaned))
+        sendOn<TdApi.Ok>(targetId, TdApi.CheckAuthenticationCode(cleaned))
         Unit
     }.onFailure { err ->
-        val current = _authState.value
-        _authState.value = TelegramAuthState.Error(
-            message = humanizeTdError(err.message),
-            fallbackState = current as? TelegramAuthState.WaitCode ?: TelegramAuthState.WaitPhoneNumber
+        val targetId = currentFocusedAccountId()
+        val current = accountAuthStates[targetId]
+        emitAuthState(
+            targetId,
+            TelegramAuthState.Error(
+                message = humanizeTdError(err.message),
+                fallbackState = current as? TelegramAuthState.WaitCode ?: TelegramAuthState.WaitPhoneNumber
+            )
         )
     }
 
     suspend fun resendCode(): Result<Unit> = runCatching {
-        send<TdApi.Ok>(TdApi.ResendAuthenticationCode())
+        val targetId = currentFocusedAccountId()
+        sendOn<TdApi.Ok>(targetId, TdApi.ResendAuthenticationCode())
         Unit
     }
 
     suspend fun submitTwoFactorPassword(password: String): Result<Unit> = runCatching {
+        val targetId = currentFocusedAccountId()
         require(password.isNotEmpty()) { "Enter your Telegram cloud password." }
-        send<TdApi.Ok>(TdApi.CheckAuthenticationPassword(password))
+        sendOn<TdApi.Ok>(targetId, TdApi.CheckAuthenticationPassword(password))
         Unit
     }.onFailure { err ->
-        _authState.value = TelegramAuthState.Error(
-            message = humanizeTdError(err.message),
-            fallbackState = _authState.value as? TelegramAuthState.WaitPassword
+        val targetId = currentFocusedAccountId()
+        emitAuthState(
+            targetId,
+            TelegramAuthState.Error(
+                message = humanizeTdError(err.message),
+                fallbackState = accountAuthStates[targetId] as? TelegramAuthState.WaitPassword
+            )
         )
     }
 
     fun editPhoneNumber() {
-        _authState.value = TelegramAuthState.WaitPhoneNumber
+        val targetId = currentFocusedAccountId()
+        emitAuthState(targetId, TelegramAuthState.WaitPhoneNumber)
     }
 
-    suspend fun logOut(): Result<Unit> = runCatching {
-        send<TdApi.Ok>(TdApi.LogOut())
-        myUserId = 0L
+    suspend fun logOut(accountId: String = activeAccountId): Result<Unit> = runCatching {
+        val target = clients[accountId]
+        if (target != null) {
+            runCatching { sendOn<TdApi.Ok>(accountId, TdApi.LogOut()) }
+        }
+        clients.remove(accountId)
+        accountUserIds.remove(accountId)
+        chatsLoadedAccounts.remove(accountId)
+        accountAuthStates.remove(accountId)
+        prefs?.removeAccount(accountId)
+        prefs?.removeTdLibDbKey(accountId)
+        appContext?.let { ctx ->
+            dbDirFor(ctx, accountId).deleteRecursively()
+            filesDirFor(ctx, accountId).deleteRecursively()
+        }
+        val remaining = prefs?.getAccounts().orEmpty()
+        _accounts.value = remaining
+        if (accountId == activeAccountId) {
+            val next = remaining.firstOrNull()
+            if (next != null) {
+                switchAccount(next.accountId)
+            } else {
+                activeAccountId = TeleTubePreferences.DEFAULT_ACCOUNT_ID
+                _activeAccountIdFlow.value = activeAccountId
+                _cloudChannel.value = null
+                prefs?.setActiveAccountId(activeAccountId)
+                _authState.value = TelegramAuthState.WaitPhoneNumber
+                ensureClient(activeAccountId)
+            }
+        }
+        Unit
     }
 
     /**
-     * Search MP3/audio and Video files across Saved Messages, joined chats/channels,
-     * or global public Telegram messages.
+     * 3-Tier Unified Telegram Media Search:
+     * 1. Preloads joined chats via LoadChats so chats & joined channels are always searchable.
+     * 2. Searches Saved Messages & joined chats/channels via SearchMessages.
+     * 3. Discovers public Telegram channels via SearchPublicChats and scans their audio/video files
+     *    via SearchChatMessages. Surfaces real status & error messages transparently.
      */
-    suspend fun searchMedia(
+    suspend fun searchAllSources(
         query: String,
-        filter: TelegramMediaFilter,
-        scopeMode: TelegramSearchScope,
-        limit: Int = 30
-    ): Result<List<TelegramMediaResult>> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(_authState.value is TelegramAuthState.Ready) {
-                "Sign in with your Telegram phone number to search MP3 and video files."
-            }
+        filter: TelegramMediaFilter = TelegramMediaFilter.ALL,
+        limitPerSource: Int = 15
+    ): TelegramSearchState = withContext(Dispatchers.IO) {
+        val accountId = activeAccountId
+        val ready = accountAuthStates[accountId] is TelegramAuthState.Ready
+        if (!ready) {
+            return@withContext TelegramSearchState(
+                isLoading = false,
+                errorMessage = "Sign in to Telegram to search Saved Messages and channels."
+            )
+        }
 
-            val filters = when (filter) {
-                TelegramMediaFilter.AUDIO -> listOf(TdApi.SearchMessagesFilterAudio())
-                TelegramMediaFilter.VIDEO -> listOf(TdApi.SearchMessagesFilterVideo())
-                TelegramMediaFilter.ALL -> listOf(
-                    TdApi.SearchMessagesFilterAudio(),
-                    TdApi.SearchMessagesFilterVideo()
-                )
-            }
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@withContext TelegramSearchState()
 
-            val existingKeys = prefs?.getTelegramIndex()
-                ?.map { "${it.chatId}:${it.messageId}" }
-                ?.toSet()
-                .orEmpty()
+        val filters = when (filter) {
+            TelegramMediaFilter.AUDIO -> listOf(TdApi.SearchMessagesFilterAudio())
+            TelegramMediaFilter.VIDEO -> listOf(TdApi.SearchMessagesFilterVideo())
+            TelegramMediaFilter.ALL -> listOf(
+                TdApi.SearchMessagesFilterAudio(),
+                TdApi.SearchMessagesFilterVideo()
+            )
+        }
 
-            val results = mutableListOf<TelegramMediaResult>()
-            val perFilterLimit = (limit / filters.size).coerceAtLeast(15)
+        val existingKeys = prefs?.getTelegramIndex()
+            ?.map { "${it.chatId}:${it.messageId}" }
+            ?.toSet()
+            .orEmpty()
 
-            for (tdFilter in filters) {
-                val messages = if (scopeMode == TelegramSearchScope.MY_CHATS_AND_SAVED) {
-                    val found = send<TdApi.FoundMessages>(
+        val errors = mutableListOf<String>()
+        val results = mutableListOf<TelegramMediaResult>()
+        var publicChannelsScanned = 0
+
+        // Tier 1: Ensure main chat list is populated
+        preloadChats(accountId)
+
+        // Tier 2: Joined chats, joined channels & Saved Messages
+        val joinedLimit = (limitPerSource / filters.size).coerceAtLeast(8)
+        for (tdFilter in filters) {
+            val resMain = runCatching {
+                withTimeoutOrNull(8_000L) {
+                    sendOn<TdApi.FoundMessages>(
+                        accountId,
                         TdApi.SearchMessages().apply {
                             this.chatList = TdApi.ChatListMain()
-                            this.query = query.trim()
+                            this.query = trimmed
                             this.offset = ""
-                            this.limit = perFilterLimit
+                            this.limit = joinedLimit
                             this.filter = tdFilter
                             this.minDate = 0
                             this.maxDate = 0
                         }
                     )
-                    found.messages.toList()
-                } else {
-                    val found = send<TdApi.FoundMessages>(
-                        TdApi.SearchMessages().apply {
-                            this.chatList = null
-                            this.query = query.trim()
-                            this.offset = ""
-                            this.limit = perFilterLimit
-                            this.filter = tdFilter
-                            this.minDate = 0
-                            this.maxDate = 0
-                        }
-                    )
-                    found.messages.toList()
-                }
-
-                for (msg in messages) {
-                    mapMessageToMediaResult(msg, existingKeys)?.let { results += it }
                 }
             }
+            resMain.onSuccess { found ->
+                found?.messages?.forEach { msg ->
+                    mapMessageToMediaResult(accountId, msg, existingKeys, isPublicChannel = false)?.let { results += it }
+                }
+            }.onFailure { err ->
+                errors += humanizeTdError(err.message)
+            }
 
-            results.distinctBy { "${it.chatId}:${it.messageId}" }
-                .sortedByDescending { it.dateEpochSeconds }
+            // Global search across all accessible chats
+            val resAll = runCatching {
+                withTimeoutOrNull(8_000L) {
+                    sendOn<TdApi.FoundMessages>(
+                        accountId,
+                        TdApi.SearchMessages().apply {
+                            this.chatList = null
+                            this.query = trimmed
+                            this.offset = ""
+                            this.limit = joinedLimit
+                            this.filter = tdFilter
+                            this.minDate = 0
+                            this.maxDate = 0
+                        }
+                    )
+                }
+            }
+            resAll.onSuccess { found ->
+                found?.messages?.forEach { msg ->
+                    mapMessageToMediaResult(accountId, msg, existingKeys, isPublicChannel = false)?.let { results += it }
+                }
+            }.onFailure { err ->
+                val msg = humanizeTdError(err.message)
+                if (!errors.contains(msg)) errors += msg
+            }
         }
+
+        // Tier 3: Public Channel Discovery (SearchPublicChats -> SearchChatMessages inside channels)
+        if (trimmed.length >= 2) {
+            val publicChatsRes = runCatching {
+                withTimeoutOrNull(8_000L) {
+                    sendOn<TdApi.Chats>(
+                        accountId,
+                        TdApi.SearchPublicChats().apply {
+                            this.query = trimmed
+                        }
+                    )
+                }
+            }
+            publicChatsRes.onSuccess { chats ->
+                val candidateIds = chats?.chatIds?.take(5).orEmpty()
+                for (chatId in candidateIds) {
+                    val info = resolveChatInfo(accountId, chatId)
+                    if (!info.second) continue // focus on public channels / supergroups
+                    publicChannelsScanned++
+                    for (tdFilter in filters) {
+                        val foundChat = runCatching {
+                            withTimeoutOrNull(6_000L) {
+                                sendOn<TdApi.FoundChatMessages>(
+                                    accountId,
+                                    TdApi.SearchChatMessages().apply {
+                                        this.chatId = chatId
+                                        this.query = trimmed
+                                        this.fromMessageId = 0L
+                                        this.offset = 0
+                                        this.limit = 8
+                                        this.filter = tdFilter
+                                    }
+                                )
+                            }
+                        }.getOrNull()
+
+                        val messages = if (foundChat != null && foundChat.messages.isNotEmpty()) {
+                            foundChat.messages
+                        } else {
+                            // If the channel title matched the query, show its latest audio/video items too
+                            runCatching {
+                                withTimeoutOrNull(6_000L) {
+                                    sendOn<TdApi.FoundChatMessages>(
+                                        accountId,
+                                        TdApi.SearchChatMessages().apply {
+                                            this.chatId = chatId
+                                            this.query = ""
+                                            this.fromMessageId = 0L
+                                            this.offset = 0
+                                            this.limit = 5
+                                            this.filter = tdFilter
+                                        }
+                                    )
+                                }
+                            }.getOrNull()?.messages ?: emptyArray()
+                        }
+
+                        messages.forEach { msg ->
+                            mapMessageToMediaResult(accountId, msg, existingKeys, isPublicChannel = true)?.let { results += it }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                val msg = humanizeTdError(err.message)
+                if (!errors.contains(msg)) errors += msg
+            }
+        }
+
+        val deduped = results
+            .distinctBy { "${it.chatId}:${it.messageId}" }
+            .sortedWith(
+                compareByDescending<TelegramMediaResult> { it.isInSavedMessages }
+                    .thenByDescending { it.dateEpochSeconds }
+            )
+
+        val statusNote = buildString {
+            append(
+                if (deduped.isEmpty()) "No matching audio/video in Telegram"
+                else "${deduped.size} file${if (deduped.size == 1) "" else "s"} found"
+            )
+            if (publicChannelsScanned > 0) {
+                append(" · $publicChannelsScanned public channel${if (publicChannelsScanned == 1) "" else "s"} scanned")
+            }
+        }
+
+        TelegramSearchState(
+            isLoading = false,
+            chatsLoaded = chatsLoadedAccounts[accountId] == true,
+            publicChannelsScanned = publicChannelsScanned,
+            statusNote = statusNote,
+            errorMessage = errors.firstOrNull()?.takeIf { deduped.isEmpty() },
+            results = deduped
+        )
     }
 
     private suspend fun mapMessageToMediaResult(
+        accountId: String,
         msg: TdApi.Message,
-        existingKeys: Set<String>
+        existingKeys: Set<String>,
+        isPublicChannel: Boolean
     ): TelegramMediaResult? {
-        val chatTitle = resolveChatTitle(msg.chatId)
-        val isSaved = myUserId != 0L && msg.chatId == myUserId
+        val (chatTitle, isChannel) = resolveChatInfo(accountId, msg.chatId)
+        val myUid = accountUserIds[accountId] ?: 0L
+        val isSaved = myUid != 0L && msg.chatId == myUid
         return when (val content = msg.content) {
             is TdApi.MessageAudio -> {
                 val audio = content.audio
@@ -341,6 +683,7 @@ object TdLibManager {
                     sizeBytes = audio.audio.size.coerceAtLeast(audio.audio.expectedSize),
                     dateEpochSeconds = msg.date.toLong(),
                     isInSavedMessages = isSaved,
+                    isPublicChannel = isPublicChannel || (isChannel && !isSaved),
                     alreadyInLibrary = existingKeys.contains("${msg.chatId}:${msg.id}")
                 )
             }
@@ -369,6 +712,7 @@ object TdLibManager {
                     sizeBytes = video.video.size.coerceAtLeast(video.video.expectedSize),
                     dateEpochSeconds = msg.date.toLong(),
                     isInSavedMessages = isSaved,
+                    isPublicChannel = isPublicChannel || (isChannel && !isSaved),
                     alreadyInLibrary = existingKeys.contains("${msg.chatId}:${msg.id}")
                 )
             }
@@ -376,22 +720,21 @@ object TdLibManager {
         }
     }
 
-    private suspend fun resolveChatTitle(chatId: Long): String {
+    private suspend fun resolveChatInfo(accountId: String, chatId: Long): Pair<String, Boolean> {
         chatTitleCache[chatId]?.let { return it }
         return runCatching {
-            val chat = send<TdApi.Chat>(TdApi.GetChat(chatId))
-            chat.title.also { chatTitleCache[chatId] = it }
-        }.getOrDefault("Telegram")
+            val chat = sendOn<TdApi.Chat>(accountId, TdApi.GetChat(chatId))
+            val isChannel = chat.type is TdApi.ChatTypeSupergroup && (chat.type as TdApi.ChatTypeSupergroup).isChannel
+            (chat.title to isChannel).also { chatTitleCache[chatId] = it }
+        }.getOrDefault("Telegram" to false)
     }
 
-    /**
-     * Download a Telegram media file in full (up to 2 GB via TDLib) with live progress callback.
-     */
     suspend fun downloadFileToPath(
         fileId: Int,
         destinationFile: File,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        val accountId = activeAccountId
         runCatching {
             val done = CompletableDeferred<String>()
             fileProgressListeners[fileId] = { downloaded, total, completedPath ->
@@ -401,7 +744,7 @@ object TdLibManager {
                 }
             }
             try {
-                val initial = send<TdApi.File>(TdApi.DownloadFile(fileId, 32, 0L, 0L, false))
+                val initial = sendOn<TdApi.File>(accountId, TdApi.DownloadFile(fileId, 32, 0L, 0L, false))
                 val readyPath = if (initial.local.isDownloadingCompleted && initial.local.path.isNotBlank()) {
                     initial.local.path
                 } else {
@@ -418,121 +761,335 @@ object TdLibManager {
     }
 
     fun cancelDownload(fileId: Int) {
-        sendAsync(TdApi.CancelDownloadFile(fileId, false))
+        sendAsyncOn(activeAccountId, TdApi.CancelDownloadFile(fileId, false))
         fileProgressListeners.remove(fileId)
     }
 
-    /**
-     * Read a byte range for Media3 streaming DataSource (downloads chunk on demand via TDLib).
-     */
     suspend fun readStreamChunk(fileId: Int, offset: Long, length: Int): ByteArray {
-        val file = send<TdApi.File>(TdApi.DownloadFile(fileId, 16, offset, length.toLong(), true))
-        val part = send<TdApi.Data>(TdApi.ReadFilePart(file.id, offset, length.toLong()))
+        val accountId = activeAccountId
+        val file = sendOn<TdApi.File>(accountId, TdApi.DownloadFile(fileId, 16, offset, length.toLong(), true))
+        val part = sendOn<TdApi.Data>(accountId, TdApi.ReadFilePart(file.id, offset, length.toLong()))
         return part.data
     }
 
     suspend fun getFileTotalSize(fileId: Int): Long = runCatching {
-        val file = send<TdApi.File>(TdApi.GetFile(fileId))
+        val file = sendOn<TdApi.File>(activeAccountId, TdApi.GetFile(fileId))
         file.size.coerceAtLeast(file.expectedSize)
     }.getOrDefault(0L)
 
     /**
-     * Upload a local audio/video file straight to the user's private Saved Messages (up to 2 GB).
-     * Verifies completion via UpdateMessageSendSucceeded and remote file size match.
+     * Finds or creates the user's private "TeleTube Cloud" channel for automatic backups.
+     * Falls back cleanly to Saved Messages only if Telegram refuses channel creation.
      */
+    suspend fun ensureCloudChannel(
+        accountId: String = activeAccountId,
+        forceRefresh: Boolean = false
+    ): TelegramCloudChannelInfo? = withContext(Dispatchers.IO) {
+        val myUserId = accountUserIds[accountId] ?: return@withContext null
+        val savedId = if (forceRefresh) 0L else (prefs?.getCloudChannelId(accountId) ?: 0L)
+
+        // 1. Validate previously stored cloud channel still exists
+        if (savedId != 0L) {
+            val existing = runCatching { sendOn<TdApi.Chat>(accountId, TdApi.GetChat(savedId)) }.getOrNull()
+            if (existing != null) {
+                val info = TelegramCloudChannelInfo(
+                    chatId = existing.id,
+                    title = existing.title.ifBlank { CLOUD_CHANNEL_NAME },
+                    isFallbackSavedMessages = existing.id == myUserId
+                )
+                if (accountId == activeAccountId) _cloudChannel.value = info
+                return@withContext info
+            }
+        }
+
+        // 2. Search existing user chats for a private "TeleTube Cloud" channel we already created
+        preloadChats(accountId)
+        val foundExisting = runCatching {
+            sendOn<TdApi.Chats>(
+                accountId,
+                TdApi.SearchChats().apply {
+                    this.query = CLOUD_CHANNEL_NAME
+                    this.limit = 10
+                }
+            )
+        }.getOrNull()?.chatIds.orEmpty()
+
+        for (cid in foundExisting) {
+            val chat = runCatching { sendOn<TdApi.Chat>(accountId, TdApi.GetChat(cid)) }.getOrNull() ?: continue
+            val isChannel = chat.type is TdApi.ChatTypeSupergroup && (chat.type as TdApi.ChatTypeSupergroup).isChannel
+            if (isChannel && chat.title.equals(CLOUD_CHANNEL_NAME, ignoreCase = true)) {
+                prefs?.setCloudChannel(accountId, chat.id, chat.title)
+                val info = TelegramCloudChannelInfo(chatId = chat.id, title = chat.title, isFallbackSavedMessages = false)
+                if (accountId == activeAccountId) _cloudChannel.value = info
+                return@withContext info
+            }
+        }
+
+        // 3. Create a brand new private channel (no username -> completely private to this account)
+        val created = runCatching {
+            sendOn<TdApi.Chat>(
+                accountId,
+                TdApi.CreateNewSupergroupChat().apply {
+                    this.title = CLOUD_CHANNEL_NAME
+                    this.isChannel = true
+                    this.description = "Private TeleTube cloud library for synced YouTube, web, and Telegram media."
+                }
+            )
+        }.getOrNull()
+
+        if (created != null) {
+            prefs?.setCloudChannel(accountId, created.id, created.title)
+            val info = TelegramCloudChannelInfo(
+                chatId = created.id,
+                title = created.title.ifBlank { CLOUD_CHANNEL_NAME },
+                isFallbackSavedMessages = false
+            )
+            if (accountId == activeAccountId) _cloudChannel.value = info
+            return@withContext info
+        }
+
+        // 4. Safe fallback to Saved Messages if account reached channel limit
+        val savedChat = runCatching { sendOn<TdApi.Chat>(accountId, TdApi.CreatePrivateChat(myUserId, false)) }.getOrNull()
+            ?: return@withContext null
+        val fallbackInfo = TelegramCloudChannelInfo(
+            chatId = savedChat.id,
+            title = "Saved Messages",
+            isFallbackSavedMessages = true
+        )
+        if (accountId == activeAccountId) _cloudChannel.value = fallbackInfo
+        fallbackInfo
+    }
+
+    /**
+     * Syncs YouTube, web, OR Telegram search downloads to the private TeleTube Cloud channel.
+     * For Telegram search media, attempts an instant server-side copy (sendCopy = true) without
+     * wasting mobile data; falls back to uploading localFile if forwarding is restricted.
+     */
+    suspend fun copyOrUploadToCloudChannel(
+        localFile: File?,
+        fileName: String,
+        isVideo: Boolean,
+        sizeBytes: Long,
+        sourceChatId: Long? = null,
+        sourceMessageId: Long? = null,
+        folderId: String? = null,
+        onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): Result<Pair<TelegramIndexRecord, TelegramCloudChannelInfo>> = withContext(Dispatchers.IO) {
+        val accountId = activeAccountId
+        runCatching {
+            require(accountAuthStates[accountId] is TelegramAuthState.Ready) {
+                "Sign in to Telegram first to sync files to $CLOUD_CHANNEL_NAME."
+            }
+            val target = ensureCloudChannel(accountId)
+                ?: error("Unable to open or create your $CLOUD_CHANNEL_NAME channel.")
+
+            // Skip duplicate copy if the file already came directly from TeleTube Cloud
+            if (sourceChatId != null && sourceMessageId != null && sourceChatId == target.chatId) {
+                val ext = fileName.substringAfterLast('.', if (isVideo) "mp4" else "mp3").lowercase()
+                val alreadyRecord = TelegramIndexRecord(
+                    id = "tg_${target.chatId}_$sourceMessageId",
+                    fileName = fileName,
+                    extension = ext,
+                    sizeBytes = sizeBytes,
+                    mimeType = if (isVideo) "video/mp4" else "audio/mpeg",
+                    fileId = 0,
+                    remoteFileId = "",
+                    messageId = sourceMessageId,
+                    chatId = target.chatId,
+                    uploadedAt = System.currentTimeMillis(),
+                    verified = true,
+                    folderId = folderId,
+                    accountId = accountId
+                )
+                return@runCatching alreadyRecord to target
+            }
+
+            // Fast path: instant server-side copy without forward header for Telegram search media
+            if (sourceChatId != null && sourceMessageId != null && sourceMessageId != 0L) {
+                val copied = runCatching {
+                    sendOn<TdApi.Messages>(
+                        accountId,
+                        TdApi.ForwardMessages().apply {
+                            this.chatId = target.chatId
+                            this.fromChatId = sourceChatId
+                            this.messageIds = longArrayOf(sourceMessageId)
+                            this.sendCopy = true
+                            this.removeCaption = false
+                        }
+                    )
+                }.getOrNull()?.messages?.firstOrNull()
+
+                if (copied != null && copied.id > 0L) {
+                    val rec = buildRecordFromMessage(accountId, target.chatId, copied, fileName, sizeBytes, folderId)
+                    prefs?.upsertTelegramIndexRecord(rec)
+                    onProgress(sizeBytes.coerceAtLeast(1L), sizeBytes.coerceAtLeast(1L))
+                    return@runCatching rec to target
+                }
+            }
+
+            // Standard path (YouTube/web or protected Telegram channel): upload local file
+            require(localFile != null && localFile.exists() && localFile.length() > 0L) {
+                "Local file is missing or empty for cloud upload."
+            }
+            val uploaded = uploadLocalFileToChat(accountId, target.chatId, localFile, isVideo, folderId, onProgress)
+            uploaded to target
+        }
+    }
+
     suspend fun uploadToSavedMessages(
         localFile: File,
         isVideo: Boolean,
         folderId: String? = null,
         onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
-    ): Result<TelegramIndexRecord> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(_authState.value is TelegramAuthState.Ready && myUserId != 0L) {
-                "Sign in to Telegram first to sync files to Saved Messages."
-            }
-            require(localFile.exists() && localFile.length() > 0L) {
-                "Local file is missing or empty."
-            }
+    ): Result<TelegramIndexRecord> =
+        copyOrUploadToCloudChannel(
+            localFile = localFile,
+            fileName = localFile.name,
+            isVideo = isVideo,
+            sizeBytes = localFile.length(),
+            folderId = folderId,
+            onProgress = onProgress
+        ).map { it.first }
 
-            val savedChat = send<TdApi.Chat>(TdApi.CreatePrivateChat(myUserId, false))
-            val inputFile = TdApi.InputFileLocal(localFile.absolutePath)
-            val caption = TdApi.FormattedText("TeleTube · ${localFile.nameWithoutExtension}", emptyArray())
+    private suspend fun uploadLocalFileToChat(
+        accountId: String,
+        targetChatId: Long,
+        localFile: File,
+        isVideo: Boolean,
+        folderId: String?,
+        onProgress: (Long, Long) -> Unit
+    ): TelegramIndexRecord {
+        val inputFile = TdApi.InputFileLocal(localFile.absolutePath)
+        val caption = TdApi.FormattedText("TeleTube · ${localFile.nameWithoutExtension}", emptyArray())
 
-            val content = if (isVideo) {
-                TdApi.InputMessageVideo().apply {
-                    this.video = TdApi.InputVideo().apply {
-                        this.video = inputFile
-                        this.supportsStreaming = true
-                    }
-                    this.caption = caption
-                    this.hasSpoiler = false
+        val content = if (isVideo) {
+            TdApi.InputMessageVideo().apply {
+                this.video = TdApi.InputVideo().apply {
+                    this.video = inputFile
+                    this.supportsStreaming = true
                 }
-            } else {
-                TdApi.InputMessageAudio().apply {
-                    this.audio = TdApi.InputAudio().apply {
-                        this.audio = inputFile
-                        this.title = localFile.nameWithoutExtension
-                        this.performer = ""
-                    }
-                    this.caption = caption
-                }
+                this.caption = caption
+                this.hasSpoiler = false
             }
-
-            val sent = send<TdApi.Message>(
-                TdApi.SendMessage().apply {
-                    chatId = savedChat.id
-                    inputMessageContent = content
+        } else {
+            TdApi.InputMessageAudio().apply {
+                this.audio = TdApi.InputAudio().apply {
+                    this.audio = inputFile
+                    this.title = localFile.nameWithoutExtension
+                    this.performer = ""
                 }
-            )
-            onProgress(localFile.length() / 2, localFile.length())
-
-            val deferred = CompletableDeferred<TdApi.Message>()
-            pendingUploads[sent.id] = deferred
-            val finalized = if (sent.sendingState == null) sent else deferred.await()
-
-            val (tgFileId, remoteId, reportedSize, mimeType, durationSec) = when (val c = finalized.content) {
-                is TdApi.MessageVideo -> UploadMeta(
-                    c.video.video.id,
-                    c.video.video.remote.id,
-                    c.video.video.size.coerceAtLeast(c.video.video.expectedSize),
-                    c.video.mimeType.ifBlank { "video/mp4" },
-                    c.video.duration.toLong().takeIf { it > 0 }
-                )
-                is TdApi.MessageAudio -> UploadMeta(
-                    c.audio.audio.id,
-                    c.audio.audio.remote.id,
-                    c.audio.audio.size.coerceAtLeast(c.audio.audio.expectedSize),
-                    c.audio.mimeType.ifBlank { "audio/mpeg" },
-                    c.audio.duration.toLong().takeIf { it > 0 }
-                )
-                else -> error("Unexpected Telegram message content after upload.")
+                this.caption = caption
             }
-
-            val minExpected = (localFile.length() * 0.98).toLong()
-            val verified = finalized.id > 0L &&
-                remoteId.isNotBlank() &&
-                (reportedSize == 0L || reportedSize >= minExpected)
-
-            onProgress(localFile.length(), localFile.length())
-
-            val record = TelegramIndexRecord(
-                id = "tg_${savedChat.id}_${finalized.id}",
-                fileName = localFile.name,
-                extension = localFile.extension.lowercase(),
-                sizeBytes = localFile.length(),
-                mimeType = mimeType,
-                fileId = tgFileId,
-                remoteFileId = remoteId,
-                messageId = finalized.id,
-                chatId = savedChat.id,
-                uploadedAt = System.currentTimeMillis(),
-                verified = verified,
-                durationSeconds = durationSec,
-                folderId = folderId
-            )
-            prefs?.upsertTelegramIndexRecord(record)
-            record
         }
+
+        val sent = sendOn<TdApi.Message>(
+            accountId,
+            TdApi.SendMessage().apply {
+                this.chatId = targetChatId
+                this.inputMessageContent = content
+            }
+        )
+        onProgress(localFile.length() / 2, localFile.length())
+
+        val deferred = CompletableDeferred<TdApi.Message>()
+        pendingUploads[sent.id] = deferred
+        val finalized = if (sent.sendingState == null) sent else deferred.await()
+
+        val record = buildRecordFromMessage(
+            accountId = accountId,
+            chatId = targetChatId,
+            finalized = finalized,
+            fallbackFileName = localFile.name,
+            localLength = localFile.length(),
+            folderId = folderId
+        )
+        onProgress(localFile.length(), localFile.length())
+        prefs?.upsertTelegramIndexRecord(record)
+        return record
+    }
+
+    private fun buildRecordFromMessage(
+        accountId: String,
+        chatId: Long,
+        finalized: TdApi.Message,
+        fallbackFileName: String,
+        localLength: Long,
+        folderId: String?
+    ): TelegramIndexRecord {
+        val (tgFileId, remoteId, reportedSize, mimeType, durationSec) = when (val c = finalized.content) {
+            is TdApi.MessageVideo -> UploadMeta(
+                c.video.video.id,
+                c.video.video.remote.id,
+                c.video.video.size.coerceAtLeast(c.video.video.expectedSize),
+                c.video.mimeType.ifBlank { "video/mp4" },
+                c.video.duration.toLong().takeIf { it > 0 }
+            )
+            is TdApi.MessageAudio -> UploadMeta(
+                c.audio.audio.id,
+                c.audio.audio.remote.id,
+                c.audio.audio.size.coerceAtLeast(c.audio.audio.expectedSize),
+                c.audio.mimeType.ifBlank { "audio/mpeg" },
+                c.audio.duration.toLong().takeIf { it > 0 }
+            )
+            else -> UploadMeta(0, "", localLength, "application/octet-stream", null)
+        }
+
+        val minExpected = (localLength * 0.98).toLong()
+        val verified = finalized.id > 0L &&
+            (remoteId.isNotBlank() || reportedSize > 0L) &&
+            (localLength == 0L || reportedSize == 0L || reportedSize >= minExpected)
+
+        return TelegramIndexRecord(
+            id = "tg_${chatId}_${finalized.id}",
+            fileName = fallbackFileName,
+            extension = fallbackFileName.substringAfterLast('.', "mp3").lowercase(),
+            sizeBytes = localLength.coerceAtLeast(reportedSize),
+            mimeType = mimeType,
+            fileId = tgFileId,
+            remoteFileId = remoteId,
+            messageId = finalized.id,
+            chatId = chatId,
+            uploadedAt = System.currentTimeMillis(),
+            verified = verified,
+            durationSeconds = durationSec,
+            folderId = folderId,
+            accountId = accountId
+        )
+    }
+
+    /**
+     * Opens the exact post (or the private TeleTube Cloud channel) inside the Telegram app.
+     */
+    fun openTelegramMessage(context: Context, chatId: Long, messageId: Long = 0L): Boolean {
+        val rawStr = chatId.toString()
+        val isPrivateChannel = rawStr.startsWith("-100")
+        val targetUris = if (isPrivateChannel) {
+            val rawChannelId = rawStr.removePrefix("-100")
+            val serverPostId = when {
+                messageId <= 0L -> 1L
+                messageId >= (1L shl 20) -> messageId shr 20
+                else -> messageId
+            }
+            listOf(
+                Uri.parse("tg://privatepost?channel=$rawChannelId&post=$serverPostId"),
+                Uri.parse("https://t.me/c/$rawChannelId/$serverPostId")
+            )
+        } else {
+            listOf(
+                Uri.parse("tg://resolve?domain=telegram"),
+                Uri.parse("https://web.telegram.org/k/")
+            )
+        }
+
+        for (uri in targetUris) {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(intent) }.isSuccess) {
+                return true
+            }
+        }
+        return false
     }
 
     private data class UploadMeta(
@@ -543,29 +1100,31 @@ object TdLibManager {
         val durationSec: Long?
     )
 
-    private fun sendAsync(function: TdApi.Function<*>) {
-        client?.send(function) { }
+    private fun sendAsyncOn(accountId: String, function: TdApi.Function<*>) {
+        clients[accountId]?.send(function) { }
     }
 
-    private suspend inline fun <reified T : TdApi.Object> send(function: TdApi.Function<T>): T =
-        suspendCancellableCoroutine { cont ->
-            val active = client ?: run {
-                cont.resumeWithException(IllegalStateException("Telegram client is not initialized."))
-                return@suspendCancellableCoroutine
-            }
-            active.send(function) { result ->
-                if (!cont.isActive) return@send
-                when (result) {
-                    is T -> cont.resume(result)
-                    is TdApi.Error -> cont.resumeWithException(
-                        IllegalStateException(result.message.ifBlank { "Telegram error ${result.code}" })
-                    )
-                    else -> cont.resumeWithException(
-                        IllegalStateException("Unexpected response from Telegram.")
-                    )
-                }
+    private suspend inline fun <reified T : TdApi.Object> sendOn(
+        accountId: String,
+        function: TdApi.Function<T>
+    ): T = suspendCancellableCoroutine { cont ->
+        val active = clients[accountId] ?: run {
+            cont.resumeWithException(IllegalStateException("Telegram client is not initialized."))
+            return@suspendCancellableCoroutine
+        }
+        active.send(function) { result ->
+            if (!cont.isActive) return@send
+            when (result) {
+                is T -> cont.resume(result)
+                is TdApi.Error -> cont.resumeWithException(
+                    IllegalStateException(result.message.ifBlank { "Telegram error ${result.code}" })
+                )
+                else -> cont.resumeWithException(
+                    IllegalStateException("Unexpected response from Telegram.")
+                )
             }
         }
+    }
 
     private fun maskPhone(raw: String): String {
         val digits = raw.filter { it.isDigit() }
@@ -581,7 +1140,7 @@ object TdLibManager {
             msg.contains("PHONE_CODE_INVALID", true) -> "Wrong verification code. Please check Telegram and try again."
             msg.contains("PHONE_CODE_EXPIRED", true) -> "That code expired. Tap Resend code to get a new one."
             msg.contains("PASSWORD_HASH_INVALID", true) -> "Incorrect 2FA cloud password."
-            msg.contains("FLOOD_WAIT", true) -> "Too many attempts. Please wait a moment and try again."
+            msg.contains("FLOOD_WAIT", true) -> "Telegram rate limit reached. Wait a moment and retry."
             msg.isBlank() -> "Telegram request failed. Check your connection and try again."
             else -> msg
         }
