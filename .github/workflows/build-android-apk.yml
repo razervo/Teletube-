@@ -122,7 +122,7 @@ jobs:
             -PTELEGRAM_API_HASH="${TELEGRAM_API_HASH:-}"
 
       - name: Build R8 Release APKs (multi-ABI + universal)
-        if: !(github.event_name == 'workflow_dispatch' && inputs.build_type == 'debug')
+        if: github.event_name != 'workflow_dispatch' || inputs.build_type != 'debug'
         working-directory: android-project
         env:
           KEYSTORE_FILE: ${{ runner.temp }}/teletube-release.jks
@@ -145,7 +145,7 @@ jobs:
             -PTELEGRAM_API_HASH="${TELEGRAM_API_HASH:-}"
 
       - name: Generate SHA-256 checksums, update.json & static download portal
-        if: !(github.event_name == 'workflow_dispatch' && inputs.build_type == 'debug')
+        if: github.event_name != 'workflow_dispatch' || inputs.build_type != 'debug'
         env:
           VNAME: ${{ steps.meta.outputs.version_name }}
           VCODE: ${{ steps.meta.outputs.version_code }}
@@ -218,7 +218,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Release Portal Bundle (APKs + update.json + SHA256SUMS + Download Page)
-        if: !(github.event_name == 'workflow_dispatch' && inputs.build_type == 'debug')
+        if: github.event_name != 'workflow_dispatch' || inputs.build_type != 'debug'
         uses: actions/upload-artifact@v4
         with:
           name: TeleTube-v${{ steps.meta.outputs.version_name }}-release-portal
@@ -226,7 +226,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release with Release APKs & update.json
-        if: !(github.event_name == 'workflow_dispatch' && inputs.build_type == 'debug')
+        if: github.event_name != 'workflow_dispatch' || inputs.build_type != 'debug'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.release_tag }}
