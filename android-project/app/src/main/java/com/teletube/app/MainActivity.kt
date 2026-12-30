@@ -46,9 +46,12 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.teletube.app.engine.AppUpdateChecker
+import com.teletube.app.engine.AppUpdateNotifier
 import com.teletube.app.model.DownloadJobStatus
 import com.teletube.app.model.TelegramAuthState
 import com.teletube.app.ui.MainViewModel
+import com.teletube.app.ui.components.MandatoryUpdateDialog
 import com.teletube.app.ui.screens.AuthGateScreen
 import com.teletube.app.ui.screens.ConverterScreen
 import com.teletube.app.ui.screens.DownloadsScreen
@@ -82,7 +85,9 @@ class MainActivity : ComponentActivity() {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        AppUpdateNotifier.ensureChannel(this)
         handleSharedUrl(intent)
+        handleUpdateNotificationIntent(intent)
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
@@ -338,8 +343,22 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+
+                uiState.pendingMandatoryUpdate?.let { pendingInfo ->
+                    MandatoryUpdateDialog(
+                        info = pendingInfo,
+                        updateState = uiState.appUpdateState,
+                        onStartOrRetryUpdate = viewModel::downloadAndInstallAppUpdate,
+                        onInstallReadyApk = viewModel::installPendingApk
+                    )
+                }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.checkForAppUpdateOnResume()
     }
 
     private fun applyFullscreenChrome(fullscreen: Boolean) {
@@ -389,6 +408,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleSharedUrl(intent)
+        handleUpdateNotificationIntent(intent)
+    }
+
+    private fun handleUpdateNotificationIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(AppUpdateChecker.EXTRA_OPEN_UPDATE, false) == true) {
+            intent.removeExtra(AppUpdateChecker.EXTRA_OPEN_UPDATE)
+            viewModel.checkForAppUpdate(silent = false)
+        }
     }
 
     private fun handleSharedUrl(intent: Intent?) {

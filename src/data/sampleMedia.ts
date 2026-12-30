@@ -147,6 +147,7 @@ export interface DownloadJob {
 }
 
 export interface SampleUpdateInfo {
+  versionCode: number;
   versionName: string;
   abi: string;
   sizeBytes: number;
@@ -155,11 +156,12 @@ export interface SampleUpdateInfo {
 }
 
 export const SAMPLE_UPDATE_INFO: SampleUpdateInfo = {
-  versionName: '2.1.0',
+  versionCode: 13,
+  versionName: '2.2.0',
   abi: 'arm64-v8a',
   sizeBytes: 38_400_000,
   sha256Short: '9f4c2b81…e7d3',
-  changelog: 'Automatic TeleTube Cloud channel sync for all downloads, SHA-256 verified in-app APK updates, and release builds on GitHub Releases.',
+  changelog: 'Public update feed mirroring, mandatory release dialog with App Updates notifications, SHA-256 verification, and clearer error reporting.',
 };
 
 export const SAMPLE_DRONE_THUMB = '/src/assets/images/thumb_alpine_drone_1798225530215.jpg';

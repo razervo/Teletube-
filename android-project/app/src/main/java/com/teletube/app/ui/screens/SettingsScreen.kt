@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.teletube.app.BuildConfig
 import com.teletube.app.engine.AppUpdateChecker
 import com.teletube.app.model.AppUpdateState
 import com.teletube.app.model.EngineUpdateState
@@ -458,6 +459,12 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = muted
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.BASE_VERSION_CODE})",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = onBg.copy(alpha = 0.8f)
+                )
             }
         }
 
@@ -490,7 +497,7 @@ fun SettingsScreen(
         when (val s = uiState.appUpdateState) {
             is AppUpdateState.Idle -> Unit
             is AppUpdateState.NotConfigured -> Text(
-                "No update feed configured for this build.",
+                "No public update feed URL is configured for this build.",
                 style = MaterialTheme.typography.labelSmall,
                 color = muted
             )
@@ -500,7 +507,7 @@ fun SettingsScreen(
                 color = muted
             )
             is AppUpdateState.UpToDate -> Text(
-                "Up to date (v${s.currentVersion})",
+                "Up to date (v${s.currentVersion}, build ${BuildConfig.BASE_VERSION_CODE})",
                 style = MaterialTheme.typography.labelSmall,
                 color = accent
             )

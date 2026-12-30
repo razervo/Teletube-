@@ -624,6 +624,13 @@ class TeleTubePreferences(context: Context) {
         prefs.edit().putString(KEY_ROOT_ORDER, JSONArray(order).toString()).apply()
     }
 
+    fun getLastNotifiedUpdateCode(): Int =
+        prefs.getInt(KEY_LAST_NOTIFIED_UPDATE_CODE, 0)
+
+    fun setLastNotifiedUpdateCode(versionCode: Int) {
+        prefs.edit().putInt(KEY_LAST_NOTIFIED_UPDATE_CODE, versionCode).apply()
+    }
+
     private fun readItemMetaRoot(): JSONObject {
         if (!itemMetaFile.exists()) return JSONObject()
         return runCatching { JSONObject(itemMetaFile.readText()) }.getOrDefault(JSONObject())
@@ -663,5 +670,6 @@ class TeleTubePreferences(context: Context) {
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_MAX_CONCURRENT = "max_concurrent_downloads"
         private const val KEY_ROOT_ORDER = "root_manual_order"
+        private const val KEY_LAST_NOTIFIED_UPDATE_CODE = "last_notified_update_code"
     }
 }

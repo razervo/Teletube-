@@ -69,6 +69,8 @@ jobs:
           KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
           TG_API_ID: ${{ secrets.TELEGRAM_API_ID || secrets.TELTUBE_APP_ID }}
           TG_API_HASH: ${{ secrets.TELEGRAM_API_HASH || secrets.TELTUBE }}
+          PUBLIC_RELEASES_REPO: ${{ vars.PUBLIC_RELEASES_REPO || '' }}
+          PUBLIC_RELEASES_TOKEN: ${{ secrets.PUBLIC_RELEASES_TOKEN || '' }}
         run: |
           if [ -n "${{ inputs.version_name }}" ]; then
             VNAME="${{ inputs.version_name }}"
@@ -86,6 +88,22 @@ jobs:
           echo "version_name=$VNAME" >> "$GITHUB_OUTPUT"
           echo "version_code=$VCODE" >> "$GITHUB_OUTPUT"
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+          TARGET_REPO="$GITHUB_REPOSITORY"
+          if [ -n "$PUBLIC_RELEASES_REPO" ]; then
+            TARGET_REPO="$PUBLIC_RELEASES_REPO"
+          fi
+          echo "target_manifest_repo=$TARGET_REPO" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$PUBLIC_RELEASES_REPO" ] && [ -n "$PUBLIC_RELEASES_TOKEN" ]; then
+            echo "has_public_mirror=true" >> "$GITHUB_OUTPUT"
+            echo "Public update mirror enabled: $PUBLIC_RELEASES_REPO"
+          else
+            echo "has_public_mirror=false" >> "$GITHUB_OUTPUT"
+            if [ -n "$PUBLIC_RELEASES_REPO" ] && [ -z "$PUBLIC_RELEASES_TOKEN" ]; then
+              echo "::warning::PUBLIC_RELEASES_REPO is set ($PUBLIC_RELEASES_REPO) but PUBLIC_RELEASES_TOKEN secret is missing. Mirror step will be skipped."
+            fi
+          fi
 
           if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$ALIAS_NAME" ] && [ -n "$KEY_PASS" ]; then
             echo "signed=true" >> "$GITHUB_OUTPUT"
@@ -131,8 +149,8 @@ jobs:
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID || secrets.TELTUBE_APP_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH || secrets.TELTUBE }}
-          UPDATE_MANIFEST_URL: ${{ vars.UPDATE_MANIFEST_URL || format('https://github.com/{0}/releases/latest/download/update.json', github.repository) }}
-          DISTRIBUTION_BASE_URL: ${{ vars.DISTRIBUTION_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, steps.meta.outputs.release_tag) }}
+          UPDATE_MANIFEST_URL: ${{ vars.UPDATE_MANIFEST_URL || format('https://github.com/{0}/releases/latest/download/update.json', steps.meta.outputs.target_manifest_repo) }}
+          DISTRIBUTION_BASE_URL: ${{ vars.DISTRIBUTION_BASE_URL || format('https://github.com/{0}/releases/download/{1}', steps.meta.outputs.target_manifest_repo, steps.meta.outputs.release_tag) }}
         run: |
           gradle assembleRelease --no-daemon --stacktrace \
             -PVERSION_NAME="${{ steps.meta.outputs.version_name }}" \
@@ -151,7 +169,7 @@ jobs:
           VCODE: ${{ steps.meta.outputs.version_code }}
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
           CUSTOM_BASE_URL: ${{ vars.DISTRIBUTION_BASE_URL || '' }}
-          GH_REPO: ${{ github.repository }}
+          TARGET_REPO: ${{ steps.meta.outputs.target_manifest_repo }}
           CHANGELOG: ${{ inputs.changelog || 'Automatic TeleTube Cloud channel sync, in-app APK updater, and release builds.' }}
         run: |
           mkdir -p dist-site/apks
@@ -165,9 +183,17 @@ jobs:
           vcode = int(os.environ["VCODE"])
           release_tag = os.environ["RELEASE_TAG"]
           custom_base = os.environ["CUSTOM_BASE_URL"].strip().rstrip("/")
-          gh_repo = os.environ["GH_REPO"]
+          target_repo = os.environ["TARGET_REPO"]
           changelog = os.environ["CHANGELOG"]
           apks_dir = pathlib.Path("dist-site/apks")
+
+          abi_offsets = {
+              "armeabi-v7a": 1,
+              "arm64-v8a": 2,
+              "x86": 3,
+              "x86_64": 4,
+              "universal": 0,
+          }
 
           abi_map = {}
           sha_lines = []
@@ -188,12 +214,13 @@ jobs:
               if custom_base:
                   download_url = f"{custom_base}/apks/{target_name}"
               else:
-                  download_url = f"https://github.com/{gh_repo}/releases/download/{release_tag}/{target_name}"
+                  download_url = f"https://github.com/{target_repo}/releases/download/{release_tag}/{target_name}"
               abi_map[abi] = {
                   "fileName": target_name,
                   "url": download_url,
                   "sizeBytes": len(data),
                   "sha256": digest,
+                  "abiVersionCode": vcode * 10 + abi_offsets.get(abi, 0),
               }
 
           manifest = {
@@ -238,7 +265,27 @@ jobs:
 
             **Signing:** ${{ steps.meta.outputs.signed == 'true' && 'Signed with persistent release keystore (supports seamless over-the-top in-app updates).' || 'Debug-signed release fallback (add `RELEASE_KEYSTORE_*` repository secrets for seamless over-the-top updates without uninstalling).' }}
 
-            In-app update feed: `https://github.com/${{ github.repository }}/releases/latest/download/update.json`
+            In-app update feed: `https://github.com/${{ steps.meta.outputs.target_manifest_repo }}/releases/latest/download/update.json`
+          files: |
+            dist-site/apks/*.apk
+            dist-site/update.json
+            dist-site/SHA256SUMS.txt
+
+      - name: Mirror Release APKs & update.json to Public Releases Repo
+        if: (github.event_name != 'workflow_dispatch' || inputs.build_type != 'debug') && steps.meta.outputs.has_public_mirror == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ vars.PUBLIC_RELEASES_REPO }}
+          token: ${{ secrets.PUBLIC_RELEASES_TOKEN }}
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: TeleTube ${{ steps.meta.outputs.release_tag }}
+          make_latest: "true"
+          body: |
+            ${{ inputs.changelog || 'Automatic TeleTube Cloud channel sync, in-app APK updater, and release builds.' }}
+
+            **Signing:** ${{ steps.meta.outputs.signed == 'true' && 'Signed with persistent release keystore (supports seamless over-the-top in-app updates).' || 'Debug-signed release fallback.' }}
+
+            Public update feed: `https://github.com/${{ vars.PUBLIC_RELEASES_REPO }}/releases/latest/download/update.json`
           files: |
             dist-site/apks/*.apk
             dist-site/update.json

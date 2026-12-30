@@ -12,16 +12,24 @@ import com.teletube.app.model.AppUpdateInfo
 import com.teletube.app.model.AppUpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import javax.net.ssl.SSLException
 
 object AppUpdateChecker {
+
+    const val EXTRA_OPEN_UPDATE = "com.teletube.app.OPEN_UPDATE"
+    private const val MAX_REDIRECTS = 5
+    private val USER_AGENT = "TeleTube-Android/${BuildConfig.VERSION_NAME} (build ${BuildConfig.BASE_VERSION_CODE})"
 
     enum class BuildSigningKind(val label: String, val detail: String) {
         RELEASE_SIGNED(
@@ -82,18 +90,19 @@ object AppUpdateChecker {
         }
 
         runCatching {
-            val body = httpGet(trimmed) ?: error("Unable to reach update manifest.")
+            val cacheBustedUrl = appendCacheBuster(trimmed)
+            val body = httpGet(cacheBustedUrl)
             val json = JSONObject(body)
 
             val remoteVersionCode = json.getInt("versionCode")
             val remoteVersionName = json.getString("versionName")
             val changelog = json.optString("changelog", "Bug fixes and improvements.")
             val minSdk = json.optInt("minSdk", 26)
-            val assets = json.optJSONObject("apks") ?: error("No APK entries found in manifest.")
+            val assets = json.optJSONObject("apks") ?: error("No APK entries found in update manifest.")
 
             val deviceAbis = Build.SUPPORTED_ABIS.toList()
             val selectedKey = deviceAbis.firstOrNull { assets.has(it) }
-                ?: if (assets.has("universal")) "universal" else error("No compatible APK found.")
+                ?: if (assets.has("universal")) "universal" else error("No compatible APK found for ${primaryAbi()}.")
 
             val asset = assets.getJSONObject(selectedKey)
             val downloadUrl = asset.getString("url").trim()
@@ -107,7 +116,14 @@ object AppUpdateChecker {
                 )
             }
 
-            if (remoteVersionCode <= BuildConfig.VERSION_CODE) {
+            val remoteAbiCode = asset.optInt("abiVersionCode", 0)
+            val isNewer = if (remoteAbiCode > 0) {
+                remoteAbiCode > BuildConfig.VERSION_CODE
+            } else {
+                remoteVersionCode > BuildConfig.BASE_VERSION_CODE
+            }
+
+            if (!isNewer) {
                 return@runCatching AppUpdateState.UpToDate(BuildConfig.VERSION_NAME)
             }
 
@@ -124,7 +140,7 @@ object AppUpdateChecker {
                 )
             )
         }.getOrElse { error ->
-            AppUpdateState.Error(error.message ?: "Failed to check for updates.")
+            AppUpdateState.Error(mapUpdateError(error))
         }
     }
 
@@ -151,16 +167,17 @@ object AppUpdateChecker {
                 "Update download URL must use HTTPS."
             }
 
-            val conn = (URL(info.downloadUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 60_000
-                instanceFollowRedirects = true
-            }
+            val conn = openHttpsWithRedirects(
+                urlString = info.downloadUrl,
+                accept = "application/vnd.android.package-archive, application/octet-stream, */*",
+                connectTimeoutMs = 15_000,
+                readTimeoutMs = 60_000
+            )
 
             try {
-                if (conn.responseCode !in 200..299) {
-                    error("Download failed (HTTP ${conn.responseCode}).")
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    error(describeHttpError(code, isApkDownload = true))
                 }
                 val headerLength = conn.contentLengthLong
                 val totalBytes = if (headerLength > 0L) headerLength else info.sizeBytes
@@ -207,6 +224,8 @@ object AppUpdateChecker {
         }.onFailure {
             tmpFile.delete()
             targetFile.delete()
+        }.recoverCatching { err ->
+            throw IllegalStateException(mapUpdateError(err), err)
         }
     }
 
@@ -246,22 +265,94 @@ object AppUpdateChecker {
         }.getOrDefault(InstallResult.FAILED)
     }
 
-    private fun httpGet(urlString: String): String? {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 8_000
-            readTimeout = 10_000
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/json")
-        }
+    private fun httpGet(urlString: String): String {
+        val conn = openHttpsWithRedirects(
+            urlString = urlString,
+            accept = "application/json",
+            connectTimeoutMs = 10_000,
+            readTimeoutMs = 15_000
+        )
         return try {
-            if (conn.responseCode in 200..299) {
+            val code = conn.responseCode
+            if (code in 200..299) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             } else {
-                null
+                error(describeHttpError(code, isApkDownload = false))
             }
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun openHttpsWithRedirects(
+        urlString: String,
+        accept: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int
+    ): HttpURLConnection {
+        var current = urlString
+        repeat(MAX_REDIRECTS + 1) { hop ->
+            require(current.startsWith("https://", ignoreCase = true)) {
+                "Update URL must use HTTPS."
+            }
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("Accept", accept)
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+                setRequestProperty("Pragma", "no-cache")
+            }
+            val code = conn.responseCode
+            val isRedirect = code in setOf(
+                HttpURLConnection.HTTP_MOVED_PERM,
+                HttpURLConnection.HTTP_MOVED_TEMP,
+                HttpURLConnection.HTTP_SEE_OTHER,
+                307,
+                308
+            )
+            if (!isRedirect) return conn
+
+            val location = conn.getHeaderField("Location")?.trim()
+            conn.disconnect()
+            if (location.isNullOrBlank()) {
+                error("Redirect from update server missing Location header (HTTP $code).")
+            }
+            if (hop >= MAX_REDIRECTS) {
+                error("Too many redirects while reaching update server.")
+            }
+            current = URL(URL(current), location).toString()
+        }
+        error("Too many redirects while reaching update server.")
+    }
+
+    private fun appendCacheBuster(url: String): String {
+        val sep = if (url.contains('?')) "&" else "?"
+        return "${url}${sep}t=${System.currentTimeMillis()}"
+    }
+
+    private fun describeHttpError(code: Int, isApkDownload: Boolean): String {
+        val target = if (isApkDownload) "APK download" else "Update feed"
+        return when (code) {
+            404 -> if (isApkDownload) {
+                "APK file not found (HTTP 404). Make sure the release APK is published to a public releases repo."
+            } else {
+                "Update feed not found (HTTP 404). If the repo is private, publish update.json & APKs to a public releases repo."
+            }
+            401, 403 -> "$target denied access (HTTP $code). Check that the releases repo is public and not rate-limited."
+            in 500..599 -> "Update server error (HTTP $code). Please retry shortly."
+            else -> "$target failed (HTTP $code)."
+        }
+    }
+
+    private fun mapUpdateError(error: Throwable): String = when (error) {
+        is UnknownHostException -> "No internet connection or DNS error while checking updates."
+        is SocketTimeoutException -> "Update connection timed out. Check your network and retry."
+        is SSLException -> "Secure connection (TLS) failed while reaching update server."
+        is JSONException -> "Update manifest is invalid or corrupted (not valid JSON)."
+        else -> error.message?.takeIf { it.isNotBlank() } ?: "Failed to check for updates."
     }
 }

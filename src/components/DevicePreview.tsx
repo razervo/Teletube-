@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  Bell,
   Check,
   CheckSquare,
   Cloud,
@@ -37,6 +38,7 @@ import {
   Send,
   Settings,
   Share2,
+  Shield,
   ShieldCheck,
   Shuffle,
   SkipBack,
@@ -180,8 +182,20 @@ export function DevicePreview() {
   const [defaultPresetId, setDefaultPresetId] = useState('audio_mp3_320');
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updatePhase, setUpdatePhase] = useState<
-    'idle' | 'checking' | 'available' | 'downloading' | 'verifying' | 'permission' | 'ready' | 'installed'
+    | 'idle'
+    | 'checking'
+    | 'available'
+    | 'downloading'
+    | 'verifying'
+    | 'permission'
+    | 'ready'
+    | 'installed'
+    | 'error'
+    | 'download_error'
   >('idle');
+  const [updateErrorMsg, setUpdateErrorMsg] = useState<string | null>(null);
+  const [showUpdateNotification, setShowUpdateNotification] = useState(false);
+  const [showMandatoryUpdateDialog, setShowMandatoryUpdateDialog] = useState(false);
   const [updateProgress, setUpdateProgress] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -2718,6 +2732,9 @@ export function DevicePreview() {
                         <p className={`text-[10px] ${mutedText}`}>
                           Ready for seamless over-the-top updates
                         </p>
+                        <p className={`mt-1 text-[10px] tabular-nums ${mutedText}`}>
+                          Installed: v2.1.0 (build 12)
+                        </p>
                       </div>
                       <div className="flex gap-2 pt-1">
                         <button
@@ -2730,18 +2747,58 @@ export function DevicePreview() {
                         <button
                           type="button"
                           onClick={() => {
+                            setUpdateErrorMsg(null);
                             setUpdatePhase('checking');
                             setUpdateProgress(0);
-                            window.setTimeout(() => setUpdatePhase('available'), 550);
+                            window.setTimeout(() => {
+                              setUpdatePhase('available');
+                              setShowUpdateNotification(true);
+                              setShowMandatoryUpdateDialog(true);
+                            }, 550);
                           }}
                           className={`flex-1 rounded-xl border ${borderCol} ${surface} py-2 text-[11px] font-semibold cursor-pointer`}
                         >
                           {updatePhase === 'checking' ? 'Checking…' : 'Check Update'}
                         </button>
                       </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUpdateErrorMsg(null);
+                            setUpdateProgress(0);
+                            setUpdatePhase('available');
+                            setShowUpdateNotification(true);
+                            setShowMandatoryUpdateDialog(true);
+                          }}
+                          className={`flex-1 rounded-xl border ${borderCol} ${surfaceSubtle} py-1.5 text-[10px] font-semibold cursor-pointer`}
+                        >
+                          Simulate new release
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowUpdateNotification(false);
+                            setShowMandatoryUpdateDialog(false);
+                            setUpdateErrorMsg(
+                              'Update feed not found (HTTP 404). If the repo is private, publish update.json & APKs to a public releases repo.'
+                            );
+                            setUpdatePhase('error');
+                          }}
+                          className={`flex-1 rounded-xl border border-rose-500/30 bg-rose-500/10 py-1.5 text-[10px] font-semibold text-rose-500 cursor-pointer`}
+                        >
+                          Simulate HTTP 404
+                        </button>
+                      </div>
                       {updateMsg && <p className={`text-[10px] ${mutedText}`}>{updateMsg}</p>}
+                      {updatePhase === 'error' && updateErrorMsg && (
+                        <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-[10px] text-rose-500">
+                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span>{updateErrorMsg} Tap Check Update to retry.</span>
+                        </div>
+                      )}
 
-                      {updatePhase !== 'idle' && updatePhase !== 'checking' && (
+                      {updatePhase !== 'idle' && updatePhase !== 'checking' && updatePhase !== 'error' && (
                         <div className={`rounded-2xl border ${borderCol} ${surface} p-3 space-y-2`}>
                           <div className="flex items-center gap-2">
                             {updatePhase === 'verifying' || updatePhase === 'installed' ? (
@@ -3600,6 +3657,229 @@ export function DevicePreview() {
                 );
               })()}
             </>
+          )}
+
+          {/* Simulated Android System Notification Banner (App Updates channel) */}
+          {showUpdateNotification && (
+            <button
+              type="button"
+              onClick={() => setShowMandatoryUpdateDialog(true)}
+              className={`absolute inset-x-3 top-[46px] z-[75] flex items-start gap-2.5 rounded-2xl border p-2.5 text-left shadow-2xl backdrop-blur-md cursor-pointer ${
+                isDark
+                  ? 'border-white/15 bg-[#1B1B22]/95 text-white'
+                  : 'border-black/10 bg-white/95 text-[#111113]'
+              }`}
+            >
+              <div
+                className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                  isDark ? 'bg-[#1DB954]/20 text-[#1DB954]' : 'bg-[#15803D]/15 text-[#15803D]'
+                }`}
+              >
+                <Bell className="h-3.5 w-3.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[10px] font-semibold">App Updates · now</span>
+                  <span className={`text-[9px] font-medium ${accentText}`}>TeleTube</span>
+                </div>
+                <p className="truncate text-[11px] font-semibold">
+                  TeleTube v{SAMPLE_UPDATE_INFO.versionName} is available
+                </p>
+                <p className={`truncate text-[10px] ${mutedText}`}>
+                  {SAMPLE_UPDATE_INFO.changelog}
+                </p>
+              </div>
+            </button>
+          )}
+
+          {/* Mandatory Non-Dismissible Update Dialog */}
+          {showMandatoryUpdateDialog && (
+            <div className="absolute inset-0 z-[80] flex items-center justify-center bg-black/75 p-4 backdrop-blur-[2px]">
+              <div
+                role="alertdialog"
+                aria-modal="true"
+                aria-labelledby="mandatory-update-title"
+                className={`w-full rounded-3xl border p-4 shadow-2xl ${
+                  isDark
+                    ? 'border-white/12 bg-[#16161C] text-white'
+                    : 'border-black/10 bg-white text-[#111113]'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+                      updatePhase === 'download_error'
+                        ? 'bg-rose-500/15 text-rose-500'
+                        : isDark
+                          ? 'bg-[#1DB954]/18 text-[#1DB954]'
+                          : 'bg-[#15803D]/15 text-[#15803D]'
+                    }`}
+                  >
+                    {updatePhase === 'download_error' ? (
+                      <AlertCircle className="h-5 w-5" />
+                    ) : updatePhase === 'verifying' ? (
+                      <Shield className="h-5 w-5" />
+                    ) : (
+                      <DownloadCloud className="h-5 w-5" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <h3 id="mandatory-update-title" className="text-sm font-bold">
+                      Update Required
+                    </h3>
+                    <p className={`text-[11px] font-semibold ${accentText}`}>
+                      TeleTube v{SAMPLE_UPDATE_INFO.versionName} · build {SAMPLE_UPDATE_INFO.versionCode}
+                    </p>
+                  </div>
+                </div>
+
+                <div
+                  className={`mt-3 space-y-1 rounded-xl px-3 py-2 text-[10px] tabular-nums ${
+                    isDark ? 'bg-white/[0.04]' : 'bg-black/[0.04]'
+                  }`}
+                >
+                  <div className="flex justify-between">
+                    <span className={mutedText}>Installed</span>
+                    <span className="font-medium">v2.1.0 (build 12)</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className={mutedText}>Package</span>
+                    <span className="font-medium">
+                      {SAMPLE_UPDATE_INFO.abi} · {formatFileSize(SAMPLE_UPDATE_INFO.sizeBytes)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-3">
+                  <p className="text-[10px] font-semibold">What&apos;s new</p>
+                  <p className={`mt-0.5 text-[10px] leading-relaxed ${mutedText}`}>
+                    {SAMPLE_UPDATE_INFO.changelog}
+                  </p>
+                </div>
+
+                <div className="mt-4">
+                  {(updatePhase === 'available' || updatePhase === 'idle') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUpdateErrorMsg(null);
+                        setUpdateProgress(10);
+                        setUpdatePhase('downloading');
+                      }}
+                      className={`w-full rounded-xl py-2.5 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                    >
+                      Update Now
+                    </button>
+                  )}
+
+                  {updatePhase === 'downloading' && (
+                    <div className="space-y-1.5">
+                      <div className={`h-1.5 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
+                        <div
+                          className={`h-full transition-all duration-200 ${accentBg}`}
+                          style={{ width: `${updateProgress}%` }}
+                        />
+                      </div>
+                      <div className={`flex justify-between text-[10px] tabular-nums ${mutedText}`}>
+                        <span>
+                          Downloading APK ·{' '}
+                          {formatFileSize((SAMPLE_UPDATE_INFO.sizeBytes * updateProgress) / 100)}
+                        </span>
+                        <span className="font-semibold">{updateProgress}%</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {updatePhase === 'verifying' && (
+                    <div className="space-y-1.5">
+                      <div className={`h-1.5 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
+                        <div className={`h-full w-full animate-pulse ${accentBg}`} />
+                      </div>
+                      <p className={`text-[10px] ${mutedText}`}>
+                        Verifying SHA-256 ({SAMPLE_UPDATE_INFO.sha256Short})…
+                      </p>
+                    </div>
+                  )}
+
+                  {updatePhase === 'permission' && (
+                    <div className="space-y-2">
+                      <p className="text-[10px] text-rose-500">
+                        Enable &ldquo;Install unknown apps&rdquo; for TeleTube, then tap below to finish updating.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUpdatePhase('ready');
+                          showToast('Install permission granted');
+                        }}
+                        className={`w-full rounded-xl py-2.5 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                      >
+                        Allow Unknown Apps &amp; Install
+                      </button>
+                    </div>
+                  )}
+
+                  {updatePhase === 'ready' && (
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUpdatePhase('installed');
+                          setShowUpdateNotification(false);
+                          showToast(`Opening installer for v${SAMPLE_UPDATE_INFO.versionName}`);
+                        }}
+                        className={`w-full rounded-xl py-2.5 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                      >
+                        Install Update
+                      </button>
+                      <p className={`text-[9px] leading-snug ${mutedText}`}>
+                        If Android warns about a conflicting signature, uninstall the old debug build once before installing.
+                      </p>
+                    </div>
+                  )}
+
+                  {updatePhase === 'download_error' && (
+                    <div className="space-y-2">
+                      <p className="text-[10px] text-rose-500">
+                        {updateErrorMsg || 'APK download interrupted. Check your connection.'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUpdateErrorMsg(null);
+                          setUpdateProgress(12);
+                          setUpdatePhase('downloading');
+                        }}
+                        className={`w-full rounded-xl py-2.5 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                      >
+                        Retry Update
+                      </button>
+                    </div>
+                  )}
+
+                  {updatePhase === 'installed' && (
+                    <div className="space-y-2">
+                      <div className={`flex items-center gap-1.5 text-[11px] font-semibold ${accentText}`}>
+                        <ShieldCheck className="h-4 w-4 shrink-0" />
+                        <span>Verified APK opened in Android installer.</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowMandatoryUpdateDialog(false)}
+                        className={`w-full rounded-xl border ${borderCol} py-2 text-[11px] font-semibold cursor-pointer`}
+                      >
+                        Return to Preview
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className={`mt-3 flex items-center justify-center gap-1 text-[9px] ${mutedText}`}>
+                  <Shield className="h-3 w-3 shrink-0" />
+                  <span>SHA-256 verified release update required to continue</span>
+                </div>
+              </div>
+            </div>
           )}
 
           {/* Toast */}

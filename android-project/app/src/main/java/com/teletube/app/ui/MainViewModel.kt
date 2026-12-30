@@ -7,9 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.teletube.app.BuildConfig
 import com.teletube.app.data.TeleTubePreferences
 import com.teletube.app.engine.AppUpdateChecker
+import com.teletube.app.engine.AppUpdateNotifier
 import com.teletube.app.engine.DownloadEngine
 import com.teletube.app.engine.DownloadQueueManager
 import com.teletube.app.engine.TdLibManager
+import com.teletube.app.model.AppUpdateInfo
 import com.teletube.app.model.AppUpdateState
 import com.teletube.app.model.CustomPlaylist
 import com.teletube.app.model.DeleteScope
@@ -92,6 +94,7 @@ data class MainUiState(
     val maxConcurrentDownloads: Int = 2,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val appUpdateState: AppUpdateState = AppUpdateState.Idle,
+    val pendingMandatoryUpdate: AppUpdateInfo? = null,
     val buildSigningKind: AppUpdateChecker.BuildSigningKind = AppUpdateChecker.BuildSigningKind.UNKNOWN
 )
 
@@ -101,6 +104,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val playerController = TeleTubePlayerController(application)
     private var searchJob: Job? = null
     private var pendingEngineRetry: (() -> Unit)? = null
+    private var lastResumeUpdateCheckMs: Long = 0L
 
     private val _uiState = MutableStateFlow(
         MainUiState(
@@ -150,6 +154,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         if (BuildConfig.UPDATE_MANIFEST_URL.isNotBlank()) {
+            lastResumeUpdateCheckMs = System.currentTimeMillis()
             checkForAppUpdate(silent = true)
         }
         refreshLibrary()
@@ -1204,13 +1209,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun checkForAppUpdateOnResume() {
+        if (BuildConfig.UPDATE_MANIFEST_URL.isBlank()) return
+        val cur = _uiState.value.appUpdateState
+        if (cur is AppUpdateState.Downloading || cur is AppUpdateState.Verifying || cur is AppUpdateState.Checking) {
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastResumeUpdateCheckMs < 5 * 60 * 1000L) return
+        lastResumeUpdateCheckMs = now
+        checkForAppUpdate(silent = true)
+    }
+
     fun checkForAppUpdate(silent: Boolean = false) {
+        val cur = _uiState.value.appUpdateState
+        if (cur is AppUpdateState.Downloading || cur is AppUpdateState.Verifying) {
+            return
+        }
         viewModelScope.launch {
             if (!silent) {
+                lastResumeUpdateCheckMs = System.currentTimeMillis()
                 _uiState.update { it.copy(appUpdateState = AppUpdateState.Checking) }
             }
             val result = AppUpdateChecker.checkForUpdate()
-            if (silent && result !is AppUpdateState.UpdateAvailable) return@launch
+            if (result is AppUpdateState.UpdateAvailable) {
+                val info = result.info
+                if (info.versionCode > prefs.getLastNotifiedUpdateCode()) {
+                    AppUpdateNotifier.notifyUpdateAvailable(getApplication(), info)
+                    prefs.setLastNotifiedUpdateCode(info.versionCode)
+                }
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = result,
+                        pendingMandatoryUpdate = info
+                    )
+                }
+                return@launch
+            }
+            if (result is AppUpdateState.UpToDate) {
+                AppUpdateNotifier.clearUpdateNotification(getApplication())
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = if (silent) it.appUpdateState else result,
+                        pendingMandatoryUpdate = null
+                    )
+                }
+                return@launch
+            }
+            if (silent) return@launch
             _uiState.update { it.copy(appUpdateState = result) }
         }
     }
@@ -1220,11 +1266,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is AppUpdateState.UpdateAvailable -> cur.info
             is AppUpdateState.ReadyToInstall -> cur.info
             is AppUpdateState.PermissionRequired -> cur.info
-            else -> return
-        }
+            is AppUpdateState.Error -> _uiState.value.pendingMandatoryUpdate
+            else -> _uiState.value.pendingMandatoryUpdate
+        } ?: return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
+                    pendingMandatoryUpdate = info,
                     appUpdateState = AppUpdateState.Downloading(
                         info = info,
                         progressPercent = 0f,
@@ -1249,6 +1297,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     AppUpdateChecker.InstallResult.LAUNCHED -> {
                         _uiState.update {
                             it.copy(
+                                pendingMandatoryUpdate = info,
                                 appUpdateState = AppUpdateState.ReadyToInstall(info, apkFile.absolutePath),
                                 toastMessage = "Opening installer for v${info.versionName}…"
                             )
@@ -1257,6 +1306,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     AppUpdateChecker.InstallResult.PERMISSION_REQUIRED -> {
                         _uiState.update {
                             it.copy(
+                                pendingMandatoryUpdate = info,
                                 appUpdateState = AppUpdateState.PermissionRequired(info, apkFile.absolutePath),
                                 toastMessage = "Allow \"Install unknown apps\" for TeleTube."
                             )
@@ -1264,13 +1314,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     AppUpdateChecker.InstallResult.FAILED -> {
                         _uiState.update {
-                            it.copy(appUpdateState = AppUpdateState.Error("Failed to launch APK installer."))
+                            it.copy(
+                                pendingMandatoryUpdate = info,
+                                appUpdateState = AppUpdateState.Error("Failed to launch APK installer.")
+                            )
                         }
                     }
                 }
             }.onFailure { err ->
                 _uiState.update {
-                    it.copy(appUpdateState = AppUpdateState.Error(err.message ?: "Update download failed."))
+                    it.copy(
+                        pendingMandatoryUpdate = info,
+                        appUpdateState = AppUpdateState.Error(err.message ?: "Update download failed.")
+                    )
                 }
             }
         }
@@ -1286,6 +1342,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AppUpdateChecker.InstallResult.LAUNCHED -> {
                 _uiState.update {
                     it.copy(
+                        pendingMandatoryUpdate = info,
                         appUpdateState = AppUpdateState.ReadyToInstall(info, apkPath),
                         toastMessage = "Opening installer for v${info.versionName}…"
                     )
@@ -1294,6 +1351,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AppUpdateChecker.InstallResult.PERMISSION_REQUIRED -> {
                 _uiState.update {
                     it.copy(
+                        pendingMandatoryUpdate = info,
                         appUpdateState = AppUpdateState.PermissionRequired(info, apkPath),
                         toastMessage = "Enable \"Install unknown apps\" first."
                     )
@@ -1301,7 +1359,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             AppUpdateChecker.InstallResult.FAILED -> {
                 _uiState.update {
-                    it.copy(appUpdateState = AppUpdateState.Error("Downloaded APK is missing. Tap Check Update to retry."))
+                    it.copy(
+                        pendingMandatoryUpdate = info,
+                        appUpdateState = AppUpdateState.Error("Downloaded APK is missing. Tap Retry Update to download again.")
+                    )
                 }
             }
         }
