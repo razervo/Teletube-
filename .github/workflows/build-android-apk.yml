@@ -187,14 +187,6 @@ jobs:
           changelog = os.environ["CHANGELOG"]
           apks_dir = pathlib.Path("dist-site/apks")
 
-          abi_offsets = {
-              "armeabi-v7a": 1,
-              "arm64-v8a": 2,
-              "x86": 3,
-              "x86_64": 4,
-              "universal": 0,
-          }
-
           abi_map = {}
           sha_lines = []
           for apk in sorted(apks_dir.glob("*.apk")):
@@ -220,7 +212,6 @@ jobs:
                   "url": download_url,
                   "sizeBytes": len(data),
                   "sha256": digest,
-                  "abiVersionCode": vcode * 10 + abi_offsets.get(abi, 0),
               }
 
           manifest = {

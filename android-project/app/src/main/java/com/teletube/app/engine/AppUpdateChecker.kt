@@ -116,12 +116,10 @@ object AppUpdateChecker {
                 )
             }
 
-            val remoteAbiCode = asset.optInt("abiVersionCode", 0)
-            val isNewer = if (remoteAbiCode > 0) {
-                remoteAbiCode > BuildConfig.VERSION_CODE
-            } else {
-                remoteVersionCode > BuildConfig.BASE_VERSION_CODE
-            }
+            // Always compare base build numbers (GITHUB_RUN_NUMBER).
+            // Never compare ABI-scaled versionCode (base * 10 + offset) against BuildConfig.VERSION_CODE,
+            // because AGP keeps BuildConfig.VERSION_CODE at defaultConfig.versionCode (the base number).
+            val isNewer = remoteVersionCode > BuildConfig.BASE_VERSION_CODE
 
             if (!isNewer) {
                 return@runCatching AppUpdateState.UpToDate(BuildConfig.VERSION_NAME)
@@ -231,12 +229,35 @@ object AppUpdateChecker {
 
     enum class InstallResult {
         LAUNCHED,
+        ALREADY_INSTALLED,
         PERMISSION_REQUIRED,
         FAILED
     }
 
+    @Suppress("DEPRECATION")
+    private fun isArchiveAlreadyInstalledOrOlder(context: Context, apkFile: File): Boolean = runCatching {
+        val pm = context.packageManager
+        val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, 0) ?: return false
+        val installedInfo = pm.getPackageInfo(context.packageName, 0)
+        val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            archiveInfo.versionCode.toLong()
+        }
+        val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            installedInfo.longVersionCode
+        } else {
+            installedInfo.versionCode.toLong()
+        }
+        archiveInfo.packageName == context.packageName && archiveCode <= installedCode
+    }.getOrDefault(false)
+
     fun installApk(context: Context, apkFile: File): InstallResult {
         if (!apkFile.exists() || apkFile.length() == 0L) return InstallResult.FAILED
+        if (isArchiveAlreadyInstalledOrOlder(context, apkFile)) {
+            runCatching { apkFile.delete() }
+            return InstallResult.ALREADY_INSTALLED
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {

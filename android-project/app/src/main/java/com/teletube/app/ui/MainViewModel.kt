@@ -1303,6 +1303,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
+                    AppUpdateChecker.InstallResult.ALREADY_INSTALLED -> {
+                        AppUpdateNotifier.clearUpdateNotification(getApplication())
+                        _uiState.update {
+                            it.copy(
+                                pendingMandatoryUpdate = null,
+                                appUpdateState = AppUpdateState.UpToDate(BuildConfig.VERSION_NAME),
+                                toastMessage = "TeleTube is already up to date."
+                            )
+                        }
+                    }
                     AppUpdateChecker.InstallResult.PERMISSION_REQUIRED -> {
                         _uiState.update {
                             it.copy(
@@ -1345,6 +1355,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         pendingMandatoryUpdate = info,
                         appUpdateState = AppUpdateState.ReadyToInstall(info, apkPath),
                         toastMessage = "Opening installer for v${info.versionName}…"
+                    )
+                }
+            }
+            AppUpdateChecker.InstallResult.ALREADY_INSTALLED -> {
+                AppUpdateNotifier.clearUpdateNotification(getApplication())
+                _uiState.update {
+                    it.copy(
+                        pendingMandatoryUpdate = null,
+                        appUpdateState = AppUpdateState.UpToDate(BuildConfig.VERSION_NAME),
+                        toastMessage = "TeleTube is already up to date."
                     )
                 }
             }
