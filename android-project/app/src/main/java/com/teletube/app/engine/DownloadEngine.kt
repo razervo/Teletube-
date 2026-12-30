@@ -54,6 +54,8 @@ object DownloadEngine {
         Regex("""Downloading (?:item|video) (\d+) of (\d+)""", RegexOption.IGNORE_CASE)
     private val stdProgressRegex =
         Regex("""\[download]\s+([\d.]+)%\s+of\s+~?([\d.]+)\s*([KMG]?i?B)(?:\s+at\s+([\d.]+)\s*([KMG]?i?B)/s)?(?:\s+ETA\s+(\d+:\d+(?::\d+)?))?""", RegexOption.IGNORE_CASE)
+    private val aria2ProgressRegex =
+        Regex("""([\d.]+)([KMG]?i?B)/([\d.]+)([KMG]?i?B)\((\d+)%\).*?DL:([\d.]+)([KMG]?i?B)""", RegexOption.IGNORE_CASE)
 
     private val searchCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry<List<SearchResult>>>()
     private val previewCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry<MediaPreview>>()
@@ -293,7 +295,9 @@ object DownloadEngine {
                 addOption("--dump-single-json")
                 addOption("--no-warnings")
                 addOption("--no-check-certificates")
-                addOption("--socket-timeout", "12")
+                addOption("--no-check-formats")
+                addOption("--extractor-args", "youtube:player_client=android,web_safari")
+                addOption("--socket-timeout", "10")
                 addOption("--flat-playlist")
             }
             val response = executeWithInitRetry { YoutubeDL.getInstance().execute(request) }
@@ -388,6 +392,8 @@ object DownloadEngine {
                     addOption("--no-playlist")
                     addOption("--no-warnings")
                     addOption("--no-check-certificates")
+                    addOption("--no-check-formats")
+                    addOption("--extractor-args", "youtube:player_client=android,web_safari")
                     addOption("--socket-timeout", "10")
                 }
                 val out = executeWithInitRetry { YoutubeDL.getInstance().execute(request) }.out.trim()
@@ -599,11 +605,15 @@ object DownloadEngine {
             addOption("--no-playlist")
             addOption("--newline")
             addOption("--progress")
+            addOption("--no-quiet")
+            addOption("--progress-delta", "0.15")
             addOption("--progress-template", "download:TTPROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress._percent_str)s")
-            addOption("--concurrent-fragments", "4")
+            addOption("--concurrent-fragments", "6")
+            addOption("--http-chunk-size", "2M")
             addOption("--buffer-size", "32K")
             addOption("--socket-timeout", "15")
             addOption("--no-check-certificates")
+            addOption("--extractor-args", "youtube:player_client=android,web_safari")
             addOption("--retries", "3")
             addOption("--fragment-retries", "3")
             addOption("-o", outputTemplate)
@@ -658,9 +668,80 @@ object DownloadEngine {
                 addOption("--postprocessor-args", "ffmpeg:${metaParts.joinToString(" ")}")
             }
 
-            if (job.useAria2c) {
-                addOption("--downloader", "libaria2c.so")
-                addOption("--downloader-args", "aria2c:-x 8 -s 8 -k 1M --file-allocation=none")
+            // Native yt-dlp concurrent fragment hooks preserve real 100ms progress output cleanly
+        }
+    }
+
+    suspend fun downloadDirectHttpAudio(
+        url: String,
+        outputFile: File,
+        onProgress: (ProgressSnapshot) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 12_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "TeleTube/2.3 Android")
+            }
+            try {
+                val code = conn.responseCode
+                require(code in 200..299) { "HTTP $code downloading track" }
+                val total = conn.contentLengthLong.takeIf { it > 0L } ?: 0L
+                outputFile.parentFile?.mkdirs()
+                val buf = ByteArray(128 * 1024)
+                var downloaded = 0L
+                var lastEmit = 0L
+                var windowStart = System.currentTimeMillis()
+                var windowBytes = 0L
+                var speedBps = 0L
+
+                conn.inputStream.use { input ->
+                    outputFile.outputStream().use { out ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            downloaded += read
+                            windowBytes += read
+                            val now = System.currentTimeMillis()
+                            if (now - windowStart >= 250L) {
+                                val dt = (now - windowStart).coerceAtLeast(1L)
+                                speedBps = (windowBytes * 1000L / dt).coerceAtLeast(0L)
+                                windowStart = now
+                                windowBytes = 0L
+                            }
+                            if (now - lastEmit >= 110L) {
+                                lastEmit = now
+                                val pct = if (total > 0L) (downloaded * 100f / total).coerceIn(0f, 100f) else 25f
+                                val eta = if (total > downloaded && speedBps > 0L) ((total - downloaded) / speedBps) else -1L
+                                onProgress(
+                                    ProgressSnapshot(
+                                        percent = pct,
+                                        bytesDownloaded = downloaded,
+                                        totalBytes = total,
+                                        bytesPerSec = speedBps,
+                                        etaSeconds = eta,
+                                        phaseLine = if (total > 0L) "Downloading · ${pct.toInt()}%" else "Downloading direct stream…"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                onProgress(
+                    ProgressSnapshot(
+                        percent = 100f,
+                        bytesDownloaded = downloaded,
+                        totalBytes = downloaded.coerceAtLeast(total),
+                        bytesPerSec = speedBps,
+                        etaSeconds = 0L,
+                        phaseLine = "Saving to library…"
+                    )
+                )
+                outputFile
+            } finally {
+                conn.disconnect()
             }
         }
     }
@@ -669,8 +750,9 @@ object DownloadEngine {
         val trimmed = line.trim()
         if (trimmed.isBlank()) return null
 
-        if (trimmed.startsWith("TTPROG|")) {
-            val parts = trimmed.split('|')
+        val ttIdx = trimmed.indexOf("TTPROG|")
+        if (ttIdx >= 0) {
+            val parts = trimmed.substring(ttIdx).split('|')
             if (parts.size >= 7) {
                 val dl = parts[1].toDoubleOrNull()?.toLong()?.coerceAtLeast(0L) ?: 0L
                 val totalExact = parts[2].toDoubleOrNull()?.toLong()?.takeIf { it > 0L }
@@ -709,6 +791,33 @@ object DownloadEngine {
                 bytesPerSec = speed,
                 etaSeconds = eta,
                 phaseLine = if (pct >= 99.5f) "Finalizing file…" else "Downloading · ${pct.toInt()}%"
+            )
+        }
+
+        val am = aria2ProgressRegex.find(trimmed)
+        if (am != null) {
+            val dl = parseUnitBytes(am.groupValues[1], am.groupValues[2])
+            val total = parseUnitBytes(am.groupValues[3], am.groupValues[4])
+            val pct = am.groupValues[5].toFloatOrNull()?.coerceIn(0f, 100f) ?: fallbackPercent
+            val speed = parseUnitBytes(am.groupValues[6], am.groupValues[7])
+            return ProgressSnapshot(
+                percent = pct,
+                bytesDownloaded = dl,
+                totalBytes = total,
+                bytesPerSec = speed,
+                etaSeconds = fallbackEta,
+                phaseLine = "Downloading · ${pct.toInt()}%"
+            )
+        }
+
+        if (trimmed.contains("[youtube]", true) || trimmed.contains("[info]", true) || trimmed.contains("Destination:", true)) {
+            return ProgressSnapshot(
+                percent = fallbackPercent.coerceAtLeast(1f),
+                bytesDownloaded = 0L,
+                totalBytes = 0L,
+                bytesPerSec = 0L,
+                etaSeconds = fallbackEta,
+                phaseLine = if (trimmed.contains("Destination:", true)) "Starting transfer…" else "Preparing stream…"
             )
         }
 

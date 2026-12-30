@@ -251,6 +251,9 @@ class MainActivity : ComponentActivity() {
                                         viewModel.enqueueSingleCatalogTrack(track)
                                         currentTab = AppDestination.DOWNLOADS
                                     },
+                                    onPreviewCatalogTrack = { track ->
+                                        viewModel.previewCatalogTrackOnline(track)
+                                    },
                                     onRetryArtistDiscography = viewModel::retryArtistDiscography,
                                     onDismissArtistDiscography = viewModel::dismissArtistDiscography,
                                     onLoadReleaseTracks = viewModel::loadReleaseTracks,
@@ -262,7 +265,14 @@ class MainActivity : ComponentActivity() {
                                         viewModel.enqueueMultipleReleases(artistName, selections, preset)
                                         currentTab = AppDestination.DOWNLOADS
                                     },
-                                    onOpenFormatPreview = viewModel::openFormatPreview,
+                                    onToggleYoutubeSelection = viewModel::toggleYoutubeSelection,
+                                    onDownloadYoutubeBatch = { preset ->
+                                        viewModel.downloadSelectedYoutube(preset)
+                                        currentTab = AppDestination.DOWNLOADS
+                                    },
+                                    onOpenFormatPreview = { url, title, uploader, thumb, dur ->
+                                        viewModel.openFormatPreview(url, title, uploader, thumb, dur)
+                                    },
                                     onPreviewYoutubeOnline = viewModel::previewOnlineYoutube,
                                     onDismissPreview = viewModel::dismissPreview,
                                     onSelectFormat = viewModel::selectFormat,

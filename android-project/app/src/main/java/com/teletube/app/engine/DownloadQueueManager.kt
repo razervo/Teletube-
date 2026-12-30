@@ -403,59 +403,99 @@ object DownloadQueueManager {
         var lastPhase = TransferPhase.CONNECTING
         var lastSampleTime = System.currentTimeMillis()
         var lastSampleBytes = 0L
-        try {
-            val request = DownloadEngine.buildJobRequest(job, stagingDir, overrideTargetUrl = resolvedTargetUrl)
-            DownloadEngine.executeRequest(context, request, job.id) { progress, etaSeconds, line ->
-                val snap = DownloadEngine.parseProgressLine(
-                    line,
-                    progress.coerceAtLeast(lastPct),
-                    if (etaSeconds >= 0L) etaSeconds else lastEta
-                )
-                val now = System.currentTimeMillis()
-                if (snap != null) {
-                    lastPct = snap.percent
-                    if (snap.bytesDownloaded > 0L) lastBytes = snap.bytesDownloaded
-                    if (snap.totalBytes > 0L) lastTotal = snap.totalBytes
-                    if (snap.bytesPerSec > 0L) {
-                        lastSpeed = if (lastSpeed == 0L) snap.bytesPerSec
-                        else ((lastSpeed * 55 + snap.bytesPerSec * 45) / 100)
-                        lastSampleTime = now
-                        lastSampleBytes = lastBytes
-                    } else if (lastBytes > lastSampleBytes && now - lastSampleTime >= 180L) {
-                        val dt = (now - lastSampleTime).coerceAtLeast(1L)
-                        val instant = ((lastBytes - lastSampleBytes) * 1000L / dt).coerceAtLeast(0L)
-                        lastSpeed = if (lastSpeed == 0L) instant else ((lastSpeed * 55 + instant * 45) / 100)
-                        lastSampleTime = now
-                        lastSampleBytes = lastBytes
-                    }
-                    if (snap.etaSeconds >= 0L) lastEta = snap.etaSeconds
-                    lastPhaseLine = snap.phaseLine
-                    lastPhase = when {
-                        lastPhaseLine.startsWith("Converting") || lastPhaseLine.startsWith("Merging") || lastPhaseLine.startsWith("Tagging") -> TransferPhase.COPYING
-                        lastBytes > 0L || lastPct > 0.2f -> TransferPhase.TRANSFERRING
-                        else -> TransferPhase.CONNECTING
-                    }
-                } else if (progress > 0f) {
-                    lastPct = progress.coerceIn(0f, 100f)
-                    if (etaSeconds >= 0L) lastEta = etaSeconds
-                    lastPhaseLine = "Downloading · ${lastPct.toInt()}%"
-                    lastPhase = TransferPhase.TRANSFERRING
+        val directHttpTarget = (resolvedTargetUrl ?: job.urlOrRef).trim()
+        val isDirectHttpAudio = directHttpTarget.startsWith("http") && (
+            directHttpTarget.contains("jamendo.com", ignoreCase = true) ||
+                directHttpTarget.contains("archive.org/download/", ignoreCase = true) ||
+                directHttpTarget.substringBefore('?').lowercase().let { clean ->
+                    clean.endsWith(".mp3") || clean.endsWith(".m4a") || clean.endsWith(".ogg") || clean.endsWith(".flac")
                 }
-                val isCritical = lastPct >= 99f || lastPhase == TransferPhase.COPYING
-                if (shouldEmitProgress(job.id, now, force = isCritical)) {
-                    updateJob(job.id) {
-                        it.copy(
-                            status = DownloadJobStatus.RUNNING,
-                            phase = lastPhase,
-                            progressPercent = lastPct,
-                            bytesDownloaded = lastBytes,
-                            totalBytes = lastTotal,
-                            bytesPerSec = lastSpeed,
-                            etaSeconds = lastEta,
-                            statusLine = lastPhaseLine
-                        )
+            )
+        try {
+            if (isDirectHttpAudio) {
+                val urlExt = directHttpTarget.substringBefore('?').substringAfterLast('.', "mp3").lowercase()
+                    .takeIf { it in setOf("mp3", "m4a", "ogg", "flac") } ?: "mp3"
+                val safeTitle = job.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(110)
+                val outFile = File(stagingDir, "$safeTitle.$urlExt")
+                DownloadEngine.downloadDirectHttpAudio(directHttpTarget, outFile) { snap ->
+                    val now = System.currentTimeMillis()
+                    lastPct = snap.percent
+                    lastBytes = snap.bytesDownloaded
+                    lastTotal = snap.totalBytes
+                    lastSpeed = snap.bytesPerSec
+                    lastEta = snap.etaSeconds
+                    lastPhaseLine = snap.phaseLine
+                    lastPhase = if (lastPct >= 99f) TransferPhase.COPYING else TransferPhase.TRANSFERRING
+                    if (shouldEmitProgress(job.id, now, force = lastPct >= 99f)) {
+                        updateJob(job.id) {
+                            it.copy(
+                                status = DownloadJobStatus.RUNNING,
+                                phase = lastPhase,
+                                progressPercent = lastPct,
+                                bytesDownloaded = lastBytes,
+                                totalBytes = lastTotal,
+                                bytesPerSec = lastSpeed,
+                                etaSeconds = lastEta,
+                                statusLine = lastPhaseLine
+                            )
+                        }
+                        DownloadForegroundService.updateNotification(context, force = lastPct >= 99f)
                     }
-                    DownloadForegroundService.updateNotification(context, force = isCritical)
+                }.getOrThrow()
+            } else {
+                val request = DownloadEngine.buildJobRequest(job, stagingDir, overrideTargetUrl = resolvedTargetUrl)
+                DownloadEngine.executeRequest(context, request, job.id) { progress, etaSeconds, line ->
+                    val snap = DownloadEngine.parseProgressLine(
+                        line,
+                        progress.coerceAtLeast(lastPct),
+                        if (etaSeconds >= 0L) etaSeconds else lastEta
+                    )
+                    val now = System.currentTimeMillis()
+                    if (snap != null) {
+                        lastPct = snap.percent.coerceAtLeast(lastPct)
+                        if (snap.bytesDownloaded > 0L) lastBytes = snap.bytesDownloaded
+                        if (snap.totalBytes > 0L) lastTotal = snap.totalBytes
+                        if (snap.bytesPerSec > 0L) {
+                            lastSpeed = if (lastSpeed == 0L) snap.bytesPerSec
+                            else ((lastSpeed * 55 + snap.bytesPerSec * 45) / 100)
+                            lastSampleTime = now
+                            lastSampleBytes = lastBytes
+                        } else if (lastBytes > lastSampleBytes && now - lastSampleTime >= 180L) {
+                            val dt = (now - lastSampleTime).coerceAtLeast(1L)
+                            val instant = ((lastBytes - lastSampleBytes) * 1000L / dt).coerceAtLeast(0L)
+                            lastSpeed = if (lastSpeed == 0L) instant else ((lastSpeed * 55 + instant * 45) / 100)
+                            lastSampleTime = now
+                            lastSampleBytes = lastBytes
+                        }
+                        if (snap.etaSeconds >= 0L) lastEta = snap.etaSeconds
+                        lastPhaseLine = snap.phaseLine
+                        lastPhase = when {
+                            lastPhaseLine.startsWith("Converting") || lastPhaseLine.startsWith("Merging") || lastPhaseLine.startsWith("Tagging") -> TransferPhase.COPYING
+                            lastBytes > 0L || lastPct > 0.2f -> TransferPhase.TRANSFERRING
+                            else -> TransferPhase.CONNECTING
+                        }
+                    } else if (progress > 0f) {
+                        lastPct = progress.coerceIn(0f, 100f).coerceAtLeast(lastPct)
+                        if (etaSeconds >= 0L) lastEta = etaSeconds
+                        lastPhaseLine = "Downloading · ${lastPct.toInt()}%"
+                        lastPhase = TransferPhase.TRANSFERRING
+                    }
+                    val isCritical = lastPct >= 99f || lastPhase == TransferPhase.COPYING
+                    if (shouldEmitProgress(job.id, now, force = isCritical)) {
+                        updateJob(job.id) {
+                            it.copy(
+                                status = DownloadJobStatus.RUNNING,
+                                phase = lastPhase,
+                                progressPercent = lastPct,
+                                bytesDownloaded = lastBytes,
+                                totalBytes = lastTotal,
+                                bytesPerSec = lastSpeed,
+                                etaSeconds = lastEta,
+                                statusLine = lastPhaseLine
+                            )
+                        }
+                        DownloadForegroundService.updateNotification(context, force = isCritical)
+                    }
                 }
             }
 
@@ -496,7 +536,11 @@ object DownloadQueueManager {
                 }
 
                 if (prefs.getAutoUploadToSavedMessages() && TdLibManager.authState.value is TelegramAuthState.Ready) {
-                    val tempUploadFile = MediaStorage.materializeToTempFile(context, exported)
+                    val directStageSource = stagingDir.walkTopDown()
+                        .firstOrNull { it.isFile && it.length() == exported.sizeBytes }
+                    val tempUploadFile = (directStageSource?.let {
+                        MediaStorage.stageFileForUpload(context, it, exported.fileName)
+                    }) ?: MediaStorage.materializeToTempFile(context, exported)
                     if (tempUploadFile != null) {
                         queuedUploads += DownloadJob(
                             id = "up_${System.currentTimeMillis()}_${exported.fileName.hashCode()}",
@@ -674,7 +718,8 @@ object DownloadQueueManager {
             }
             val size = primary?.sizeBytes ?: file.length()
             if (prefs.getAutoUploadToSavedMessages() && TdLibManager.authState.value is TelegramAuthState.Ready) {
-                val tempUploadFile = primary?.let { MediaStorage.materializeToTempFile(context, it) }
+                val tempUploadFile = MediaStorage.stageFileForUpload(context, file, fileName)
+                    ?: primary?.let { MediaStorage.materializeToTempFile(context, it) }
                 val uploadJob = DownloadJob(
                     id = "up_${System.currentTimeMillis()}_${fileName.hashCode()}",
                     source = DownloadJobSource.TELEGRAM_UPLOAD,
@@ -812,20 +857,29 @@ object DownloadQueueManager {
         }
 
         result.onSuccess { (record, channelInfo) ->
-            val shouldDelete = record.verified &&
-                prefs.getRetentionPolicy() == LocalRetentionPolicy.AUTO_DELETE_AFTER_VERIFIED_UPLOAD
-            val statusText = if (shouldDelete) {
-                val removed = MediaStorage.deleteLocalCopy(context, job.contentUri, job.localFilePath)
-                if (removed) "Saved to ${channelInfo.title} · local copy deleted"
-                else "Saved to ${channelInfo.title} · couldn't delete local copy"
-            } else if (!record.verified && prefs.getRetentionPolicy() == LocalRetentionPolicy.AUTO_DELETE_AFTER_VERIFIED_UPLOAD) {
-                "Saved to ${channelInfo.title} · kept local (unverified size)"
-            } else {
-                "Saved to ${channelInfo.title}"
+            // Preserve album, folder, and playlist associations on the cloud record ID before local copy is removed
+            val localItemId = "local_$fileName"
+            val resolvedAlbum = job.albumName?.takeIf { it.isNotBlank() }
+                ?: prefs.getItemAlbumMap()[localItemId]
+            val resolvedFolder = job.targetFolderId?.takeIf { it.isNotBlank() }
+                ?: prefs.getItemFolderMap()[localItemId]
+            if (!resolvedAlbum.isNullOrBlank()) {
+                prefs.setItemAlbum(record.id, resolvedAlbum)
             }
-            if (localFile != null && localFile.absolutePath.contains("UploadStaging")) {
-                runCatching { localFile.delete() }
+            if (!resolvedFolder.isNullOrBlank()) {
+                prefs.setItemFolder(record.id, resolvedFolder)
             }
+
+            val autoDeleteRequested = prefs.getRetentionPolicy() == LocalRetentionPolicy.AUTO_DELETE_AFTER_VERIFIED_UPLOAD
+            val shouldDelete = record.verified && autoDeleteRequested
+            val savedContentUri = job.contentUri
+            val savedLocalPath = job.localFilePath
+            val initialStatusText = when {
+                shouldDelete -> "Saved to ${channelInfo.title} · clearing local…"
+                !record.verified && autoDeleteRequested -> "Saved to ${channelInfo.title} · kept local (unverified size)"
+                else -> "Saved to ${channelInfo.title}"
+            }
+
             // Attach Telegram post link back to matching completed download history item too
             _jobs.update { list ->
                 list.map { existing ->
@@ -837,7 +891,10 @@ object DownloadQueueManager {
                         existing.copy(
                             telegramChatId = record.chatId,
                             telegramMessageId = record.messageId,
-                            cloudChannelTitle = channelInfo.title
+                            cloudChannelTitle = channelInfo.title,
+                            contentUri = if (shouldDelete) null else existing.contentUri,
+                            localFilePath = if (shouldDelete) null else existing.localFilePath,
+                            displayPath = if (shouldDelete) "Saved in ${channelInfo.title}" else existing.displayPath
                         )
                     } else existing
                 }
@@ -853,14 +910,71 @@ object DownloadQueueManager {
                     telegramChatId = record.chatId,
                     telegramMessageId = record.messageId,
                     cloudChannelTitle = channelInfo.title,
+                    contentUri = if (shouldDelete) null else it.contentUri,
+                    localFilePath = if (shouldDelete) null else it.localFilePath,
+                    displayPath = if (shouldDelete) "Saved in ${channelInfo.title}" else it.displayPath,
                     completedAt = System.currentTimeMillis(),
-                    statusLine = statusText
+                    statusLine = initialStatusText
                 )
             }
-            _events.value = statusText
+
+            if (shouldDelete) {
+                // Deferred background delete frees the upload queue slot immediately and refreshes Library once gone
+                scope.launch(Dispatchers.IO) {
+                    val removed = MediaStorage.deleteLocalCopy(context, savedContentUri, savedLocalPath)
+                    MediaStorage.cleanupUploadStagingFile(localFile)
+                    if (removed) {
+                        val updatedPlaylists = prefs.getPlaylists().map { p ->
+                            if (p.trackIds.contains(localItemId) && !p.trackIds.contains(record.id)) {
+                                p.copy(
+                                    trackIds = p.trackIds.map { tid -> if (tid == localItemId) record.id else tid },
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            } else p
+                        }
+                        prefs.savePlaylists(updatedPlaylists)
+                    }
+                    val finalStatus = if (removed) {
+                        "Saved to ${channelInfo.title} · local copy deleted"
+                    } else {
+                        "Saved to ${channelInfo.title} · couldn't delete local copy"
+                    }
+                    if (!removed) {
+                        _jobs.update { list ->
+                            list.map { existing ->
+                                val matchesParent = existing.id != job.id &&
+                                    existing.status == DownloadJobStatus.COMPLETED &&
+                                    !existing.fileName.isNullOrBlank() &&
+                                    existing.fileName.equals(fileName, ignoreCase = true)
+                                if (matchesParent) {
+                                    existing.copy(
+                                        contentUri = savedContentUri,
+                                        localFilePath = savedLocalPath,
+                                        displayPath = job.displayPath ?: existing.displayPath
+                                    )
+                                } else existing
+                            }
+                        }
+                    }
+                    updateJob(job.id, persist = true) { cur ->
+                        cur.copy(
+                            contentUri = if (removed) null else savedContentUri,
+                            localFilePath = if (removed) null else savedLocalPath,
+                            displayPath = if (removed) "Saved in ${channelInfo.title}" else (job.displayPath ?: cur.displayPath),
+                            statusLine = finalStatus
+                        )
+                    }
+                    _events.value = finalStatus
+                }
+            } else {
+                scope.launch(Dispatchers.IO) {
+                    MediaStorage.cleanupUploadStagingFile(localFile)
+                }
+                _events.value = initialStatusText
+            }
         }.onFailure { err ->
-            if (localFile != null && localFile.absolutePath.contains("UploadStaging")) {
-                runCatching { localFile.delete() }
+            scope.launch(Dispatchers.IO) {
+                MediaStorage.cleanupUploadStagingFile(localFile)
             }
             if (_jobs.value.firstOrNull { it.id == job.id }?.status in setOf(DownloadJobStatus.CANCELLED, DownloadJobStatus.PAUSED)) return
             updateJob(job.id, persist = true) {

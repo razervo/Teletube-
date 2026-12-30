@@ -47,6 +47,7 @@ export interface CatalogTrack {
   releaseYear?: string;
   durationSeconds: number;
   artworkUrl?: string;
+  source?: 'Deezer' | 'Apple Music' | 'Jamendo' | 'Archive.org';
 }
 
 export interface CatalogRelease {
@@ -437,6 +438,31 @@ export const SAMPLE_TELEGRAM_RESULTS: TelegramSearchItem[] = [
     isPublicChannel: true,
     thumbnail: SAMPLE_DRONE_THUMB,
   },
+  {
+    id: 'tg_9',
+    title: 'Hall of the Mountain King (Live 1995 Master)',
+    chatTitle: 'savatageband_heavymetal',
+    extension: 'mp3',
+    isVideo: false,
+    durationSeconds: 334,
+    sizeBytes: 13_400_000,
+    isSavedMessages: false,
+    isPublicChannel: true,
+    thumbnail: STUDIO_THUMB,
+  },
+  {
+    id: 'tg_10',
+    title: 'Gutter Ballet (Remastered FLAC)',
+    chatTitle: 'savatageband_heavymetal',
+    extension: 'flac',
+    isVideo: false,
+    durationSeconds: 381,
+    sizeBytes: 42_100_000,
+    isSavedMessages: false,
+    isPublicChannel: true,
+    isDocumentMedia: true,
+    thumbnail: URBAN_THUMB,
+  },
 ];
 
 export const INITIAL_FOLDERS: MediaFolder[] = [
@@ -602,12 +628,42 @@ export function formatDuration(seconds: number): string {
 }
 
 export const SAMPLE_CATALOG_ARTISTS: CatalogArtist[] = [
+  { id: 'art_savatage', name: 'Savatage', artworkUrl: STUDIO_THUMB, albumCount: 3 },
   { id: 'art_midnight', name: 'The Midnight Drift', artworkUrl: STUDIO_THUMB, albumCount: 4 },
   { id: 'art_kyoto', name: 'Kyoto Sound Archive', artworkUrl: URBAN_THUMB, albumCount: 3 },
   { id: 'art_northline', name: 'Northline', artworkUrl: SAMPLE_DRONE_THUMB, albumCount: 3 },
 ];
 
 export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
+  {
+    id: 'rel_hall_mountain',
+    artistId: 'art_savatage',
+    artistName: 'Savatage',
+    title: 'Hall of the Mountain King',
+    type: 'ALBUM',
+    releaseYear: '1987',
+    artworkUrl: STUDIO_THUMB,
+    tracks: [
+      { id: 'tr_sav_1', trackNumber: 1, title: '24 Hours Ago', artist: 'Savatage', albumTitle: 'Hall of the Mountain King', releaseYear: '1987', durationSeconds: 295, artworkUrl: STUDIO_THUMB, source: 'Deezer' },
+      { id: 'tr_sav_2', trackNumber: 2, title: 'Beyond the Doors of the Dark', artist: 'Savatage', albumTitle: 'Hall of the Mountain King', releaseYear: '1987', durationSeconds: 306, artworkUrl: STUDIO_THUMB, source: 'Deezer' },
+      { id: 'tr_sav_3', trackNumber: 3, title: 'Hall of the Mountain King', artist: 'Savatage', albumTitle: 'Hall of the Mountain King', releaseYear: '1987', durationSeconds: 334, artworkUrl: STUDIO_THUMB, source: 'Apple Music' },
+      { id: 'tr_sav_4', trackNumber: 4, title: 'Strange Wings', artist: 'Savatage', albumTitle: 'Hall of the Mountain King', releaseYear: '1987', durationSeconds: 225, artworkUrl: STUDIO_THUMB, source: 'Deezer' },
+    ],
+  },
+  {
+    id: 'rel_gutter_ballet',
+    artistId: 'art_savatage',
+    artistName: 'Savatage',
+    title: 'Gutter Ballet',
+    type: 'ALBUM',
+    releaseYear: '1989',
+    artworkUrl: URBAN_THUMB,
+    tracks: [
+      { id: 'tr_sav_5', trackNumber: 1, title: 'Of Rage and War', artist: 'Savatage', albumTitle: 'Gutter Ballet', releaseYear: '1989', durationSeconds: 287, artworkUrl: URBAN_THUMB, source: 'Apple Music' },
+      { id: 'tr_sav_6', trackNumber: 2, title: 'Gutter Ballet', artist: 'Savatage', albumTitle: 'Gutter Ballet', releaseYear: '1989', durationSeconds: 381, artworkUrl: URBAN_THUMB, source: 'Deezer' },
+      { id: 'tr_sav_7', trackNumber: 3, title: 'When the Crowds Are Gone', artist: 'Savatage', albumTitle: 'Gutter Ballet', releaseYear: '1989', durationSeconds: 345, artworkUrl: URBAN_THUMB, source: 'Archive.org' },
+    ],
+  },
   {
     id: 'rel_neon_harbor',
     artistId: 'art_midnight',
@@ -617,12 +673,12 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     releaseYear: '2025',
     artworkUrl: STUDIO_THUMB,
     tracks: [
-      { id: 'tr_nh_1', trackNumber: 1, title: 'Harbor Lights Intro', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 142, artworkUrl: STUDIO_THUMB },
-      { id: 'tr_nh_2', trackNumber: 2, title: 'After Hours Tape', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 234, artworkUrl: STUDIO_THUMB },
-      { id: 'tr_nh_3', trackNumber: 3, title: 'Analog Coastline', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 268, artworkUrl: STUDIO_THUMB },
-      { id: 'tr_nh_4', trackNumber: 4, title: 'Midnight Overpass', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 249, artworkUrl: STUDIO_THUMB },
-      { id: 'tr_nh_5', trackNumber: 5, title: 'Sodium Vapor Rain', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 215, artworkUrl: STUDIO_THUMB },
-      { id: 'tr_nh_6', trackNumber: 6, title: 'Last Ferry Out', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 281, artworkUrl: STUDIO_THUMB },
+      { id: 'tr_nh_1', trackNumber: 1, title: 'Harbor Lights Intro', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 142, artworkUrl: STUDIO_THUMB, source: 'Jamendo' },
+      { id: 'tr_nh_2', trackNumber: 2, title: 'After Hours Tape', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 234, artworkUrl: STUDIO_THUMB, source: 'Jamendo' },
+      { id: 'tr_nh_3', trackNumber: 3, title: 'Analog Coastline', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 268, artworkUrl: STUDIO_THUMB, source: 'Deezer' },
+      { id: 'tr_nh_4', trackNumber: 4, title: 'Midnight Overpass', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 249, artworkUrl: STUDIO_THUMB, source: 'Deezer' },
+      { id: 'tr_nh_5', trackNumber: 5, title: 'Sodium Vapor Rain', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 215, artworkUrl: STUDIO_THUMB, source: 'Jamendo' },
+      { id: 'tr_nh_6', trackNumber: 6, title: 'Last Ferry Out', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 281, artworkUrl: STUDIO_THUMB, source: 'Archive.org' },
     ],
   },
   {
@@ -634,9 +690,9 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     releaseYear: '2024',
     artworkUrl: URBAN_THUMB,
     tracks: [
-      { id: 'tr_te_1', trackNumber: 1, title: 'Cassette Warmth', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 204, artworkUrl: URBAN_THUMB },
-      { id: 'tr_te_2', trackNumber: 2, title: 'Velvet Delay', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 229, artworkUrl: URBAN_THUMB },
-      { id: 'tr_te_3', trackNumber: 3, title: 'Rhodes at 2AM', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 256, artworkUrl: URBAN_THUMB },
+      { id: 'tr_te_1', trackNumber: 1, title: 'Cassette Warmth', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 204, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
+      { id: 'tr_te_2', trackNumber: 2, title: 'Velvet Delay', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 229, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
+      { id: 'tr_te_3', trackNumber: 3, title: 'Rhodes at 2AM', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 256, artworkUrl: URBAN_THUMB, source: 'Archive.org' },
     ],
   },
   {
@@ -648,7 +704,7 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     releaseYear: '2026',
     artworkUrl: SAMPLE_DRONE_THUMB,
     tracks: [
-      { id: 'tr_ch_1', trackNumber: 1, title: 'Chrome Horizon', artist: 'The Midnight Drift', albumTitle: 'Chrome Horizon', releaseYear: '2026', durationSeconds: 218, artworkUrl: SAMPLE_DRONE_THUMB },
+      { id: 'tr_ch_1', trackNumber: 1, title: 'Chrome Horizon', artist: 'The Midnight Drift', albumTitle: 'Chrome Horizon', releaseYear: '2026', durationSeconds: 218, artworkUrl: SAMPLE_DRONE_THUMB, source: 'Jamendo' },
     ],
   },
   {
@@ -660,10 +716,10 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     releaseYear: '2025',
     artworkUrl: URBAN_THUMB,
     tracks: [
-      { id: 'tr_gr_1', trackNumber: 1, title: 'Platform 4 Drizzle', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 238, artworkUrl: URBAN_THUMB },
-      { id: 'tr_gr_2', trackNumber: 2, title: 'Quiet Alley Lanterns', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 261, artworkUrl: URBAN_THUMB },
-      { id: 'tr_gr_3', trackNumber: 3, title: 'Wet Asphalt Lo-Fi', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 207, artworkUrl: URBAN_THUMB },
-      { id: 'tr_gr_4', trackNumber: 4, title: 'First Train Dawn', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 274, artworkUrl: URBAN_THUMB },
+      { id: 'tr_gr_1', trackNumber: 1, title: 'Platform 4 Drizzle', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 238, artworkUrl: URBAN_THUMB, source: 'Archive.org' },
+      { id: 'tr_gr_2', trackNumber: 2, title: 'Quiet Alley Lanterns', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 261, artworkUrl: URBAN_THUMB, source: 'Archive.org' },
+      { id: 'tr_gr_3', trackNumber: 3, title: 'Wet Asphalt Lo-Fi', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 207, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
+      { id: 'tr_gr_4', trackNumber: 4, title: 'First Train Dawn', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 274, artworkUrl: URBAN_THUMB, source: 'Archive.org' },
     ],
   },
   {
@@ -675,7 +731,7 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     releaseYear: '2024',
     artworkUrl: STUDIO_THUMB,
     tracks: [
-      { id: 'tr_dt_1', trackNumber: 1, title: 'Dusk Transit', artist: 'Kyoto Sound Archive', albumTitle: 'Dusk Transit', releaseYear: '2024', durationSeconds: 199, artworkUrl: STUDIO_THUMB },
+      { id: 'tr_dt_1', trackNumber: 1, title: 'Dusk Transit', artist: 'Kyoto Sound Archive', albumTitle: 'Dusk Transit', releaseYear: '2024', durationSeconds: 199, artworkUrl: STUDIO_THUMB, source: 'Jamendo' },
     ],
   },
   {
@@ -687,9 +743,9 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     releaseYear: '2025',
     artworkUrl: SAMPLE_DRONE_THUMB,
     tracks: [
-      { id: 'tr_as_1', trackNumber: 1, title: 'Ridge Line', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 245, artworkUrl: SAMPLE_DRONE_THUMB },
-      { id: 'tr_as_2', trackNumber: 2, title: 'Misty Pine Valley', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 224, artworkUrl: SAMPLE_DRONE_THUMB },
-      { id: 'tr_as_3', trackNumber: 3, title: 'Timberline Echo', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 258, artworkUrl: SAMPLE_DRONE_THUMB },
+      { id: 'tr_as_1', trackNumber: 1, title: 'Ridge Line', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 245, artworkUrl: SAMPLE_DRONE_THUMB, source: 'Deezer' },
+      { id: 'tr_as_2', trackNumber: 2, title: 'Misty Pine Valley', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 224, artworkUrl: SAMPLE_DRONE_THUMB, source: 'Apple Music' },
+      { id: 'tr_as_3', trackNumber: 3, title: 'Timberline Echo', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 258, artworkUrl: SAMPLE_DRONE_THUMB, source: 'Archive.org' },
     ],
   },
   {
@@ -701,8 +757,8 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     releaseYear: '2023',
     artworkUrl: SAMPLE_DRONE_THUMB,
     tracks: [
-      { id: 'tr_gs_1', trackNumber: 1, title: 'First Light', artist: 'Northline', albumTitle: 'Glacier Sunrise EP', releaseYear: '2023', durationSeconds: 194, artworkUrl: SAMPLE_DRONE_THUMB },
-      { id: 'tr_gs_2', trackNumber: 2, title: 'Cold Current', artist: 'Northline', albumTitle: 'Glacier Sunrise EP', releaseYear: '2023', durationSeconds: 212, artworkUrl: SAMPLE_DRONE_THUMB },
+      { id: 'tr_gs_1', trackNumber: 1, title: 'First Light', artist: 'Northline', albumTitle: 'Glacier Sunrise EP', releaseYear: '2023', durationSeconds: 194, artworkUrl: SAMPLE_DRONE_THUMB, source: 'Jamendo' },
+      { id: 'tr_gs_2', trackNumber: 2, title: 'Cold Current', artist: 'Northline', albumTitle: 'Glacier Sunrise EP', releaseYear: '2023', durationSeconds: 212, artworkUrl: SAMPLE_DRONE_THUMB, source: 'Jamendo' },
     ],
   },
 ];

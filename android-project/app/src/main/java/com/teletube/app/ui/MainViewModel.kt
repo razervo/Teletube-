@@ -28,9 +28,11 @@ import com.teletube.app.model.FolderSortMode
 import com.teletube.app.model.LibraryEntry
 import com.teletube.app.model.LibraryViewMode
 import com.teletube.app.model.LocalRetentionPolicy
+import com.teletube.app.model.MediaCategory
 import com.teletube.app.model.MediaFolder
 import com.teletube.app.model.MediaFormatOption
 import com.teletube.app.model.MediaPreview
+import com.teletube.app.model.MediaSourceType
 import com.teletube.app.model.OutputPreset
 import com.teletube.app.model.PlaybackUiState
 import com.teletube.app.model.SearchResult
@@ -78,6 +80,7 @@ data class MainUiState(
     val isCatalogLoading: Boolean = false,
     val rankedResults: List<UnifiedSearchEntry> = emptyList(),
     val selectedTelegramIds: Set<String> = emptySet(),
+    val selectedYoutubeIds: Set<String> = emptySet(),
     // Artist Discography Sheet
     val selectedArtist: CatalogArtist? = null,
     val artistReleases: List<CatalogRelease> = emptyList(),
@@ -92,6 +95,7 @@ data class MainUiState(
     val toastMessage: String? = null,
     // Preview & File Selection Sheet
     val preview: MediaPreview? = null,
+    val previewLoading: Boolean = false,
     val selectedFormat: MediaFormatOption? = null,
     val selectedPlaylistEntryIds: Set<String> = emptySet(),
     val defaultPreset: OutputPreset = OutputPreset.AUDIO_MP3_320,
@@ -220,7 +224,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onQueryChanged(value: String) {
-        _uiState.update { it.copy(query = value, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                query = value,
+                errorMessage = null,
+                selectedTelegramIds = emptySet(),
+                selectedYoutubeIds = emptySet()
+            )
+        }
         searchJob?.cancel()
         DownloadEngine.cancelActiveSearch()
         val trimmed = value.trim()
@@ -239,6 +250,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        if (extractTelegramHandleFromInput(trimmed) != null) {
+            searchJob = viewModelScope.launch {
+                delay(240L)
+                runUnifiedSearch(trimmed)
+            }
+            return
+        }
         if (isUrl(trimmed)) return
         searchJob = viewModelScope.launch {
             delay(280L)
@@ -250,7 +268,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = _uiState.value.query.trim()
         if (trimmed.isBlank()) return
         searchJob?.cancel()
-        if (isUrl(trimmed)) {
+        if (extractTelegramHandleFromInput(trimmed) != null) {
+            viewModelScope.launch { runUnifiedSearch(trimmed) }
+        } else if (isUrl(trimmed)) {
             openFormatPreview(trimmed)
         } else {
             viewModelScope.launch { runUnifiedSearch(trimmed) }
@@ -259,7 +279,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryTelegramSearch() {
         val trimmed = _uiState.value.query.trim()
-        if (trimmed.isBlank() || isUrl(trimmed)) return
+        val tgHandle = extractTelegramHandleFromInput(trimmed)
+        if (trimmed.isBlank() || (isUrl(trimmed) && tgHandle == null)) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -287,7 +308,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadMoreTelegramSearch() {
         val cur = _uiState.value
         val trimmed = cur.query.trim()
-        if (trimmed.isBlank() || isUrl(trimmed) || cur.telegramSearchState.isLoadingMore) return
+        val tgHandle = extractTelegramHandleFromInput(trimmed)
+        if (trimmed.isBlank() || (isUrl(trimmed) && tgHandle == null) || cur.telegramSearchState.isLoadingMore) return
         val nextPage = cur.telegramSearchState.currentPage + 1
         viewModelScope.launch {
             _uiState.update {
@@ -321,9 +343,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun runUnifiedSearch(query: String) {
-        val qLower = query.lowercase()
+        val trimmedQuery = query.trim()
+        val tgHandle = extractTelegramHandleFromInput(trimmedQuery)
+        val mediaKeywordQuery = tgHandle?.replace('_', ' ') ?: trimmedQuery
+        val qLower = mediaKeywordQuery.lowercase()
         val localMatches = _uiState.value.allItems.filter {
-            scoreMatch(query, it.name.substringBeforeLast('.'), it.sourceChannelTitle.orEmpty() + " " + it.tags.joinToString(" ")) > 0 ||
+            scoreMatch(mediaKeywordQuery, it.name.substringBeforeLast('.'), it.sourceChannelTitle.orEmpty() + " " + it.tags.joinToString(" ")) > 0 ||
                 it.name.lowercase().contains(qLower)
         }
         _uiState.update { cur ->
@@ -332,21 +357,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isCatalogLoading = true,
                 savedResults = localMatches,
                 catalogResult = CatalogSearchResult(),
-                rankedResults = buildRankedFeed(query, CatalogSearchResult(), localMatches, emptyList(), emptyList()),
-                telegramSearchState = TelegramSearchState(isLoading = true),
+                rankedResults = buildRankedFeed(mediaKeywordQuery, CatalogSearchResult(), localMatches, emptyList(), emptyList()),
+                telegramSearchState = TelegramSearchState(
+                    isLoading = true,
+                    statusNote = tgHandle?.let { "Opening Telegram channel @$it…" }
+                ),
                 errorMessage = null,
                 engineOutdatedPrompt = null
             )
         }
 
         val catalogDeferred = viewModelScope.launch {
-            val catalogRes = MusicCatalogResolver.searchCatalog(query).getOrDefault(CatalogSearchResult())
-            if (_uiState.value.query.trim().equals(query, ignoreCase = true)) {
+            val catalogRes = MusicCatalogResolver.searchCatalog(mediaKeywordQuery).getOrDefault(CatalogSearchResult())
+            if (_uiState.value.query.trim().equals(trimmedQuery, ignoreCase = true)) {
                 _uiState.update { cur ->
                     cur.copy(
                         catalogResult = catalogRes,
                         isCatalogLoading = false,
-                        rankedResults = buildRankedFeed(query, catalogRes, cur.savedResults, cur.telegramResults, cur.webResults)
+                        rankedResults = buildRankedFeed(mediaKeywordQuery, catalogRes, cur.savedResults, cur.telegramResults, cur.webResults)
                     )
                 }
             }
@@ -354,33 +382,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val tgDeferred = viewModelScope.launch {
             val resultState = TdLibManager.searchAllSources(
-                query = query,
+                query = trimmedQuery,
                 filter = TelegramMediaFilter.ALL,
                 limitPerSource = 30,
                 page = 1,
                 existingResults = emptyList()
             )
-            if (_uiState.value.query.trim().equals(query, ignoreCase = true)) {
+            if (_uiState.value.query.trim().equals(trimmedQuery, ignoreCase = true)) {
                 _uiState.update { cur ->
                     cur.copy(
                         telegramSearchState = resultState,
                         telegramResults = resultState.results,
-                        rankedResults = buildRankedFeed(query, cur.catalogResult, cur.savedResults, resultState.results, cur.webResults)
+                        rankedResults = buildRankedFeed(mediaKeywordQuery, cur.catalogResult, cur.savedResults, resultState.results, cur.webResults)
                     )
                 }
-                hydrateTelegramThumbnails(query, resultState.results)
+                hydrateTelegramThumbnails(trimmedQuery, resultState.results)
             }
         }
 
         val webDeferred = viewModelScope.launch {
-            DownloadEngine.searchMedia(query, limit = 20)
+            DownloadEngine.searchMedia(mediaKeywordQuery, limit = 20)
                 .onSuccess { list ->
                     pendingEngineRetry = null
-                    if (_uiState.value.query.trim().equals(query, ignoreCase = true)) {
+                    if (_uiState.value.query.trim().equals(trimmedQuery, ignoreCase = true)) {
                         _uiState.update { cur ->
                             cur.copy(
                                 webResults = list,
-                                rankedResults = buildRankedFeed(query, cur.catalogResult, cur.savedResults, cur.telegramResults, list),
+                                rankedResults = buildRankedFeed(mediaKeywordQuery, cur.catalogResult, cur.savedResults, cur.telegramResults, list),
                                 engineOutdatedPrompt = null
                             )
                         }
@@ -390,7 +418,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val info = DownloadEngine.classifyError(err)
                     if (info.likelyOutdated) {
                         pendingEngineRetry = {
-                            viewModelScope.launch { runUnifiedSearch(query) }
+                            viewModelScope.launch { runUnifiedSearch(trimmedQuery) }
                         }
                         _uiState.update {
                             it.copy(
@@ -407,7 +435,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         catalogDeferred.join()
         tgDeferred.join()
         webDeferred.join()
-        if (_uiState.value.query.trim().equals(query, ignoreCase = true)) {
+        if (_uiState.value.query.trim().equals(trimmedQuery, ignoreCase = true)) {
             _uiState.update { it.copy(isSearching = false, isCatalogLoading = false) }
         }
     }
@@ -562,11 +590,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val albumClean = track.albumTitle.takeIf { it.isNotBlank() }?.let { MediaStorage.sanitizeFolderName(it) }
         val subfolder = if (albumClean != null) "$artistClean/$albumClean" else artistClean
         val padTitle = if (track.trackNumber > 0) "${track.trackNumber.toString().padStart(2, '0')} - ${track.title}" else track.title
+        val directOrCatalogRef = track.directStreamUrl?.takeIf { it.startsWith("http", ignoreCase = true) } ?: "catalog:${track.id}"
         val job = DownloadJob(
             id = "cat_${UUID.randomUUID()}",
             source = DownloadJobSource.YOUTUBE_LINK,
             title = padTitle,
-            urlOrRef = "catalog:${track.id}",
+            urlOrRef = directOrCatalogRef,
             isVideo = false,
             preset = preset,
             subfolderName = subfolder,
@@ -588,6 +617,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         DownloadQueueManager.enqueue(getApplication(), job)
         _uiState.update { it.copy(toastMessage = "Queued \"${track.title}\" → $subfolder") }
+    }
+
+    fun previewCatalogTrackOnline(track: CatalogTrack) {
+        val direct = track.directStreamUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+        if (direct != null) {
+            val item = LibraryEntry.MediaFile(
+                id = "cat_prev_${track.id}",
+                name = "${track.title}.mp3",
+                lastModified = System.currentTimeMillis(),
+                extension = "mp3",
+                sizeBytes = 0L,
+                mimeType = "audio/mpeg",
+                file = null,
+                contentUri = null,
+                durationSeconds = track.durationSeconds.takeIf { it > 0L },
+                remoteStreamUrl = direct,
+                thumbnailUrl = track.artworkUrl,
+                albumName = track.albumTitle.ifBlank { null },
+                sourceChannelTitle = "${track.artist} · ${track.source.label}",
+                isCloudOnly = true
+            )
+            playerController.playItem(item, listOf(item), isOnlinePreview = true)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(toastMessage = "Finding audio preview…") }
+            val q = "${track.artist} ${track.title} official audio".trim()
+            DownloadEngine.searchMedia(q, limit = 1)
+                .onSuccess { list ->
+                    val top = list.firstOrNull()
+                    if (top != null) {
+                        previewOnlineYoutube(
+                            url = top.url,
+                            title = "${track.artist} - ${track.title}",
+                            audioOnly = true,
+                            durationSec = top.durationSeconds ?: track.durationSeconds.takeIf { it > 0L },
+                            thumbnailUrl = track.artworkUrl ?: top.thumbnailUrl
+                        )
+                    } else {
+                        _uiState.update { it.copy(toastMessage = "No playable preview match found.") }
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(toastMessage = err.message ?: "Unable to stream track preview.") }
+                }
+        }
     }
 
     fun enqueueReleaseTracks(
@@ -649,11 +724,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             tracks.forEachIndexed { idx, track ->
                 val num = track.trackNumber.takeIf { it > 0 } ?: (idx + 1)
                 val numbered = "${num.toString().padStart(pad, '0')} - ${track.title}"
+                val directOrCatalogRef = track.directStreamUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+                    ?: "catalog:${track.id}"
                 allJobs += DownloadJob(
                     id = "cat_${UUID.randomUUID()}",
                     source = DownloadJobSource.YOUTUBE_LINK,
                     title = numbered,
-                    urlOrRef = "catalog:${track.id}",
+                    urlOrRef = directOrCatalogRef,
                     isVideo = false,
                     preset = preset,
                     targetFolderId = albumFolderId,
@@ -711,20 +788,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return score
     }
 
-    fun openFormatPreview(url: String) {
+    fun openFormatPreview(
+        url: String,
+        initialTitle: String? = null,
+        initialUploader: String? = null,
+        initialThumb: String? = null,
+        initialDurationSec: Long? = null
+    ) {
+        val defaultFormats = DownloadEngine.defaultSelectableFormats(initialDurationSec)
+        val initialFmt = defaultFormats.firstOrNull { it.preset == _uiState.value.defaultPreset }
+            ?: defaultFormats.firstOrNull()
+        val optimisticPreview = MediaPreview(
+            url = url,
+            title = initialTitle?.takeIf { it.isNotBlank() } ?: "Loading media info…",
+            uploader = initialUploader?.takeIf { it.isNotBlank() } ?: "YouTube / Web",
+            thumbnailUrl = initialThumb,
+            sourceType = if (url.contains("list=", true) || url.contains("playlist", true)) {
+                MediaSourceType.PLAYLIST
+            } else {
+                MediaSourceType.VIDEO
+            },
+            isPlaylist = url.contains("list=", true) || url.contains("playlist", true),
+            playlistCount = 0,
+            durationSeconds = initialDurationSec,
+            selectableFormats = defaultFormats
+        )
+        _uiState.update {
+            it.copy(
+                preview = optimisticPreview,
+                previewLoading = true,
+                selectedFormat = initialFmt,
+                selectedPlaylistEntryIds = emptySet(),
+                errorMessage = null,
+                engineOutdatedPrompt = null
+            )
+        }
+
         viewModelScope.launch {
-            _uiState.update { it.copy(isSearching = true, errorMessage = null, engineOutdatedPrompt = null) }
             DownloadEngine.analyzeUrl(url)
                 .onSuccess { preview ->
                     pendingEngineRetry = null
-                    val defaultFmt = preview.selectableFormats.firstOrNull {
-                        it.preset == _uiState.value.defaultPreset
-                    } ?: preview.selectableFormats.firstOrNull()
+                    if (_uiState.value.preview?.url != url) return@onSuccess
+                    val curPreset = _uiState.value.selectedFormat?.preset ?: _uiState.value.defaultPreset
+                    val matchedFmt = preview.selectableFormats.firstOrNull { it.preset == curPreset }
+                        ?: preview.selectableFormats.firstOrNull()
                     _uiState.update {
                         it.copy(
-                            isSearching = false,
                             preview = preview,
-                            selectedFormat = defaultFmt,
+                            previewLoading = false,
+                            selectedFormat = matchedFmt,
                             selectedPlaylistEntryIds = preview.playlistEntries.map { e -> e.id }.toSet(),
                             engineOutdatedPrompt = null
                         )
@@ -733,10 +845,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { err ->
                     val info = DownloadEngine.classifyError(err)
                     if (info.likelyOutdated) {
-                        pendingEngineRetry = { openFormatPreview(url) }
+                        pendingEngineRetry = {
+                            openFormatPreview(url, initialTitle, initialUploader, initialThumb, initialDurationSec)
+                        }
                         _uiState.update {
                             it.copy(
-                                isSearching = false,
+                                previewLoading = false,
                                 engineOutdatedPrompt = info.message,
                                 errorMessage = null
                             )
@@ -744,8 +858,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         _uiState.update {
                             it.copy(
-                                isSearching = false,
-                                errorMessage = info.message
+                                previewLoading = false,
+                                // Keep the optimistic preview sheet usable with default presets if card metadata existed
+                                errorMessage = if (initialTitle == null) info.message else null,
+                                toastMessage = if (initialTitle != null) "Using fast download presets" else it.toastMessage
                             )
                         }
                     }
@@ -754,7 +870,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissPreview() {
-        _uiState.update { it.copy(preview = null, selectedFormat = null, selectedPlaylistEntryIds = emptySet()) }
+        _uiState.update {
+            it.copy(
+                preview = null,
+                previewLoading = false,
+                selectedFormat = null,
+                selectedPlaylistEntryIds = emptySet()
+            )
+        }
+    }
+
+    fun toggleYoutubeSelection(id: String) {
+        _uiState.update { cur ->
+            val next = cur.selectedYoutubeIds.toMutableSet()
+            if (!next.add(id)) next.remove(id)
+            cur.copy(selectedYoutubeIds = next)
+        }
+    }
+
+    fun clearYoutubeSelection() {
+        _uiState.update { it.copy(selectedYoutubeIds = emptySet()) }
+    }
+
+    fun downloadSelectedYoutube(preset: OutputPreset = _uiState.value.defaultPreset) {
+        val chosen = _uiState.value.webResults.filter { it.id in _uiState.value.selectedYoutubeIds }
+        if (chosen.isEmpty()) return
+        val isVideo = preset.category == MediaCategory.VIDEO
+        val jobs = chosen.map { res ->
+            DownloadJob(
+                id = "yt_${UUID.randomUUID()}",
+                source = DownloadJobSource.YOUTUBE_LINK,
+                title = res.title,
+                urlOrRef = res.url,
+                isVideo = isVideo,
+                preset = preset,
+                targetFolderId = _uiState.value.currentFolderId,
+                thumbnailUrl = res.thumbnailUrl
+            )
+        }
+        DownloadQueueManager.enqueueAll(getApplication(), jobs)
+        _uiState.update {
+            it.copy(
+                selectedYoutubeIds = emptySet(),
+                toastMessage = "Queued ${jobs.size} YouTube download${if (jobs.size == 1) "" else "s"}"
+            )
+        }
     }
 
     fun selectFormat(option: MediaFormatOption) {
@@ -1068,19 +1228,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playDownloadedJob(job: DownloadJob) {
         val ext = (job.fileName ?: job.title).substringAfterLast('.', if (job.isVideo) "mp4" else "mp3").lowercase()
+        val existingFile = job.localFilePath?.let { File(it) }?.takeIf { it.exists() }
+        val existingUri = job.contentUri?.let { raw ->
+            runCatching {
+                val parsed = Uri.parse(raw)
+                when (parsed.scheme) {
+                    "content" -> {
+                        val exists = runCatching {
+                            getApplication<Application>().contentResolver.openAssetFileDescriptor(parsed, "r")?.use { true } ?: false
+                        }.getOrDefault(false)
+                        if (exists) parsed else null
+                    }
+                    "file" -> parsed.path?.let { File(it) }?.takeIf { it.exists() }?.let { parsed }
+                    else -> null
+                }
+            }.getOrNull()
+        }
+        val hasLocal = existingFile != null || existingUri != null
+        val cloudRec = if (job.telegramChatId != null && job.telegramMessageId != null) {
+            prefs.getTelegramIndex().firstOrNull {
+                it.chatId == job.telegramChatId && it.messageId == job.telegramMessageId
+            }
+        } else null
+
+        if (!hasLocal && cloudRec == null) {
+            _uiState.update { it.copy(toastMessage = "Local file was deleted. Re-download or open in Telegram.") }
+            return
+        }
+
         val media = LibraryEntry.MediaFile(
-            id = "dl_${job.id}",
+            id = if (!hasLocal && cloudRec != null) cloudRec.id else "dl_${job.id}",
             name = job.fileName ?: "${job.title}.$ext",
             lastModified = job.completedAt ?: job.createdAt,
             extension = ext,
-            sizeBytes = job.totalBytes,
-            mimeType = job.mimeType ?: MediaStorage.mimeTypeFor(ext),
-            file = job.localFilePath?.let { File(it) }?.takeIf { it.exists() },
-            contentUri = job.contentUri?.let { Uri.parse(it) },
+            sizeBytes = job.totalBytes.takeIf { it > 0L } ?: cloudRec?.sizeBytes ?: 0L,
+            mimeType = job.mimeType ?: cloudRec?.mimeType ?: MediaStorage.mimeTypeFor(ext),
+            file = existingFile,
+            contentUri = existingUri,
+            telegramRecord = cloudRec,
             thumbnailUrl = job.thumbnailUrl,
-            displayPath = job.displayPath,
-            isCloudOnly = false,
-            isCachedLocally = true
+            albumName = job.albumName,
+            displayPath = if (hasLocal) job.displayPath else "TeleTube Cloud",
+            sourceChannelTitle = job.cloudChannelTitle ?: "TeleTube Cloud",
+            isCloudOnly = !hasLocal && cloudRec != null,
+            isCachedLocally = hasLocal
         )
         playerController.playItem(media, listOf(media))
     }
@@ -1717,6 +1908,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun isUrl(text: String): Boolean =
         text.startsWith("http://", true) || text.startsWith("https://", true)
+
+    private fun extractTelegramHandleFromInput(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("@") && !trimmed.contains(' ')) {
+            return trimmed.removePrefix("@").trim().takeIf { it.length >= 3 }
+        }
+        val match = Regex(
+            "(?:https?://)?(?:www\\.)?(?:t\\.me|telegram\\.me)/(?:s/)?([A-Za-z0-9_]{3,})(?:[/?#].*)?",
+            RegexOption.IGNORE_CASE
+        ).find(trimmed) ?: return null
+        val handle = match.groupValues[1]
+        if (handle.equals("c", ignoreCase = true) ||
+            handle.equals("joinchat", ignoreCase = true) ||
+            handle.startsWith("+")
+        ) {
+            return null
+        }
+        return handle
+    }
 
     override fun onCleared() {
         playerController.release()

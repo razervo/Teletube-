@@ -319,10 +319,20 @@ fun PlayerTabScreen(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
+                        keepScreenOn = true
                         this.player = player
                     }
                 },
-                update = { view -> view.player = player },
+                update = { view ->
+                    if (view.player !== player) {
+                        view.player = player
+                    }
+                },
+                onRelease = { view ->
+                    if (view.player === player) {
+                        view.player = null
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -348,10 +358,20 @@ fun PlayerTabScreen(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
+                        keepScreenOn = true
                         this.player = player
                     }
                 },
-                update = { view -> view.player = player },
+                update = { view ->
+                    if (view.player !== player) {
+                        view.player = player
+                    }
+                },
+                onRelease = { view ->
+                    if (view.player === player) {
+                        view.player = null
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -601,10 +621,20 @@ fun PlayerTabScreen(
                             factory = { ctx ->
                                 PlayerView(ctx).apply {
                                     useController = false
+                                    keepScreenOn = true
                                     this.player = player
                                 }
                             },
-                            update = { view -> view.player = player },
+                            update = { view ->
+                                if (view.player !== player) {
+                                    view.player = player
+                                }
+                            },
+                            onRelease = { view ->
+                                if (view.player === player) {
+                                    view.player = null
+                                }
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                         Row(

@@ -137,8 +137,10 @@ enum class UnifiedSearchFilter(val label: String) {
 }
 
 enum class CatalogSource(val label: String) {
-    DEEZER("Catalog"),
-    ITUNES("Catalog")
+    DEEZER("Deezer"),
+    ITUNES("Apple Music"),
+    JAMENDO("Jamendo"),
+    ARCHIVE_ORG("Archive.org")
 }
 
 enum class ReleaseType(val label: String) {
@@ -167,7 +169,8 @@ data class CatalogTrack(
     val releaseYear: String? = null,
     val durationSeconds: Long = 0L,
     val artworkUrl: String? = null,
-    val explicit: Boolean = false
+    val explicit: Boolean = false,
+    val directStreamUrl: String? = null
 )
 
 data class CatalogRelease(

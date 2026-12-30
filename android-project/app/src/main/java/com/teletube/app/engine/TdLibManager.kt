@@ -640,24 +640,25 @@ object TdLibManager {
             if (page <= 1 || allCandidateIds.isEmpty()) {
                 val collected = linkedSetOf<Long>()
                 val directUsername = extractTelegramUsername(trimmed)
-                val cleanedWords = trimmed
+                val effectiveQuery = directUsername ?: trimmed
+                val cleanedWords = effectiveQuery
                     .split(Regex("\\s+"))
                     .map { it.trim() }
                     .filter { it.length >= 3 && it.lowercase() !in searchNoiseWords }
                 val discoveryQueries = buildList {
-                    add(trimmed)
+                    add(effectiveQuery)
                     val stripped = cleanedWords.joinToString(" ")
-                    if (stripped.length >= 2 && !stripped.equals(trimmed, ignoreCase = true)) {
+                    if (stripped.length >= 2 && !stripped.equals(effectiveQuery, ignoreCase = true)) {
                         add(stripped)
                     }
                     if (cleanedWords.size >= 2) {
                         add(cleanedWords.take(2).joinToString(" "))
                     }
                     cleanedWords.firstOrNull()?.let { first ->
-                        if (!first.equals(trimmed, ignoreCase = true)) add(first)
+                        if (!first.equals(effectiveQuery, ignoreCase = true)) add(first)
                     }
                     cleanedWords.lastOrNull()?.let { last ->
-                        if (!last.equals(trimmed, ignoreCase = true)) add(last)
+                        if (!last.equals(effectiveQuery, ignoreCase = true)) add(last)
                     }
                 }.distinct().take(4)
 
@@ -665,7 +666,7 @@ object TdLibManager {
                     val directDef = async {
                         if (!directUsername.isNullOrBlank()) {
                             runCatching {
-                                withTimeoutOrNull(5_500L) {
+                                withTimeoutOrNull(6_000L) {
                                     sendOn<TdApi.Chat>(accountId, TdApi.SearchPublicChat(directUsername))
                                 }
                             }.getOrNull()?.id
@@ -677,7 +678,7 @@ object TdLibManager {
                                 sendOn<TdApi.Chats>(
                                     accountId,
                                     TdApi.SearchChatsOnServer().apply {
-                                        this.query = discoveryQueries.firstOrNull() ?: trimmed
+                                        this.query = discoveryQueries.firstOrNull() ?: effectiveQuery
                                         this.limit = 30
                                     }
                                 )
@@ -723,9 +724,9 @@ object TdLibManager {
                 foundMoreAvailable = true
             }
 
-            val channelMsgLimit = if (page <= 1) 20 else 25
-            val channelFallbackLimit = if (page <= 1) 12 else 16
-            val cleanedTokens = trimmed.lowercase()
+            val channelMsgLimit = if (page <= 1) 24 else 30
+            val channelFallbackLimit = if (page <= 1) 14 else 20
+            val cleanedTokens = (directUsername ?: trimmed).lowercase()
                 .split(Regex("\\s+"))
                 .filter { it.length >= 2 && it !in searchNoiseWords }
 
@@ -755,7 +756,7 @@ object TdLibManager {
                                                         this.query = channelQuery
                                                         this.fromMessageId = cursorId
                                                         this.offset = 0
-                                                        this.limit = channelMsgLimit
+                                                        this.limit = if (!directUsername.isNullOrBlank()) 40 else channelMsgLimit
                                                         this.filter = tdFilter
                                                     }
                                                 )
@@ -763,13 +764,14 @@ object TdLibManager {
                                         }.getOrNull()
 
                                         var moreHere = false
+                                        val isDirectTarget = !directUsername.isNullOrBlank() && chatId == allCandidateIds.firstOrNull()
                                         val messages = if (foundChat != null && foundChat.messages.isNotEmpty()) {
                                             if (foundChat.nextFromMessageId != 0L) {
                                                 searchChannelOffsets[filterKey] = foundChat.nextFromMessageId
                                                 moreHere = true
                                             }
                                             foundChat.messages
-                                        } else if (page <= 1 && channelQuery.isNotBlank() && (channelMatchesQuery || !directUsername.isNullOrBlank())) {
+                                        } else if (page <= 1 && (channelMatchesQuery || !directUsername.isNullOrBlank())) {
                                             val fallback = runCatching {
                                                 withTimeoutOrNull(4_500L) {
                                                     sendOn<TdApi.FoundChatMessages>(
@@ -779,7 +781,7 @@ object TdLibManager {
                                                             this.query = ""
                                                             this.fromMessageId = 0L
                                                             this.offset = 0
-                                                            this.limit = channelFallbackLimit
+                                                            this.limit = if (isDirectTarget) 40 else channelFallbackLimit
                                                             this.filter = tdFilter
                                                         }
                                                     )
@@ -794,7 +796,29 @@ object TdLibManager {
                                             emptyArray()
                                         }
 
-                                        val mapped = messages.mapNotNull { msg ->
+                                        val historyMessages = if (isDirectTarget && messages.isEmpty() && tdFilter is TdApi.SearchMessagesFilterAudio) {
+                                            runCatching {
+                                                withTimeoutOrNull(5_500L) {
+                                                    sendOn<TdApi.Messages>(
+                                                        accountId,
+                                                        TdApi.GetChatHistory().apply {
+                                                            this.chatId = chatId
+                                                            this.fromMessageId = 0L
+                                                            this.offset = 0
+                                                            this.limit = 60
+                                                            this.onlyLocal = false
+                                                        }
+                                                    )
+                                                }
+                                            }.getOrNull()?.messages ?: emptyArray()
+                                        } else {
+                                            emptyArray()
+                                        }
+
+                                        val combinedMsgs = (messages.toList() + historyMessages.toList())
+                                            .distinctBy { it.id }
+
+                                        val mapped = combinedMsgs.mapNotNull { msg ->
                                             mapMessageToMediaResult(
                                                 accountId = accountId,
                                                 msg = msg,
@@ -884,14 +908,18 @@ object TdLibManager {
     }
 
     private fun extractTelegramUsername(raw: String): String? {
-        val cleaned = raw.trim()
-        val regex = Regex("""(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{4,})/?$""", RegexOption.IGNORE_CASE)
+        val cleaned = raw.trim().substringBefore('?').substringBefore('#')
+        val regex = Regex(
+            """(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/(?:s/)?([A-Za-z0-9_]{4,})(?:/\d+)?/?$""",
+            RegexOption.IGNORE_CASE
+        )
         regex.find(cleaned)?.groupValues?.getOrNull(1)?.let { handle ->
-            if (!handle.equals("c", ignoreCase = true) && !handle.equals("joinchat", ignoreCase = true)) {
+            val lower = handle.lowercase()
+            if (lower != "c" && lower != "joinchat" && lower != "addstickers" && lower != "proxy") {
                 return handle
             }
         }
-        if (cleaned.startsWith("@") && cleaned.length >= 5 && !cleaned.contains(" ")) {
+        if (cleaned.startsWith("@") && !cleaned.contains(" ")) {
             val handle = cleaned.removePrefix("@").trim()
             if (handle.matches(Regex("[A-Za-z0-9_]{4,}"))) return handle
         }
@@ -1598,6 +1626,13 @@ object TdLibManager {
                 c.audio.audio.size.coerceAtLeast(c.audio.audio.expectedSize),
                 c.audio.mimeType.ifBlank { "audio/mpeg" },
                 c.audio.duration.toLong().takeIf { it > 0 }
+            )
+            is TdApi.MessageDocument -> UploadMeta(
+                c.document.document.id,
+                c.document.document.remote.id,
+                c.document.document.size.coerceAtLeast(c.document.document.expectedSize),
+                c.document.mimeType.ifBlank { "application/octet-stream" },
+                null
             )
             else -> UploadMeta(0, "", localLength, "application/octet-stream", null)
         }

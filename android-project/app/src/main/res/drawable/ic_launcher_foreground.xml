@@ -3,32 +3,25 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Base rounded YouTube play triangle -->
+    <!-- Right-pointing YouTube-red Telegram paper airplane forming a Play button silhouette -->
+    <!-- Upper bright crimson wing -->
     <path
-        android:pathData="M36,34.5 C36,30.2 40.7,27.6 44.3,29.8 L72.5,46.4 C76,48.5 76,53.8 72.5,55.9 L44.3,72.5 C40.7,74.7 36,72.1 36,67.8 Z"
-        android:fillColor="#F5F5F7" />
-    <!-- Obsidian cutout gap separating paper plane -->
+        android:pathData="M31.5,31.2 C29.2,29.9 26.8,32.1 27.6,34.6 L35.2,52.8 L79.8,54.0 L31.5,31.2 Z"
+        android:fillColor="#FF0033" />
+    <!-- Deeper crimson origami center fold -->
     <path
-        android:pathData="M24,57 L78.5,35.8 L62,76.5 L50.5,65.5 L44,73.5 L41,60.5 Z"
-        android:fillColor="#111115" />
-    <!-- Telegram paper plane upper wing -->
+        android:pathData="M35.2,52.8 L79.8,54.0 L42.5,58.8 L39.2,71.8 Z"
+        android:fillColor="#B80022" />
+    <!-- Folded under-wing shadow crease -->
     <path
-        android:pathData="M27,56.5 L76,37.8 L44.5,59.5 Z"
-        android:fillColor="#FFFFFF" />
-    <!-- Cool ice-blue inner folded valley -->
+        android:pathData="M42.5,58.8 L48.4,62.8 L39.2,71.8 Z"
+        android:fillColor="#8C0019" />
+    <!-- Lower vivid crimson-red wing closing the Play triangle -->
     <path
-        android:pathData="M44.5,59.5 L76,37.8 L47.8,69.5 Z"
-        android:fillColor="#7DD3FC" />
-    <!-- Lower right alabaster wing -->
+        android:pathData="M42.5,58.8 L79.8,54.0 L32.2,76.8 C29.8,77.9 27.4,75.8 28.2,73.3 L39.2,71.8 L48.4,62.8 Z"
+        android:fillColor="#E1062C" />
+    <!-- Crisp specular top-ridge highlight for depth -->
     <path
-        android:pathData="M47.8,69.5 L76,37.8 L60,74.2 L50.8,66 Z"
-        android:fillColor="#F5F5F7" />
-    <!-- Subtle signal-rose trailing edge accent -->
-    <path
-        android:pathData="M47.8,69.5 L50.8,66 L60,74.2 L76,37.8 L61.5,75.8 L49.5,67.2 Z"
-        android:fillColor="#E11D48" />
-    <!-- Deep inner fold shadow -->
-    <path
-        android:pathData="M44.5,59.5 L47.8,69.5 L51.4,65 Z"
-        android:fillColor="#1D4E68" />
+        android:pathData="M35.2,52.8 L79.8,54.0 L42.5,58.8 L34.2,54.1 Z"
+        android:fillColor="#FF4D6D" />
 </vector>

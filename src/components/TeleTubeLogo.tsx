@@ -7,12 +7,10 @@ interface TeleTubeLogoProps {
 }
 
 /**
- * Unmistakable TeleTube hybrid emblem: rounded YouTube play triangle
- * layered cleanly beneath a soaring folded Telegram paper airplane.
+ * Unmistakable TeleTube hybrid emblem: crisp white rounded-square YouTube badge
+ * centered with a right-pointing YouTube-red Telegram paper airplane shaped like a Play button.
  */
-export function TeleTubeLogo({ size = 28, className = '', variant = 'obsidian' }: TeleTubeLogoProps) {
-  const isObsidian = variant === 'obsidian';
-
+export function TeleTubeLogo({ size = 28, className = '' }: TeleTubeLogoProps) {
   return (
     <svg
       width={size}
@@ -23,65 +21,57 @@ export function TeleTubeLogo({ size = 28, className = '', variant = 'obsidian' }
       className={className}
     >
       <defs>
-        <linearGradient id={`tt_bg_${variant}`} x1="16" y1="8" x2="92" y2="100" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={isObsidian ? '#25252B' : '#FF244D'} />
-          <stop offset="100%" stopColor={isObsidian ? '#0D0D10' : '#B80025'} />
+        <linearGradient id="tt_white_box" x1="16" y1="8" x2="92" y2="100" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor="#F4F4F7" />
+        </linearGradient>
+        <linearGradient id="tt_red_plane" x1="28" y1="30" x2="82" y2="76" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FF1A40" />
+          <stop offset="100%" stopColor="#D90429" />
         </linearGradient>
       </defs>
 
-      {/* Rounded anodized squircle badge */}
+      {/* Crisp white rounded-square YouTube-style badge */}
       <rect
-        x="2"
-        y="2"
-        width="104"
-        height="104"
-        rx="26"
-        fill={`url(#tt_bg_${variant})`}
-        stroke={isObsidian ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.2)'}
-        strokeWidth="2"
+        x="3"
+        y="3"
+        width="102"
+        height="102"
+        rx="24"
+        fill="url(#tt_white_box)"
+        stroke="#E2E2E8"
+        strokeWidth="2.5"
       />
 
-      {/* Base rounded YouTube play triangle silhouette */}
+      {/* Right-pointing YouTube-red Telegram paper airplane styled like a Play button */}
+      {/* Upper bright crimson wing */}
       <path
-        d="M32.5 29.5 C32.5 24.4 38.1 21.2 42.5 23.8 L76.5 43.9 C80.8 46.5 80.8 52.8 76.5 55.4 L42.5 75.5 C38.1 78.1 32.5 74.9 32.5 69.8 Z"
-        fill={isObsidian ? '#F5F5F7' : '#FFFFFF'}
-        transform="translate(0, 4)"
+        d="M31.5 29.8 C28.8 28.3 26.0 30.8 27.0 33.7 L34.8 52.8 L83.5 54.0 L31.5 29.8 Z"
+        fill="url(#tt_red_plane)"
       />
 
-      {/* Subtle obsidian cutout shadow separating plane from play triangle */}
+      {/* Inner origami channel fold */}
       <path
-        d="M19 56.5 L83.5 31 L63.5 81 L49.5 67.5 L41.5 77.5 L38 61.5 Z"
-        fill={isObsidian ? '#0D0D10' : '#8F001D'}
-        fillOpacity={isObsidian ? '0.94' : '0.45'}
+        d="M34.8 52.8 L83.5 54.0 L42.5 59.0 L39.2 72.8 Z"
+        fill="#A8001D"
       />
 
-      {/* Telegram paper plane soaring through the play button */}
-      {/* Upper crisp alabaster wing */}
+      {/* Deep under-wing crease */}
       <path
-        d="M22.5 56 L80.5 33.5 L43.5 59.5 Z"
-        fill="#FFFFFF"
+        d="M42.5 59.0 L49.0 63.2 L39.2 72.8 Z"
+        fill="#7F0015"
       />
-      {/* Cool ice-blue inner folded valley */}
+
+      {/* Lower vivid red wing forming the Play triangle silhouette */}
       <path
-        d="M43.5 59.5 L80.5 33.5 L47.2 71.5 L43.5 59.5 Z"
-        fill="#7DD3FC"
+        d="M42.5 59.0 L83.5 54.0 L32.2 78.2 C29.4 79.5 26.8 77.0 27.8 74.1 L39.2 72.8 L49.0 63.2 Z"
+        fill="#E6002E"
       />
-      {/* Lower right wing with subtle rose trailing fold edge */}
+
+      {/* Highlight ridge */}
       <path
-        d="M47.2 71.5 L80.5 33.5 L61.5 77.5 L50.5 67.5 Z"
-        fill={isObsidian ? '#F5F5F7' : '#FFFFFF'}
-      />
-      {/* Crisp subtle signal-rose lower edge accent */}
-      <path
-        d="M47.2 71.5 L50.5 67.5 L61.5 77.5 L80.5 33.5 L63.2 79.4 L49.2 68.8 Z"
-        fill="#E11D48"
-        fillOpacity={isObsidian ? '0.92' : '0.85'}
-      />
-      {/* Deep inner fold line for origami depth */}
-      <path
-        d="M43.5 59.5 L47.2 71.5 L51.4 66.2 Z"
-        fill="#1D4E68"
-        fillOpacity="0.65"
+        d="M34.8 52.8 L83.5 54.0 L42.5 59.0 L33.8 54.2 Z"
+        fill="#FF5C77"
       />
     </svg>
   );

@@ -3,6 +3,7 @@ package com.teletube.app.ui.screens
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,15 +36,20 @@ import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,12 +79,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.teletube.app.R
 import com.teletube.app.model.CatalogArtist
 import com.teletube.app.model.CatalogRelease
 import com.teletube.app.model.CatalogTrack
@@ -128,12 +137,15 @@ fun ConverterScreen(
     onOpenArtistDiscography: (CatalogArtist) -> Unit,
     onOpenAlbumDiscography: (CatalogRelease) -> Unit,
     onDownloadCatalogTrack: (CatalogTrack) -> Unit,
+    onPreviewCatalogTrack: (CatalogTrack) -> Unit,
     onRetryArtistDiscography: () -> Unit,
     onDismissArtistDiscography: () -> Unit,
     onLoadReleaseTracks: (CatalogRelease) -> Unit,
     onDownloadReleaseTracks: (String, CatalogRelease, List<CatalogTrack>, OutputPreset) -> Unit,
     onDownloadMultipleReleases: (String, List<Pair<CatalogRelease, List<CatalogTrack>>>, OutputPreset) -> Unit,
-    onOpenFormatPreview: (String) -> Unit,
+    onToggleYoutubeSelection: (String) -> Unit,
+    onDownloadYoutubeBatch: (OutputPreset) -> Unit,
+    onOpenFormatPreview: (url: String, title: String?, uploader: String?, thumb: String?, durationSec: Long?) -> Unit,
     onPreviewYoutubeOnline: (url: String, title: String, audioOnly: Boolean, durationSec: Long?, thumbnailUrl: String?, cachedDirectUrl: String?) -> Unit,
     onDismissPreview: () -> Unit,
     onSelectFormat: (MediaFormatOption) -> Unit,
@@ -152,6 +164,7 @@ fun ConverterScreen(
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
     val accent = MaterialTheme.colorScheme.secondary
+    val clipboard = LocalClipboardManager.current
 
     val activeJobs = downloadJobs.filter {
         it.status == DownloadJobStatus.RUNNING ||
@@ -159,6 +172,9 @@ fun ConverterScreen(
             it.status == DownloadJobStatus.VERIFYING
     }
     val tgState = uiState.telegramSearchState
+    var batchYoutubePreset by remember(uiState.defaultPreset) {
+        mutableStateOf(uiState.defaultPreset)
+    }
 
     Column(
         modifier = Modifier
@@ -337,54 +353,299 @@ fun ConverterScreen(
             }
         }
 
+        if (uiState.selectedYoutubeIds.isNotEmpty()) {
+            val selectedCount = uiState.selectedYoutubeIds.size
+            val quickPresets = remember {
+                listOf(
+                    OutputPreset.AUDIO_MP3_320,
+                    OutputPreset.AUDIO_M4A,
+                    OutputPreset.VIDEO_720P,
+                    OutputPreset.VIDEO_1080P
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(surface)
+                    .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(quickPresets, key = { it.id }) { p ->
+                        val chosen = batchYoutubePreset == p
+                        FilterChip(
+                            selected = chosen,
+                            onClick = { batchYoutubePreset = p },
+                            label = { Text(p.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent.copy(alpha = 0.22f),
+                                selectedLabelColor = onBg
+                            )
+                        )
+                    }
+                }
+                Button(
+                    onClick = { onDownloadYoutubeBatch(batchYoutubePreset) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent,
+                        contentColor = Color.Black
+                    )
+                ) {
+                    Icon(Icons.Outlined.Download, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Download $selectedCount YouTube (${batchYoutubePreset.label})",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(10.dp))
 
         if (uiState.query.isBlank()) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 112.dp)
+                contentPadding = PaddingValues(bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (uiState.allItems.isNotEmpty()) {
-                    item { SectionLabel("Recently Saved") }
-                    items(uiState.allItems.take(8), key = { it.id }) { item ->
-                        MediaResultRow(
-                            title = item.name.substringBeforeLast('.'),
-                            subtitle = listOfNotNull(
-                                item.extension.uppercase(),
-                                item.albumName,
-                                item.sourceChannelTitle ?: if (item.telegramRecord != null) "Saved Messages" else "On Device"
-                            ).joinToString(" · "),
-                            isVideo = item.isVideo,
-                            thumbnailUrl = item.thumbnailUrl,
-                            miniThumbnailBase64 = item.miniThumbnailBase64,
-                            onClick = {
-                                onPlaySavedItem(item)
-                                onNavigateToPlayer()
+                // Hero Discovery Card
+                item(key = "home_hero") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        Color(0xFF200A10),
+                                        surface,
+                                        Color(0xFF0E2318)
+                                    )
+                                )
+                            )
+                            .border(1.dp, onBg.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White)
+                                    .border(1.dp, Color(0xFFE2E2E8), RoundedCornerShape(14.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                                    contentDescription = "TeleTube",
+                                    modifier = Modifier.size(42.dp)
+                                )
                             }
-                        )
-                        HorizontalDivider(color = onBg.copy(alpha = 0.06f))
-                    }
-                } else {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 64.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Search everywhere at once",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = "Global Media & Discography",
+                                    style = MaterialTheme.typography.titleMedium,
                                     color = onBg,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Bold
                                 )
-                                Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Find best-matching songs & videos across your Library, Telegram channels, and YouTube.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = muted
+                                    text = "YouTube · Telegram t.me/ · Deezer · Apple Music · Jamendo · Archive.org",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = muted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = {
+                                    val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                    if (pasted.isNotBlank()) {
+                                        onQueryChanged(pasted)
+                                        onSubmitOmnibox()
+                                    } else {
+                                        onQueryChanged("https://t.me/savatageband_heavymetal")
+                                        onSubmitOmnibox()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = primary,
+                                    contentColor = onPrimary
+                                )
+                            ) {
+                                Icon(Icons.Outlined.ContentPaste, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Paste Link", maxLines = 1, fontWeight = FontWeight.SemiBold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onQueryChanged("Savatage")
+                                    onSubmitOmnibox()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Outlined.Album, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Discographies", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
+                // Connected Open Sources Grid
+                item(key = "home_sources") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionLabel("Explore Channels & Open Archives")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            DiscoverySourceTile(
+                                title = "Telegram t.me/",
+                                subtitle = "Public & Joined Chats",
+                                icon = Icons.Outlined.Send,
+                                accentColor = Color(0xFFFF1A40),
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onSearchFilterSelected(UnifiedSearchFilter.TELEGRAM)
+                                    onQueryChanged("https://t.me/savatageband_heavymetal")
+                                    onSubmitOmnibox()
+                                }
+                            )
+                            DiscoverySourceTile(
+                                title = "Open Music",
+                                subtitle = "Jamendo & Archive.org",
+                                icon = Icons.Outlined.Public,
+                                accentColor = accent,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onSearchFilterSelected(UnifiedSearchFilter.TRACKS)
+                                    onQueryChanged("Synthwave Electronic")
+                                    onSubmitOmnibox()
+                                }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            DiscoverySourceTile(
+                                title = "Full Discography",
+                                subtitle = "Albums, EPs & Singles",
+                                icon = Icons.Outlined.LibraryMusic,
+                                accentColor = Color(0xFF4F8EF7),
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onSearchFilterSelected(UnifiedSearchFilter.ARTISTS)
+                                    onQueryChanged("Nightwish")
+                                    onSubmitOmnibox()
+                                }
+                            )
+                            DiscoverySourceTile(
+                                title = "YouTube & HD",
+                                subtitle = "Batch Select & MP3",
+                                icon = Icons.Outlined.VideoLibrary,
+                                accentColor = Color(0xFFFF3B5C),
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onSearchFilterSelected(UnifiedSearchFilter.YOUTUBE)
+                                    onQueryChanged("Acoustic Live Session")
+                                    onSubmitOmnibox()
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Quick Explore Genre & Artist Chips
+                item(key = "home_explore_chips") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SectionLabel("Quick Explore")
+                        val quickPrompts = listOf(
+                            "Heavy Metal",
+                            "Synthwave",
+                            "Jazz Archive",
+                            "Lo-Fi Beats",
+                            "Ambient Piano",
+                            "Rock Live"
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(quickPrompts, key = { it }) { topic ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        onSearchFilterSelected(UnifiedSearchFilter.ALL)
+                                        onQueryChanged(topic)
+                                        onSubmitOmnibox()
+                                    },
+                                    label = { Text(topic, maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (uiState.allItems.isNotEmpty()) {
+                    item(key = "home_recent_shelf") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionLabel("Recently Saved")
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(uiState.allItems.take(8), key = { "card_${it.id}" }) { item ->
+                                    Column(
+                                        modifier = Modifier
+                                            .width(128.dp)
+                                            .clickable {
+                                                onPlaySavedItem(item)
+                                                onNavigateToPlayer()
+                                            }
+                                    ) {
+                                        ArtworkThumb(
+                                            title = item.name.substringBeforeLast('.'),
+                                            thumbnailUrl = item.thumbnailUrl,
+                                            miniThumbnailBase64 = item.miniThumbnailBase64,
+                                            isVideo = item.isVideo,
+                                            size = 128.dp,
+                                            cornerRadius = 14.dp
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = item.name.substringBeforeLast('.'),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = onBg,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${item.extension.uppercase()} · ${if (item.telegramRecord != null) "Cloud" else "Local"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -708,7 +969,10 @@ fun ConverterScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onDownloadCatalogTrack(track) }
+                                    .clickable {
+                                        onPreviewCatalogTrack(track)
+                                        onNavigateToPlayer()
+                                    }
                                     .padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -733,6 +997,7 @@ fun ConverterScreen(
                                     Text(
                                         text = listOfNotNull(
                                             if (isTopMatch) "Top match" else null,
+                                            track.source.label,
                                             track.artist,
                                             track.albumTitle.takeIf { it.isNotBlank() },
                                             formatDurationSec(track.durationSeconds).takeIf { it.isNotBlank() }
@@ -855,19 +1120,85 @@ fun ConverterScreen(
                         }
                         is UnifiedSearchEntry.YoutubeItem -> {
                             val res = entry.item
-                            MediaResultRow(
-                                title = res.title,
-                                subtitle = listOfNotNull(
-                                    if (isTopMatch) "Top match" else null,
-                                    "YouTube",
-                                    res.channel,
-                                    formatDurationSec(res.durationSeconds).takeIf { it.isNotBlank() }
-                                ).joinToString(" · "),
-                                isVideo = true,
-                                thumbnailUrl = res.thumbnailUrl,
-                                emphasizeTopMatch = isTopMatch,
-                                onClick = { onOpenFormatPreview(res.url) }
-                            )
+                            val checked = res.id in uiState.selectedYoutubeIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onOpenFormatPreview(
+                                            res.url,
+                                            res.title,
+                                            res.channel,
+                                            res.thumbnailUrl,
+                                            res.durationSeconds
+                                        )
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { onToggleYoutubeSelection(res.id) },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                        contentDescription = "Select YouTube item",
+                                        tint = if (checked) accent else muted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                ArtworkThumb(
+                                    title = res.title,
+                                    thumbnailUrl = res.thumbnailUrl,
+                                    isVideo = true,
+                                    size = 48.dp,
+                                    cornerRadius = 10.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = res.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = onBg,
+                                        fontWeight = if (isTopMatch) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = listOfNotNull(
+                                            if (isTopMatch) "Top match" else null,
+                                            "YouTube",
+                                            res.channel,
+                                            formatDurationSec(res.durationSeconds).takeIf { it.isNotBlank() }
+                                        ).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall.merge(
+                                            TextStyle(fontFeatureSettings = "tnum")
+                                        ),
+                                        color = if (isTopMatch) accent else muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onOpenFormatPreview(
+                                            res.url,
+                                            res.title,
+                                            res.channel,
+                                            res.thumbnailUrl,
+                                            res.durationSeconds
+                                        )
+                                    },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.MoreHoriz,
+                                        contentDescription = "Preview & Formats",
+                                        tint = muted
+                                    )
+                                }
+                            }
                             HorizontalDivider(color = onBg.copy(alpha = 0.06f))
                         }
                     }
@@ -907,6 +1238,7 @@ fun ConverterScreen(
         ) {
             PreviewAndFileSelectionSheet(
                 preview = preview,
+                isLoadingDetails = uiState.previewLoading,
                 selectedFormat = uiState.selectedFormat,
                 selectedEntryIds = uiState.selectedPlaylistEntryIds,
                 folders = uiState.folders,
@@ -1058,6 +1390,57 @@ private fun CatalogAlbumCard(
 }
 
 @Composable
+private fun DiscoverySourceTile(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val surface = MaterialTheme.colorScheme.surface
+    val onBg = MaterialTheme.colorScheme.onBackground
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(surface)
+            .border(1.dp, onBg.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(accentColor.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = onBg,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun SectionLabel(text: String) {
     Text(
         text = text,
@@ -1161,6 +1544,7 @@ private fun MediaResultRow(
 @Composable
 private fun PreviewAndFileSelectionSheet(
     preview: MediaPreview,
+    isLoadingDetails: Boolean,
     selectedFormat: MediaFormatOption?,
     selectedEntryIds: Set<String>,
     folders: List<MediaFolder>,
@@ -1231,7 +1615,7 @@ private fun PreviewAndFileSelectionSheet(
                     text = listOfNotNull(
                         preview.uploader,
                         formatDurationSec(preview.durationSeconds).takeIf { it.isNotBlank() },
-                        if (preview.isPlaylist) "${preview.playlistCount} items" else null
+                        if (preview.isPlaylist && preview.playlistCount > 0) "${preview.playlistCount} items" else null
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = muted,
@@ -1239,6 +1623,24 @@ private fun PreviewAndFileSelectionSheet(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+
+        if (isLoadingDetails) {
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp)),
+                color = accent,
+                trackColor = onSurface.copy(alpha = 0.08f)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Loading exact stream sizes & playlist tracks…",
+                style = MaterialTheme.typography.labelSmall,
+                color = accent
+            )
         }
 
         Spacer(Modifier.height(14.dp))

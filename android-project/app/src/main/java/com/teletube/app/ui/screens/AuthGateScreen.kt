@@ -102,17 +102,17 @@ fun AuthGateScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(72.dp)
+                    .size(76.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF14141A))
-                    .border(1.dp, onBg.copy(alpha = 0.14f), RoundedCornerShape(20.dp)),
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFE2E2E8), RoundedCornerShape(20.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_launcher_foreground),
                     contentDescription = "TeleTube",
                     tint = Color.Unspecified,
-                    modifier = Modifier.size(64.dp)
+                    modifier = Modifier.size(66.dp)
                 )
             }
             Spacer(Modifier.height(14.dp))

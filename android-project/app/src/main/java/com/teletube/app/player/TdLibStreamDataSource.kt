@@ -8,11 +8,15 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
 import com.teletube.app.engine.TdLibManager
 import kotlinx.coroutines.runBlocking
+import java.io.IOException
 import kotlin.math.min
 
 /**
  * Custom Media3 DataSource that streams MP3 and Video files directly from Telegram (TDLib)
  * using partial-byte downloads and supports instant seeking without waiting for a full download.
+ *
+ * All errors are cleanly mapped to IOException so ExoPlayer handles stream errors gracefully
+ * via onPlayerError instead of crashing the playback thread.
  *
  * URI format: teletube-tg://stream/<fileId>
  */
@@ -25,20 +29,27 @@ class TdLibStreamDataSource : BaseDataSource(/* isNetwork = */ true) {
     private var bytesRemaining: Long = C.LENGTH_UNSET.toLong()
     private var opened: Boolean = false
 
+    @Throws(IOException::class)
     override fun open(dataSpec: DataSpec): Long {
         currentUri = dataSpec.uri
-        fileId = dataSpec.uri.lastPathSegment?.toIntOrNull()
-            ?: error("Invalid Telegram stream URI: ${dataSpec.uri}")
+        val parsedId = dataSpec.uri.lastPathSegment?.toIntOrNull()
+        if (parsedId == null || parsedId <= 0) {
+            throw IOException("Invalid Telegram stream URI: ${dataSpec.uri}")
+        }
+        fileId = parsedId
 
         transferInitializing(dataSpec)
-        val totalSize = runBlocking { TdLibManager.getFileTotalSize(fileId) }
-        readPosition = dataSpec.position
-        bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
-            dataSpec.length
-        } else if (totalSize > 0L) {
-            (totalSize - readPosition).coerceAtLeast(0L)
-        } else {
-            C.LENGTH_UNSET.toLong()
+        val totalSize = try {
+            runBlocking { TdLibManager.getFileTotalSize(fileId) }
+        } catch (t: Throwable) {
+            throw IOException("Unable to inspect Telegram file #$fileId: ${t.message}", t)
+        }
+
+        readPosition = dataSpec.position.coerceAtLeast(0L)
+        bytesRemaining = when {
+            dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length.coerceAtLeast(0L)
+            totalSize > 0L -> (totalSize - readPosition).coerceAtLeast(0L)
+            else -> C.LENGTH_UNSET.toLong()
         }
 
         opened = true
@@ -46,19 +57,28 @@ class TdLibStreamDataSource : BaseDataSource(/* isNetwork = */ true) {
         return bytesRemaining
     }
 
+    @Throws(IOException::class)
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        if (!opened || fileId <= 0) {
+            throw IOException("Telegram stream is not open")
+        }
 
         val toRead = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
             min(length, CHUNK_SIZE_BYTES)
         } else {
             min(min(length.toLong(), bytesRemaining), CHUNK_SIZE_BYTES.toLong()).toInt()
+        }.coerceAtLeast(1)
+
+        val chunk = try {
+            runBlocking {
+                TdLibManager.readStreamChunk(fileId, readPosition, toRead)
+            }
+        } catch (t: Throwable) {
+            throw IOException("Telegram stream read failed at $readPosition: ${t.message}", t)
         }
 
-        val chunk = runBlocking {
-            TdLibManager.readStreamChunk(fileId, readPosition, toRead)
-        }
         if (chunk.isEmpty()) return C.RESULT_END_OF_INPUT
 
         val copied = min(chunk.size, length)
@@ -75,9 +95,13 @@ class TdLibStreamDataSource : BaseDataSource(/* isNetwork = */ true) {
 
     override fun close() {
         currentUri = null
+        fileId = 0
         if (opened) {
             opened = false
-            transferEnded()
+            try {
+                transferEnded()
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -112,14 +136,30 @@ class TeleTubeRoutingDataSource(
         tdLibSource.addTransferListener(transferListener)
     }
 
+    @Throws(IOException::class)
     override fun open(dataSpec: DataSpec): Long {
         val target = if (dataSpec.uri.scheme == TdLibStreamDataSource.SCHEME) tdLibSource else defaultSource
         activeSource = target
-        return target.open(dataSpec)
+        return try {
+            target.open(dataSpec)
+        } catch (io: IOException) {
+            throw io
+        } catch (t: Throwable) {
+            throw IOException("Playback source failed to open: ${t.message}", t)
+        }
     }
 
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        activeSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+    @Throws(IOException::class)
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val source = activeSource ?: return C.RESULT_END_OF_INPUT
+        return try {
+            source.read(buffer, offset, length)
+        } catch (io: IOException) {
+            throw io
+        } catch (t: Throwable) {
+            throw IOException("Playback read failed: ${t.message}", t)
+        }
+    }
 
     override fun getUri(): Uri? = activeSource?.uri
 
@@ -129,6 +169,7 @@ class TeleTubeRoutingDataSource(
     override fun close() {
         try {
             activeSource?.close()
+        } catch (_: Throwable) {
         } finally {
             activeSource = null
         }

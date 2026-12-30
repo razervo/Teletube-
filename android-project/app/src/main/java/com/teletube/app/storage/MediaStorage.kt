@@ -171,18 +171,44 @@ object MediaStorage {
     }
 
     /**
-     * Copies a MediaStore content:// URI to a temporary cache File when needed for TDLib upload.
+     * Stages a local cache file directly for TDLib upload in an isolated per-job folder,
+     * avoiding a slow MediaStore ContentResolver readback pass.
+     */
+    fun stageFileForUpload(context: Context, sourceFile: File, targetFileName: String = sourceFile.name): File? {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
+        return runCatching {
+            val uploadRoot = File(context.cacheDir, "UploadStaging").apply { mkdirs() }
+            val jobDir = File(uploadRoot, "up_${System.currentTimeMillis()}_${(1000..9999).random()}").apply { mkdirs() }
+            val dest = File(jobDir, targetFileName)
+            sourceFile.copyTo(dest, overwrite = true)
+            dest
+        }.getOrNull()
+    }
+
+    /**
+     * Copies a MediaStore content:// URI to an isolated temporary cache File when needed for TDLib upload.
      */
     fun materializeToTempFile(context: Context, exported: ExportedMedia): File? {
         exported.localFile?.takeIf { it.exists() }?.let { return it }
         return runCatching {
-            val cacheDir = File(context.cacheDir, "UploadStaging").apply { mkdirs() }
-            val temp = File(cacheDir, exported.fileName)
+            val uploadRoot = File(context.cacheDir, "UploadStaging").apply { mkdirs() }
+            val jobDir = File(uploadRoot, "up_${System.currentTimeMillis()}_${(1000..9999).random()}").apply { mkdirs() }
+            val temp = File(jobDir, exported.fileName)
             context.contentResolver.openInputStream(exported.contentUri)?.use { inp ->
-                temp.outputStream().use { out -> inp.copyTo(out) }
+                temp.outputStream().use { out -> inp.copyTo(out, bufferSize = 256 * 1024) }
             } ?: return null
             temp
         }.getOrNull()
+    }
+
+    fun cleanupUploadStagingFile(file: File?) {
+        if (file == null) return
+        val parent = file.parentFile
+        if (parent != null && parent.parentFile?.name == "UploadStaging") {
+            runCatching { parent.deleteRecursively() }
+        } else if (file.absolutePath.contains("UploadStaging")) {
+            runCatching { file.delete() }
+        }
     }
 
     fun loadAllMediaItems(context: Context): List<LibraryEntry.MediaFile> {
@@ -467,21 +493,41 @@ object MediaStorage {
         val isStagingTemp = filePath?.contains("UploadStaging") == true
 
         if (!uriString.isNullOrBlank()) {
-            val uriDeleted = runCatching {
-                val uri = Uri.parse(uriString)
-                when (uri.scheme) {
-                    "content" -> context.contentResolver.delete(uri, null, null) > 0
-                    "file" -> uri.path?.let { File(it) }?.let { f -> !f.exists() || f.delete() } ?: false
-                    else -> false
-                }
-            }.getOrDefault(false)
-            if (uriDeleted) realDeleted = true
+            val uri = runCatching { Uri.parse(uriString) }.getOrNull()
+            if (uri != null) {
+                val uriDeleted = runCatching {
+                    when (uri.scheme) {
+                        "content" -> {
+                            val rows = context.contentResolver.delete(uri, null, null)
+                            if (rows > 0) {
+                                true
+                            } else {
+                                // Check whether the MediaStore row is already gone
+                                val stillExists = runCatching {
+                                    context.contentResolver.query(uri, arrayOf("_id"), null, null, null)?.use { c ->
+                                        c.moveToFirst()
+                                    } ?: false
+                                }.getOrDefault(false)
+                                !stillExists && uri.authority == "media"
+                            }
+                        }
+                        "file" -> uri.path?.let { File(it) }?.let { f -> !f.exists() || f.delete() } ?: false
+                        else -> false
+                    }
+                }.getOrDefault(false)
+                if (uriDeleted) realDeleted = true
+            }
         }
 
         if (!filePath.isNullOrBlank()) {
             val f = File(filePath)
             if (f.exists()) {
-                val removed = runCatching { f.delete() }.getOrDefault(false)
+                val removed = if (isStagingTemp) {
+                    cleanupUploadStagingFile(f)
+                    !f.exists()
+                } else {
+                    runCatching { f.delete() }.getOrDefault(false)
+                }
                 if (removed && !isStagingTemp) realDeleted = true
             } else if (!isStagingTemp && uriString.isNullOrBlank()) {
                 // Already gone from disk

@@ -58,6 +58,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { TeleTubeLogo } from './TeleTubeLogo';
 import {
   accentColorForTitle,
   buildFormatOptions,
@@ -74,7 +75,6 @@ import {
   formatFileSize,
   formatSpeed,
   FormatOption,
-  HYBRID_ICON_PREVIEW,
   INITIAL_ACCOUNTS,
   INITIAL_DOWNLOAD_JOBS,
   INITIAL_FOLDERS,
@@ -158,9 +158,12 @@ export function DevicePreview() {
   const [engineOutdatedPrompt, setEngineOutdatedPrompt] = useState<string | null>(null);
   const [engineUpdating, setEngineUpdating] = useState(false);
   const [selectedTgIds, setSelectedTgIds] = useState<string[]>([]);
+  const [selectedYtIds, setSelectedYtIds] = useState<string[]>([]);
+  const [batchYtFmt, setBatchYtFmt] = useState<'mp3_320' | 'm4a' | 'mp4_720' | 'mp4_1080'>('mp3_320');
 
   // Preview & File Selection sheet
   const [previewTarget, setPreviewTarget] = useState<SearchResultItem | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [selectedFormatId, setSelectedFormatId] = useState('fmt_mp3_320');
   const [selectedEntryIds, setSelectedEntryIds] = useState<string[]>([]);
   const [previewFolderId, setPreviewFolderId] = useState<string | null>(null);
@@ -273,10 +276,25 @@ export function DevicePreview() {
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2600);
   };
 
-  // Simulated real-time Telegram channel search status
+  const extractTelegramHandle = (raw: string): string | null => {
+    const t = raw.trim();
+    if (t.startsWith('@') && !t.includes(' ')) {
+      return t.slice(1).trim().length >= 3 ? t.slice(1).trim() : null;
+    }
+    const m = t.match(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/(?:s\/)?([A-Za-z0-9_]{3,})/i);
+    if (!m) return null;
+    const h = m[1];
+    if (/^(c|joinchat)$/i.test(h)) return null;
+    return h;
+  };
+
+  // Simulated real-time Telegram channel search status (supports t.me/ channel links!)
   useEffect(() => {
     const trimmed = query.trim();
-    if (!trimmed || /^https?:\/\//i.test(trimmed)) {
+    const tgHandle = extractTelegramHandle(trimmed);
+    setSelectedTgIds([]);
+    setSelectedYtIds([]);
+    if (!trimmed || (/^https?:\/\//i.test(trimmed) && !tgHandle)) {
       setIsSearching(false);
       setTgSearchError(null);
       setPublicChannelsScanned(0);
@@ -291,9 +309,9 @@ export function DevicePreview() {
         setTgSearchError('Telegram rate limit reached (FLOOD_WAIT). Tap Retry.');
         setPublicChannelsScanned(0);
       } else {
-        setPublicChannelsScanned(trimmed.length >= 2 ? 11 : 0);
+        setPublicChannelsScanned(tgHandle ? 14 : trimmed.length >= 2 ? 11 : 0);
       }
-    }, 360);
+    }, 260);
     return () => window.clearTimeout(timer);
   }, [query, simulateTgError]);
 
@@ -551,20 +569,37 @@ export function DevicePreview() {
     return () => window.clearInterval(timer);
   }, [isPlaying, currentItem, speed, repeatMode, shuffle, queue]);
 
+  const effectiveSearchKeyword = useMemo(() => {
+    const tgHandle = extractTelegramHandle(query);
+    if (tgHandle) return tgHandle.replace(/_/g, ' ');
+    return query.trim();
+  }, [query]);
+
+  const isNonTelegramUrl = useMemo(() => {
+    const trimmed = query.trim();
+    return /^https?:\/\//i.test(trimmed) && !extractTelegramHandle(trimmed);
+  }, [query]);
+
   const savedMatches = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q || /^https?:\/\//i.test(q)) return [];
+    const q = effectiveSearchKeyword.toLowerCase();
+    if (!q || isNonTelegramUrl) return [];
     return items.filter((i) => i.name.toLowerCase().includes(q));
-  }, [items, query]);
+  }, [items, effectiveSearchKeyword, isNonTelegramUrl]);
 
   const tgAllMatches = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q || /^https?:\/\//i.test(q) || tgSearchError) return [];
+    const rawTrimmed = query.trim();
+    const tgHandle = extractTelegramHandle(rawTrimmed);
+    const q = (tgHandle || effectiveSearchKeyword).toLowerCase();
+    if (!q || isNonTelegramUrl || tgSearchError) return [];
+    const tokens = q.split(/[\s_]+/).filter((t) => t.length >= 3);
     const filtered = SAMPLE_TELEGRAM_RESULTS.filter(
-      (t) => t.title.toLowerCase().includes(q) || t.chatTitle.toLowerCase().includes(q)
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.chatTitle.toLowerCase().includes(q) ||
+        tokens.some((tok) => t.chatTitle.toLowerCase().includes(tok) || t.title.toLowerCase().includes(tok))
     );
     return filtered.length > 0 ? filtered : SAMPLE_TELEGRAM_RESULTS;
-  }, [query, tgSearchError]);
+  }, [query, effectiveSearchKeyword, isNonTelegramUrl, tgSearchError]);
 
   const tgMatches = useMemo(
     () => tgAllMatches.slice(0, tgVisibleCount),
@@ -573,16 +608,16 @@ export function DevicePreview() {
   const tgHasMore = tgVisibleCount < tgAllMatches.length;
 
   const webMatches = useMemo(() => {
-    const q = query.trim();
-    if (!q || /^https?:\/\//i.test(q)) return [];
+    const q = effectiveSearchKeyword;
+    if (!q || isNonTelegramUrl) return [];
     return buildYoutubeSearchResults(q);
-  }, [query]);
+  }, [effectiveSearchKeyword, isNonTelegramUrl]);
 
   const catalogMatches = useMemo(() => {
-    const q = query.trim();
-    if (!q || /^https?:\/\//i.test(q)) return { artists: [], albums: [], tracks: [] };
+    const q = effectiveSearchKeyword;
+    if (!q || isNonTelegramUrl) return { artists: [], albums: [], tracks: [] };
     return searchSampleCatalog(q);
-  }, [query]);
+  }, [effectiveSearchKeyword, isNonTelegramUrl]);
 
   type RankedEntry =
     | { kind: 'ARTIST'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: CatalogArtist }
@@ -593,8 +628,8 @@ export function DevicePreview() {
     | { kind: 'YOUTUBE'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: SearchResultItem };
 
   const rankedEntries = useMemo<RankedEntry[]>(() => {
-    const q = query.trim().toLowerCase();
-    if (!q || /^https?:\/\//i.test(q)) return [];
+    const q = effectiveSearchKeyword.toLowerCase();
+    if (!q || isNonTelegramUrl) return [];
     const tokens = q.split(/\s+/).filter(Boolean);
     const scoreText = (title: string, extra = '', boost = 0) => {
       const t = title.toLowerCase();
@@ -820,15 +855,49 @@ export function DevicePreview() {
 
   const openPreview = (res: SearchResultItem) => {
     setPreviewTarget(res);
+    setPreviewLoading(true);
     setSelectedFormatId(defaultPresetId === 'video_1080p' ? 'fmt_mp4_1080' : 'fmt_mp3_320');
     setSelectedEntryIds(res.playlistEntries ? res.playlistEntries.map((e) => e.id) : []);
     setPreviewFolderId(currentFolderId);
     setPreviewPlaylistId(null);
+    window.setTimeout(() => setPreviewLoading(false), 260);
+  };
+
+  const downloadYoutubeBatch = () => {
+    const chosen = webMatches.filter((w) => selectedYtIds.includes(w.id));
+    if (chosen.length === 0) return;
+    const isVideo = batchYtFmt === 'mp4_720' || batchYtFmt === 'mp4_1080';
+    const ext = isVideo ? 'mp4' : batchYtFmt === 'm4a' ? 'm4a' : 'mp3';
+    const newJobs: DownloadJob[] = chosen.map((w, i) => ({
+      id: `ytb_${Date.now()}_${i}`,
+      source: 'YOUTUBE_LINK',
+      title: w.title,
+      isVideo,
+      extension: ext,
+      sizeBytes: Math.max(4_500_000, w.durationSeconds * (isVideo ? 220_000 : 40_000)),
+      bytesDownloaded: 0,
+      bytesPerSec: 0,
+      etaSeconds: 4,
+      progress: 4,
+      status: 'RUNNING',
+      statusLine: 'Downloading… 4%',
+      thumbnail: w.thumbnail,
+      targetFolderId: currentFolderId,
+      targetPlaylistId: null,
+    }));
+    setJobs((prev) => [...newJobs, ...prev]);
+    setSelectedYtIds([]);
+    setActiveTab('downloads');
+    showToast(`Queued ${chosen.length} YouTube download${chosen.length === 1 ? '' : 's'}`);
   };
 
   const submitOmnibox = () => {
     const trimmed = query.trim();
     if (!trimmed) return;
+    if (extractTelegramHandle(trimmed)) {
+      setSearchFilter('ALL');
+      return;
+    }
     if (/^https?:\/\//i.test(trimmed)) {
       const list = buildYoutubeSearchResults(trimmed);
       openPreview({ ...list[0], url: trimmed });
@@ -1253,11 +1322,9 @@ export function DevicePreview() {
                   : 'linear-gradient(180deg, rgba(21,128,61,0.10) 0%, #F7F7FA 48%)',
               }}
             >
-              <img
-                src={HYBRID_ICON_PREVIEW}
-                alt="TeleTube"
-                className="h-16 w-16 rounded-2xl object-cover ring-1 ring-white/15 shadow-xl"
-              />
+              <div className="flex h-[72px] w-[72px] items-center justify-center rounded-[20px] border border-[#E2E2E8] bg-white shadow-xl">
+                <TeleTubeLogo size={62} />
+              </div>
               <h1 className="mt-3.5 font-display text-2xl font-bold tracking-[-0.03em]">
                 {isAddingAccount ? 'Add Telegram Account' : 'TeleTube'}
               </h1>
@@ -1460,19 +1527,88 @@ export function DevicePreview() {
                       </div>
                     )}
 
-                    {/* Quick discovery prompts when idle */}
+                    {/* Redesigned Home Discovery Canvas when idle */}
                     {!query.trim() ? (
-                      <div className="mt-4 space-y-4">
-                        <div className="flex flex-wrap gap-2">
-                          {['The Midnight Drift', 'Kyoto Sound Archive', 'https://youtube.com/playlist?list=demo'].map(
+                      <div className="mt-3.5 space-y-4">
+                        <div
+                          className={`rounded-2xl border ${borderCol} p-3.5`}
+                          style={{
+                            background: isDark
+                              ? 'linear-gradient(135deg, rgba(255,26,64,0.14) 0%, #15151B 52%, rgba(29,185,84,0.12) 100%)'
+                              : 'linear-gradient(135deg, rgba(255,26,64,0.08) 0%, #FFFFFF 52%, rgba(21,128,61,0.08) 100%)',
+                          }}
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E2E2E8] bg-white shadow-sm">
+                              <TeleTubeLogo size={36} />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[13px] font-bold leading-tight">
+                                Global Media &amp; Discography
+                              </p>
+                              <p className={`mt-0.5 text-[10px] leading-snug ${mutedText}`}>
+                                YouTube · Telegram t.me/ · Deezer · Apple · Jamendo · Archive.org
+                              </p>
+                            </div>
+                          </div>
+                          <div className="mt-3 grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setQuery('https://t.me/savatageband_heavymetal')}
+                              className={`min-h-[38px] rounded-xl px-2.5 text-[11px] font-semibold cursor-pointer ${primaryBtn}`}
+                            >
+                              Try t.me/ Channel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQuery('Savatage')}
+                              className={`min-h-[38px] rounded-xl border ${borderCol} ${surface} px-2.5 text-[11px] font-semibold cursor-pointer`}
+                            >
+                              Artist Discography
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <p className={`mb-2 text-[11px] font-semibold ${mutedText}`}>
+                            Explore Channels &amp; Open Archives
+                          </p>
+                          <div className="grid grid-cols-2 gap-2">
+                            {[
+                              { title: 'Telegram t.me/', sub: 'Public & Joined', q: 'https://t.me/savatageband_heavymetal', f: 'TELEGRAM' as UnifiedSearchFilter },
+                              { title: 'Open Music', sub: 'Jamendo & Archive', q: 'The Midnight Drift', f: 'TRACKS' as UnifiedSearchFilter },
+                              { title: 'Discographies', sub: 'Albums, EPs & Singles', q: 'Savatage', f: 'ARTISTS' as UnifiedSearchFilter },
+                              { title: 'YouTube & HD', sub: 'Multi-select & MP3', q: 'https://youtube.com/playlist?list=demo', f: 'ALL' as UnifiedSearchFilter },
+                            ].map((tile) => (
+                              <button
+                                key={tile.title}
+                                type="button"
+                                onClick={() => {
+                                  setSearchFilter(tile.f);
+                                  setQuery(tile.q);
+                                }}
+                                className={`rounded-xl border ${borderCol} ${surface} p-2.5 text-left cursor-pointer`}
+                              >
+                                <p className="truncate text-[11.5px] font-semibold">{tile.title}</p>
+                                <p className={`truncate text-[10px] ${mutedText}`}>{tile.sub}</p>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="flex gap-1.5 overflow-x-auto pb-1">
+                          {['Savatage', 'The Midnight Drift', 'Kyoto Sound Archive', 'Heavy Metal'].map(
                             (hint) => (
                               <button
                                 key={hint}
                                 type="button"
-                                onClick={() => setQuery(hint)}
-                                className={`rounded-full border ${borderCol} ${surface} px-3 py-1.5 text-[11px] font-medium cursor-pointer`}
+                                onClick={() => {
+                                  setSearchFilter('ALL');
+                                  setQuery(hint);
+                                }}
+                                className={`shrink-0 rounded-full border ${borderCol} ${surface} px-3 py-1.5 text-[11px] font-medium cursor-pointer`}
                               >
-                                {hint.startsWith('http') ? 'Sample Playlist Link' : hint}
+                                {hint}
                               </button>
                             )
                           )}
@@ -1480,29 +1616,25 @@ export function DevicePreview() {
 
                         <div>
                           <p className={`mb-2 text-[11px] font-semibold ${mutedText}`}>Recently Saved</p>
-                          <div className={`divide-y ${dividerCol}`}>
+                          <div className="flex gap-2.5 overflow-x-auto pb-1">
                             {items.slice(0, 6).map((item) => (
                               <button
                                 key={item.id}
                                 type="button"
                                 onClick={() => playMedia(item, items)}
-                                className="flex w-full items-center gap-3 py-2.5 text-left cursor-pointer"
+                                className="flex w-[108px] shrink-0 flex-col text-left cursor-pointer"
                               >
                                 <img
                                   src={item.thumbnail}
                                   alt=""
-                                  className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                                  className="h-[108px] w-[108px] rounded-xl object-cover"
                                 />
-                                <div className="min-w-0 flex-1">
-                                  <p className="truncate text-[13px] font-medium">
-                                    {item.name.replace(/\.[^.]+$/, '')}
-                                  </p>
-                                  <p className={`truncate text-[11px] ${mutedText}`}>
-                                    {item.extension.toUpperCase()} ·{' '}
-                                    {item.inSavedMessages ? 'Saved Messages' : 'Downloads/TeleTube'}
-                                  </p>
-                                </div>
-                                <MoreHorizontal className={`h-4 w-4 ${mutedText}`} />
+                                <p className="mt-1.5 truncate text-[11px] font-semibold">
+                                  {item.name.replace(/\.[^.]+$/, '')}
+                                </p>
+                                <p className={`truncate text-[10px] ${mutedText}`}>
+                                  {item.extension.toUpperCase()} · {item.inSavedMessages ? 'Cloud' : 'Local'}
+                                </p>
                               </button>
                             ))}
                           </div>
@@ -1542,8 +1674,44 @@ export function DevicePreview() {
                             className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold cursor-pointer ${primaryBtn}`}
                           >
                             <Download className="h-3.5 w-3.5" />
-                            Download {selectedTgIds.length} Selected
+                            Download {selectedTgIds.length} Telegram Selected
                           </button>
+                        )}
+
+                        {selectedYtIds.length > 0 && (
+                          <div className={`rounded-xl border border-[#1DB954]/45 ${surface} p-2.5 space-y-2`}>
+                            <div className="flex gap-1 overflow-x-auto">
+                              {(
+                                [
+                                  { id: 'mp3_320', label: 'MP3 320' },
+                                  { id: 'm4a', label: 'M4A' },
+                                  { id: 'mp4_720', label: '720p MP4' },
+                                  { id: 'mp4_1080', label: '1080p' },
+                                ] as const
+                              ).map((p) => (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() => setBatchYtFmt(p.id)}
+                                  className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                                    batchYtFmt === p.id
+                                      ? `${accentBg} text-black`
+                                      : `${surfaceSubtle} ${mutedText}`
+                                  }`}
+                                >
+                                  {p.label}
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={downloadYoutubeBatch}
+                              className={`flex w-full items-center justify-center gap-2 rounded-xl py-2 text-xs font-bold text-black cursor-pointer ${accentBg}`}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Download {selectedYtIds.length} YouTube Selected
+                            </button>
+                          </div>
                         )}
 
                         {tgSearchError && (
@@ -1722,17 +1890,38 @@ export function DevicePreview() {
                                   const track = entry.item;
                                   return (
                                     <div key={entry.key} className="flex items-center gap-3 py-2.5">
-                                      <img
-                                        src={track.artworkUrl}
-                                        alt=""
-                                        className="h-11 w-11 shrink-0 rounded-lg object-cover"
-                                      />
-                                      <div className="min-w-0 flex-1">
-                                        <p className="truncate text-[12.5px] font-medium">{track.title}</p>
-                                        <p className={`truncate text-[10.5px] tabular-nums ${isTop ? accentText : mutedText}`}>
-                                          {isTop ? 'Top match · ' : ''}{track.artist} · {track.albumTitle} · {formatDuration(track.durationSeconds)}
-                                        </p>
-                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          playMedia({
+                                            id: `prev_${track.id}`,
+                                            name: `${track.title}.mp3`,
+                                            extension: 'mp3',
+                                            sizeBytes: 0,
+                                            durationSeconds: track.durationSeconds,
+                                            thumbnail: track.artworkUrl,
+                                            folderId: null,
+                                            inSavedMessages: false,
+                                            isCloudOnly: true,
+                                            isOnlinePreview: true,
+                                            albumName: track.albumTitle,
+                                            sourceLabel: `${track.artist} · ${track.source || 'Catalog'}`,
+                                          })
+                                        }
+                                        className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                                      >
+                                        <img
+                                          src={track.artworkUrl}
+                                          alt=""
+                                          className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                                        />
+                                        <div className="min-w-0 flex-1">
+                                          <p className="truncate text-[12.5px] font-medium">{track.title}</p>
+                                          <p className={`truncate text-[10.5px] tabular-nums ${isTop ? accentText : mutedText}`}>
+                                            {isTop ? 'Top match · ' : ''}{track.source || 'Catalog'} · {track.artist} · {formatDuration(track.durationSeconds)}
+                                          </p>
+                                        </div>
+                                      </button>
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -1743,7 +1932,7 @@ export function DevicePreview() {
                                             [track]
                                           )
                                         }
-                                        className={`p-2 cursor-pointer ${accentText}`}
+                                        className={`flex h-11 w-11 items-center justify-center cursor-pointer ${accentText}`}
                                         aria-label="Download track"
                                       >
                                         <Download className="h-4 w-4" />
@@ -1843,26 +2032,44 @@ export function DevicePreview() {
                                   );
                                 }
                                 const res = entry.item;
+                                const ytChecked = selectedYtIds.includes(res.id);
                                 return (
-                                  <button
-                                    key={entry.key}
-                                    type="button"
-                                    onClick={() => openPreview(res)}
-                                    className="flex w-full items-center gap-3 py-2.5 text-left cursor-pointer"
-                                  >
-                                    <img
-                                      src={res.thumbnail}
-                                      alt=""
-                                      className="h-11 w-14 shrink-0 rounded-lg object-cover"
-                                    />
-                                    <div className="min-w-0 flex-1">
-                                      <p className="truncate text-[12.5px] font-medium">{res.title}</p>
-                                      <p className={`truncate text-[10.5px] tabular-nums ${isTop ? accentText : mutedText}`}>
-                                        {isTop ? 'Top match · ' : ''}YouTube · {res.channel} · {formatDuration(res.durationSeconds)}
-                                      </p>
-                                    </div>
-                                    <MoreHorizontal className={`h-4 w-4 shrink-0 ${mutedText}`} />
-                                  </button>
+                                  <div key={entry.key} className="flex items-center gap-2 py-2.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedYtIds((prev) =>
+                                          prev.includes(res.id)
+                                            ? prev.filter((id) => id !== res.id)
+                                            : [...prev, res.id]
+                                        )
+                                      }
+                                      className={`flex h-11 w-9 shrink-0 items-center justify-center cursor-pointer ${
+                                        ytChecked ? accentText : mutedText
+                                      }`}
+                                      aria-label="Select YouTube video"
+                                    >
+                                      {ytChecked ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openPreview(res)}
+                                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                                    >
+                                      <img
+                                        src={res.thumbnail}
+                                        alt=""
+                                        className="h-11 w-14 shrink-0 rounded-lg object-cover"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <p className="truncate text-[12.5px] font-medium">{res.title}</p>
+                                        <p className={`truncate text-[10.5px] tabular-nums ${isTop ? accentText : mutedText}`}>
+                                          {isTop ? 'Top match · ' : ''}YouTube · {res.channel} · {formatDuration(res.durationSeconds)}
+                                        </p>
+                                      </div>
+                                      <MoreHorizontal className={`h-4 w-4 shrink-0 ${mutedText}`} />
+                                    </button>
+                                  </div>
                                 );
                               })}
                             </div>
@@ -4178,6 +4385,15 @@ export function DevicePreview() {
                         </p>
                       </div>
                     </div>
+
+                    {previewLoading && (
+                      <div className="mt-2.5 space-y-1">
+                        <div className={`h-1 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
+                          <div className={`h-full w-2/3 animate-pulse rounded-full ${accentBg}`} />
+                        </div>
+                        <p className={`text-[10px] ${accentText}`}>Loading exact stream sizes &amp; tracks…</p>
+                      </div>
+                    )}
 
                     <button
                       type="button"
