@@ -39,7 +39,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -97,10 +103,12 @@ class MainActivity : ComponentActivity() {
             val isAddingAccount by viewModel.isAddingAccount.collectAsState()
             val cloudChannel by viewModel.cloudChannel.collectAsState()
             val downloadJobs by viewModel.downloadJobs.collectAsState()
+            val transferTelemetry by viewModel.transferTelemetry.collectAsState()
             val playbackState by viewModel.playbackState.collectAsState()
 
             var currentTab by remember { mutableStateOf(AppDestination.SEARCH) }
             val snackbarHostState = remember { SnackbarHostState() }
+            val haptic = LocalHapticFeedback.current
 
             val activeDownloadCount = downloadJobs.count {
                 it.status == DownloadJobStatus.RUNNING ||
@@ -166,7 +174,12 @@ class MainActivity : ComponentActivity() {
                                             }
                                             NavigationBarItem(
                                                 selected = selected,
-                                                onClick = { currentTab = dest },
+                                                onClick = {
+                                                    if (currentTab != dest) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        currentTab = dest
+                                                    }
+                                                },
                                                 icon = {
                                                     if (dest == AppDestination.DOWNLOADS && activeDownloadCount > 0) {
                                                         BadgedBox(
@@ -212,10 +225,16 @@ class MainActivity : ComponentActivity() {
                                 .fillMaxSize()
                                 .padding(if (hideChrome) androidx.compose.foundation.layout.PaddingValues(0.dp) else innerPadding)
                         ) {
-                            when (currentTab) {
+                            AnimatedContent(
+                                targetState = currentTab,
+                                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                                label = "main_tab_transition"
+                            ) { activeTab ->
+                            when (activeTab) {
                                 AppDestination.SEARCH -> ConverterScreen(
                                     uiState = uiState,
                                     downloadJobs = downloadJobs,
+                                    transferTelemetry = transferTelemetry,
                                     onQueryChanged = viewModel::onQueryChanged,
                                     onSearchFilterSelected = viewModel::onSearchFilterSelected,
                                     onSubmitOmnibox = viewModel::submitOmnibox,
@@ -226,6 +245,23 @@ class MainActivity : ComponentActivity() {
                                     onStreamTelegram = viewModel::streamTelegramResult,
                                     onToggleTelegramSelection = viewModel::toggleTelegramSelection,
                                     onDownloadTelegramBatch = { viewModel.downloadTelegramResults(it) },
+                                    onOpenArtistDiscography = { artist -> viewModel.openArtistDiscography(artist) },
+                                    onOpenAlbumDiscography = viewModel::openAlbumInDiscography,
+                                    onDownloadCatalogTrack = { track ->
+                                        viewModel.enqueueSingleCatalogTrack(track)
+                                        currentTab = AppDestination.DOWNLOADS
+                                    },
+                                    onRetryArtistDiscography = viewModel::retryArtistDiscography,
+                                    onDismissArtistDiscography = viewModel::dismissArtistDiscography,
+                                    onLoadReleaseTracks = viewModel::loadReleaseTracks,
+                                    onDownloadReleaseTracks = { artistName, release, tracks, preset ->
+                                        viewModel.enqueueReleaseTracks(artistName, release, tracks, preset)
+                                        currentTab = AppDestination.DOWNLOADS
+                                    },
+                                    onDownloadMultipleReleases = { artistName, selections, preset ->
+                                        viewModel.enqueueMultipleReleases(artistName, selections, preset)
+                                        currentTab = AppDestination.DOWNLOADS
+                                    },
                                     onOpenFormatPreview = viewModel::openFormatPreview,
                                     onPreviewYoutubeOnline = viewModel::previewOnlineYoutube,
                                     onDismissPreview = viewModel::dismissPreview,
@@ -269,11 +305,13 @@ class MainActivity : ComponentActivity() {
                                 )
                                 AppDestination.DOWNLOADS -> DownloadsScreen(
                                     jobs = downloadJobs,
+                                    telemetry = transferTelemetry,
                                     libraryItems = uiState.allItems,
                                     onPause = viewModel::pauseJob,
                                     onResume = viewModel::resumeJob,
                                     onCancel = viewModel::cancelJob,
                                     onRetry = viewModel::retryJob,
+                                    onRetryAllFailed = viewModel::retryAllFailedJobs,
                                     onRemove = viewModel::removeDownloadJob,
                                     onDeleteItemWithScope = viewModel::deleteMediaItemWithScope,
                                     onClearCompleted = viewModel::clearCompletedJobs,
@@ -300,11 +338,18 @@ class MainActivity : ComponentActivity() {
                                     onPrev = { viewModel.playerController.skipPrevious() },
                                     onNext = { viewModel.playerController.skipNext() },
                                     onToggleShuffle = { viewModel.playerController.toggleShuffle() },
+                                    onToggleAutoRadio = { viewModel.playerController.toggleAutoRadio() },
                                     onCycleRepeat = { viewModel.playerController.cycleRepeatMode() },
                                     onSetSpeed = { viewModel.playerController.setPlaybackSpeed(it) },
                                     onSetSleepTimer = { viewModel.playerController.setSleepTimer(it) },
                                     onReorderQueue = { from, to -> viewModel.playerController.reorderQueue(from, to) },
+                                    onPlayNextInQueue = { item -> viewModel.playerController.playNext(item) },
                                     onRemoveFromQueue = { idx -> viewModel.playerController.removeFromQueue(idx) },
+                                    onRetryLyrics = { viewModel.playerController.loadLyricsForCurrent() },
+                                    onSetEqEnabled = { viewModel.playerController.setEqEnabled(it) },
+                                    onSelectEqPreset = { viewModel.playerController.setEqPreset(it) },
+                                    onSetEqBand = { idx, v -> viewModel.playerController.setEqBand(idx, v) },
+                                    onSetBassBoost = { viewModel.playerController.setBassBoost(it) },
                                     onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
                                     onCreatePlaylist = viewModel::createPlaylist,
                                     onMoveItemToFolder = viewModel::moveItemToFolder,
@@ -330,6 +375,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenDownloadsFolder = viewModel::openDownloadsFolder,
                                     onAutoUploadChanged = viewModel::setAutoUploadToSavedMessages,
                                     onRetentionPolicyChanged = viewModel::setRetentionPolicy,
+                                    onPlaybackCacheLimitChanged = viewModel::setPlaybackCacheLimitMb,
+                                    onClearPlaybackCache = viewModel::clearPlaybackCache,
                                     onWifiOnlyChanged = viewModel::setWifiOnlyDownloads,
                                     onMaxConcurrentChanged = viewModel::setMaxConcurrentDownloads,
                                     onDefaultPresetChanged = viewModel::setDefaultPreset,
@@ -339,6 +386,7 @@ class MainActivity : ComponentActivity() {
                                     onInstallReadyApk = viewModel::installPendingApk,
                                     onUpdateExtractor = viewModel::updateExtractorEngine
                                 )
+                            }
                             }
                         }
                     }

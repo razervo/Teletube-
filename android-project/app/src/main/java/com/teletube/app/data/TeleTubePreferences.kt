@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.teletube.app.model.AudioEqPreset
 import com.teletube.app.model.CustomPlaylist
 import com.teletube.app.model.DownloadJob
 import com.teletube.app.model.DownloadJobSource
@@ -239,7 +240,11 @@ class TeleTubePreferences(context: Context) {
                             targetFolderId = o.optString("targetFolderId").takeIf { it.isNotBlank() },
                             targetPlaylistId = o.optString("targetPlaylistId").takeIf { it.isNotBlank() },
                             subfolderName = o.optString("subfolderName").takeIf { it.isNotBlank() },
+                            artistName = o.optString("artistName").takeIf { it.isNotBlank() },
                             albumName = o.optString("albumName").takeIf { it.isNotBlank() },
+                            releaseYear = o.optString("releaseYear").takeIf { it.isNotBlank() },
+                            batchId = o.optString("batchId").takeIf { it.isNotBlank() },
+                            batchTitle = o.optString("batchTitle").takeIf { it.isNotBlank() },
                             playlistIndex = o.optInt("playlistIndex", 0).takeIf { it > 0 },
                             playlistTotal = o.optInt("playlistTotal", 0).takeIf { it > 0 },
                             telegramChatId = o.optLong("telegramChatId", 0L).takeIf { it != 0L },
@@ -252,6 +257,11 @@ class TeleTubePreferences(context: Context) {
                             mimeType = o.optString("mimeType").takeIf { it.isNotBlank() },
                             fileName = o.optString("fileName").takeIf { it.isNotBlank() },
                             thumbnailUrl = o.optString("thumbnailUrl").takeIf { it.isNotBlank() },
+                            phase = when (effectiveStatus) {
+                                DownloadJobStatus.COMPLETED -> com.teletube.app.model.TransferPhase.DONE
+                                DownloadJobStatus.FAILED -> com.teletube.app.model.TransferPhase.FAILED
+                                else -> com.teletube.app.model.TransferPhase.QUEUED
+                            },
                             progressPercent = o.optDouble("progressPercent", 0.0).toFloat(),
                             bytesDownloaded = o.optLong("bytesDownloaded", 0L),
                             totalBytes = o.optLong("totalBytes", 0L),
@@ -285,7 +295,11 @@ class TeleTubePreferences(context: Context) {
                     .put("targetFolderId", j.targetFolderId ?: "")
                     .put("targetPlaylistId", j.targetPlaylistId ?: "")
                     .put("subfolderName", j.subfolderName ?: "")
+                    .put("artistName", j.artistName ?: "")
                     .put("albumName", j.albumName ?: "")
+                    .put("releaseYear", j.releaseYear ?: "")
+                    .put("batchId", j.batchId ?: "")
+                    .put("batchTitle", j.batchTitle ?: "")
                     .put("playlistIndex", j.playlistIndex ?: 0)
                     .put("playlistTotal", j.playlistTotal ?: 0)
                     .put("telegramChatId", j.telegramChatId ?: 0L)
@@ -631,6 +645,83 @@ class TeleTubePreferences(context: Context) {
         prefs.edit().putInt(KEY_LAST_NOTIFIED_UPDATE_CODE, versionCode).apply()
     }
 
+    // --- Playback Cache, Auto Radio, EQ & Cached Lyrics ---
+
+    fun getPlaybackCacheLimitMb(): Int =
+        prefs.getInt(KEY_CACHE_LIMIT_MB, 500).coerceIn(100, 2048)
+
+    fun setPlaybackCacheLimitMb(limitMb: Int) {
+        prefs.edit().putInt(KEY_CACHE_LIMIT_MB, limitMb.coerceIn(100, 2048)).apply()
+    }
+
+    fun getAutoRadioEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_RADIO, true)
+
+    fun setAutoRadioEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RADIO, enabled).apply()
+    }
+
+    fun getEqEnabled(): Boolean =
+        prefs.getBoolean(KEY_EQ_ENABLED, false)
+
+    fun setEqEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EQ_ENABLED, enabled).apply()
+    }
+
+    fun getEqPreset(): AudioEqPreset {
+        val raw = prefs.getString(KEY_EQ_PRESET, AudioEqPreset.FLAT.name)
+        return runCatching { AudioEqPreset.valueOf(raw ?: AudioEqPreset.FLAT.name) }
+            .getOrDefault(AudioEqPreset.FLAT)
+    }
+
+    fun setEqPreset(preset: AudioEqPreset) {
+        prefs.edit().putString(KEY_EQ_PRESET, preset.name).apply()
+    }
+
+    fun getEqBands(): List<Float> {
+        val raw = prefs.getString(KEY_EQ_BANDS, null) ?: return AudioEqPreset.FLAT.bands
+        return runCatching {
+            val arr = JSONArray(raw)
+            if (arr.length() < 5) AudioEqPreset.FLAT.bands
+            else List(5) { idx -> arr.optDouble(idx, 0.0).toFloat().coerceIn(-1f, 1f) }
+        }.getOrDefault(AudioEqPreset.FLAT.bands)
+    }
+
+    fun setEqBands(bands: List<Float>) {
+        val arr = JSONArray()
+        bands.take(5).forEach { arr.put(it.coerceIn(-1f, 1f).toDouble()) }
+        prefs.edit().putString(KEY_EQ_BANDS, arr.toString()).apply()
+    }
+
+    fun getBassBoost(): Float =
+        prefs.getFloat(KEY_BASS_BOOST, 0f).coerceIn(0f, 1f)
+
+    fun setBassBoost(amount: Float) {
+        prefs.edit().putFloat(KEY_BASS_BOOST, amount.coerceIn(0f, 1f)).apply()
+    }
+
+    fun getCachedLyrics(trackId: String): String? {
+        val lyricsFile = File(appContext.filesDir, "lyrics_cache.json")
+        if (!lyricsFile.exists()) return null
+        return runCatching {
+            JSONObject(lyricsFile.readText()).optString(trackId).takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    fun saveCachedLyrics(trackId: String, content: String) {
+        val lyricsFile = File(appContext.filesDir, "lyrics_cache.json")
+        val root = runCatching {
+            if (lyricsFile.exists()) JSONObject(lyricsFile.readText()) else JSONObject()
+        }.getOrDefault(JSONObject())
+        // Cap cache at 60 tracks so storage stays tiny
+        if (root.length() >= 60) {
+            val firstKey = root.keys().asSequence().firstOrNull()
+            if (firstKey != null) root.remove(firstKey)
+        }
+        root.put(trackId, content)
+        atomicWrite(lyricsFile, root.toString())
+    }
+
     private fun readItemMetaRoot(): JSONObject {
         if (!itemMetaFile.exists()) return JSONObject()
         return runCatching { JSONObject(itemMetaFile.readText()) }.getOrDefault(JSONObject())
@@ -671,5 +762,11 @@ class TeleTubePreferences(context: Context) {
         private const val KEY_MAX_CONCURRENT = "max_concurrent_downloads"
         private const val KEY_ROOT_ORDER = "root_manual_order"
         private const val KEY_LAST_NOTIFIED_UPDATE_CODE = "last_notified_update_code"
+        private const val KEY_CACHE_LIMIT_MB = "playback_cache_limit_mb"
+        private const val KEY_AUTO_RADIO = "auto_radio_enabled"
+        private const val KEY_EQ_ENABLED = "eq_enabled"
+        private const val KEY_EQ_PRESET = "eq_preset"
+        private const val KEY_EQ_BANDS = "eq_bands"
+        private const val KEY_BASS_BOOST = "eq_bass_boost"
     }
 }

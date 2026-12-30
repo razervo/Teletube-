@@ -91,6 +91,7 @@ class DownloadForegroundService : Service() {
 
         private fun buildNotification(context: Context): Notification {
             val jobs = DownloadQueueManager.jobs.value
+            val tel = DownloadQueueManager.telemetry.value
             val active = jobs.filter {
                 it.status == DownloadJobStatus.RUNNING ||
                     it.status == DownloadJobStatus.VERIFYING ||
@@ -98,14 +99,20 @@ class DownloadForegroundService : Service() {
             }
             val lead = active.firstOrNull()
             val title = when {
-                active.isEmpty() -> "TeleTube downloads complete"
-                active.size == 1 -> lead?.title ?: "Downloading..."
-                else -> "Downloading ${active.size} items"
+                active.isEmpty() -> "TeleTube transfers complete"
+                active.size == 1 -> lead?.title ?: "Transferring..."
+                else -> "Transferring ${active.size} items (${tel.activeDownloadCount}↓ ${tel.activeUploadCount}↑)"
             }
             val avgProgress = if (active.isEmpty()) 100 else active.map { it.progressPercent }.average().toInt()
-            val text = lead?.let {
-                if (it.bytesPerSec > 0L) "${it.statusLine} · ${it.bytesPerSec / 1024L} KB/s" else it.statusLine
-            } ?: "All downloads finished."
+            val speedParts = buildList {
+                if (tel.downloadBytesPerSec > 0L) add("↓ ${formatNotifSpeed(tel.downloadBytesPerSec)}")
+                if (tel.uploadBytesPerSec > 0L) add("↑ ${formatNotifSpeed(tel.uploadBytesPerSec)}")
+            }
+            val text = when {
+                speedParts.isNotEmpty() && lead != null -> "${speedParts.joinToString(" · ")} · ${lead.statusLine}"
+                lead != null -> lead.statusLine
+                else -> "All downloads and cloud uploads finished."
+            }
 
             val openIntent = PendingIntent.getActivity(
                 context,
@@ -125,6 +132,13 @@ class DownloadForegroundService : Service() {
                 .setOngoing(active.isNotEmpty())
                 .setProgress(100, avgProgress.coerceIn(0, 100), active.isNotEmpty() && avgProgress == 0)
                 .build()
+        }
+
+        private fun formatNotifSpeed(bytesPerSec: Long): String {
+            if (bytesPerSec <= 0L) return ""
+            val mb = bytesPerSec / (1024.0 * 1024.0)
+            return if (mb >= 1.0) String.format(java.util.Locale.US, "%.1f MB/s", mb)
+            else "${bytesPerSec / 1024L} KB/s"
         }
     }
 }

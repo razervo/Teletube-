@@ -56,6 +56,9 @@ import com.teletube.app.model.TelegramAccountRecord
 import com.teletube.app.model.TelegramAuthState
 import com.teletube.app.model.TelegramCloudChannelInfo
 import com.teletube.app.model.ThemePreference
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.ui.text.TextStyle
+import com.teletube.app.storage.PlaybackCacheManager
 import com.teletube.app.ui.MainUiState
 import com.teletube.app.ui.components.formatFileBytes
 
@@ -74,6 +77,8 @@ fun SettingsScreen(
     onOpenDownloadsFolder: () -> Unit,
     onAutoUploadChanged: (Boolean) -> Unit,
     onRetentionPolicyChanged: (LocalRetentionPolicy) -> Unit,
+    onPlaybackCacheLimitChanged: (Int) -> Unit,
+    onClearPlaybackCache: () -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
     onMaxConcurrentChanged: (Int) -> Unit,
     onDefaultPresetChanged: (OutputPreset) -> Unit,
@@ -356,7 +361,96 @@ fun SettingsScreen(
                 Spacer(Modifier.width(6.dp))
                 Column {
                     Text(policy.title, style = MaterialTheme.typography.bodyMedium, color = onBg, fontWeight = FontWeight.Medium)
-                    Text(policy.subtitle, style = MaterialTheme.typography.bodySmall, color = muted)
+                    Text(
+                        text = if (policy == LocalRetentionPolicy.AUTO_DELETE_AFTER_VERIFIED_UPLOAD) {
+                            "Removes the real Downloads/TeleTube copy only after TDLib confirms the uploaded file size."
+                        } else {
+                            policy.subtitle
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = surface,
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                val limitBytes = uiState.playbackCacheLimitMb.toLong() * 1024L * 1024L
+                val usedFraction = (uiState.playbackCacheUsedBytes.toFloat() / limitBytes.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                val limitLabel = if (uiState.playbackCacheLimitMb >= 1024) {
+                    "${uiState.playbackCacheLimitMb / 1024} GB"
+                } else {
+                    "${uiState.playbackCacheLimitMb} MB"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Playback Cache",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = onBg,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "${formatFileBytes(uiState.playbackCacheUsedBytes)} / $limitLabel cached streams",
+                            style = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum")),
+                            color = muted
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onClearPlaybackCache,
+                        enabled = uiState.playbackCacheUsedBytes > 0L,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Clear")
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { usedFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = accent,
+                    trackColor = onBg.copy(alpha = 0.08f)
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PlaybackCacheManager.SIZE_LIMIT_OPTIONS_MB.forEach { mb ->
+                        val active = uiState.playbackCacheLimitMb == mb
+                        val chipLabel = if (mb >= 1024) "${mb / 1024} GB" else "${mb} MB"
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) accent.copy(alpha = 0.2f) else onBg.copy(alpha = 0.05f))
+                                .clickable { onPlaybackCacheLimitChanged(mb) }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = chipLabel,
+                                style = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum")),
+                                color = if (active) accent else muted,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
                 }
             }
         }

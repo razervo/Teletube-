@@ -83,13 +83,26 @@ object TdLibManager {
     val cloudChannel: StateFlow<TelegramCloudChannelInfo?> = _cloudChannel.asStateFlow()
 
     private val fileProgressListeners = ConcurrentHashMap<Int, (Long, Long, String?) -> Unit>()
+    private val fileUploadProgressListeners = ConcurrentHashMap<Int, (Long, Long, Boolean) -> Unit>()
+    private val activeUploadFileIds = ConcurrentHashMap<String, Int>()
     private val pendingUploads = ConcurrentHashMap<Long, CompletableDeferred<TdApi.Message>>()
     private val chatTitleCache = ConcurrentHashMap<Long, Pair<String, Boolean>>()
     private val searchCandidateChannels = ConcurrentHashMap<String, List<Long>>()
     private val searchChannelOffsets = ConcurrentHashMap<String, Long>()
+    private val searchNoiseWords = setOf(
+        "mp3", "m4a", "mp4", "flac", "audio", "video", "song", "songs",
+        "music", "official", "lyrics", "lyric", "hd", "4k", "full", "download"
+    )
 
     private val audioDocumentExtensions = setOf("mp3", "m4a", "flac", "wav", "ogg", "opus", "aac", "wma")
     private val videoDocumentExtensions = setOf("mp4", "mkv", "mov", "webm", "avi", "m4v", "3gp")
+
+    @Volatile
+    private var backgroundPrefetchLowered: Boolean = false
+
+    fun setBackgroundPrefetchPriority(lowered: Boolean) {
+        backgroundPrefetchLowered = lowered
+    }
 
     const val CLOUD_CHANNEL_NAME = "TeleTube Cloud"
 
@@ -219,11 +232,17 @@ object TdLibManager {
             is TdApi.UpdateFile -> {
                 if (accountId != activeAccountId) return
                 val file = obj.file
+                val total = file.expectedSize.coerceAtLeast(file.size)
                 val localPath = file.local.path.takeIf { file.local.isDownloadingCompleted && it.isNotBlank() }
                 fileProgressListeners[file.id]?.invoke(
                     file.local.downloadedSize,
-                    file.expectedSize.coerceAtLeast(file.size),
+                    total,
                     localPath
+                )
+                fileUploadProgressListeners[file.id]?.invoke(
+                    file.remote.uploadedSize,
+                    total,
+                    file.remote.isUploadingCompleted
                 )
             }
             is TdApi.UpdateMessageSendSucceeded -> {
@@ -337,6 +356,9 @@ object TdLibManager {
                             )
                         )
                         emitAuthState(accountId, readyState)
+
+                        // Reduce MTProto ACK latency for faster uploads & streaming
+                        sendAsyncOn(accountId, TdApi.SetOption("use_quick_ack", TdApi.OptionValueBoolean(true)))
 
                         // Enter app immediately — preload chats & cloud channel in parallel in background
                         scope.launch { preloadChats(accountId) }
@@ -557,8 +579,8 @@ object TdLibManager {
         preloadChats(accountId)
 
         // Tier 2: Search Main, Archive & Global accessible chats in bounded parallel
-        val joinedLimit = (if (page <= 1) limitPerSource else limitPerSource + 20).coerceIn(20, 50)
-        val searchSem = Semaphore(4)
+        val joinedLimit = 50
+        val searchSem = Semaphore(6)
         if (page <= 1) {
             val listsToSearch = listOf<TdApi.ChatList?>(
                 TdApi.ChatListMain(),
@@ -571,7 +593,7 @@ object TdLibManager {
                     async {
                         searchSem.withPermit {
                             runCatching {
-                                withTimeoutOrNull(4_500L) {
+                                withTimeoutOrNull(6_500L) {
                                     sendOn<TdApi.FoundMessages>(
                                         accountId,
                                         TdApi.SearchMessages().apply {
@@ -618,19 +640,32 @@ object TdLibManager {
             if (page <= 1 || allCandidateIds.isEmpty()) {
                 val collected = linkedSetOf<Long>()
                 val directUsername = extractTelegramUsername(trimmed)
+                val cleanedWords = trimmed
+                    .split(Regex("\\s+"))
+                    .map { it.trim() }
+                    .filter { it.length >= 3 && it.lowercase() !in searchNoiseWords }
                 val discoveryQueries = buildList {
                     add(trimmed)
-                    val firstWord = trimmed.split(Regex("\\s+")).firstOrNull { it.length >= 3 }
-                    if (firstWord != null && !firstWord.equals(trimmed, ignoreCase = true)) {
-                        add(firstWord)
+                    val stripped = cleanedWords.joinToString(" ")
+                    if (stripped.length >= 2 && !stripped.equals(trimmed, ignoreCase = true)) {
+                        add(stripped)
                     }
-                }
+                    if (cleanedWords.size >= 2) {
+                        add(cleanedWords.take(2).joinToString(" "))
+                    }
+                    cleanedWords.firstOrNull()?.let { first ->
+                        if (!first.equals(trimmed, ignoreCase = true)) add(first)
+                    }
+                    cleanedWords.lastOrNull()?.let { last ->
+                        if (!last.equals(trimmed, ignoreCase = true)) add(last)
+                    }
+                }.distinct().take(4)
 
                 coroutineScope {
                     val directDef = async {
                         if (!directUsername.isNullOrBlank()) {
                             runCatching {
-                                withTimeoutOrNull(4_000L) {
+                                withTimeoutOrNull(5_500L) {
                                     sendOn<TdApi.Chat>(accountId, TdApi.SearchPublicChat(directUsername))
                                 }
                             }.getOrNull()?.id
@@ -638,12 +673,12 @@ object TdLibManager {
                     }
                     val serverDef = async {
                         runCatching {
-                            withTimeoutOrNull(4_000L) {
+                            withTimeoutOrNull(5_500L) {
                                 sendOn<TdApi.Chats>(
                                     accountId,
                                     TdApi.SearchChatsOnServer().apply {
-                                        this.query = trimmed
-                                        this.limit = 20
+                                        this.query = discoveryQueries.firstOrNull() ?: trimmed
+                                        this.limit = 30
                                     }
                                 )
                             }
@@ -652,7 +687,7 @@ object TdLibManager {
                     val publicDefs = discoveryQueries.map { dq ->
                         async {
                             runCatching {
-                                withTimeoutOrNull(4_500L) {
+                                withTimeoutOrNull(6_000L) {
                                     sendOn<TdApi.Chats>(
                                         accountId,
                                         TdApi.SearchPublicChats().apply {
@@ -682,91 +717,103 @@ object TdLibManager {
             }
 
             val directUsername = extractTelegramUsername(trimmed)
-            val perPageChannelLimit = if (page <= 1) 12 else 18
+            val perPageChannelLimit = if (page <= 1) 20 else 30
             val channelsToScan = allCandidateIds.take(perPageChannelLimit)
             if (allCandidateIds.size > perPageChannelLimit) {
                 foundMoreAvailable = true
             }
 
-            val channelMsgLimit = if (page <= 1) 15 else 20
-            val channelFallbackLimit = if (page <= 1) 10 else 15
+            val channelMsgLimit = if (page <= 1) 20 else 25
+            val channelFallbackLimit = if (page <= 1) 12 else 16
+            val cleanedTokens = trimmed.lowercase()
+                .split(Regex("\\s+"))
+                .filter { it.length >= 2 && it !in searchNoiseWords }
 
             val scannedBatches = coroutineScope {
                 channelsToScan.map { chatId ->
                     async {
                         searchSem.withPermit {
                             val info = resolveChatInfo(accountId, chatId)
-                            val allowChat = info.second || !directUsername.isNullOrBlank()
-                            if (!allowChat) return@withPermit emptyList<TelegramMediaResult>() to false
+                            val channelTitleLower = info.first.lowercase()
+                            val channelMatchesQuery = cleanedTokens.isNotEmpty() &&
+                                cleanedTokens.any { channelTitleLower.contains(it) }
 
-                            val localMatches = mutableListOf<TelegramMediaResult>()
-                            var moreInChat = false
-                            for (tdFilter in filters) {
-                                val filterKey = "$searchKey:$chatId:${tdFilter.javaClass.simpleName}"
-                                val cursorId = if (page <= 1) 0L else (searchChannelOffsets[filterKey] ?: 0L)
-                                val channelQuery = if (!directUsername.isNullOrBlank()) "" else trimmed
+                            // Scan Audio, Video, and Document filters in parallel inside each public channel/supergroup
+                            val filterResults = coroutineScope {
+                                filters.map { tdFilter ->
+                                    async {
+                                        val filterKey = "$searchKey:$chatId:${tdFilter.javaClass.simpleName}"
+                                        val cursorId = if (page <= 1) 0L else (searchChannelOffsets[filterKey] ?: 0L)
+                                        val channelQuery = if (!directUsername.isNullOrBlank()) "" else trimmed
 
-                                val foundChat = runCatching {
-                                    withTimeoutOrNull(3_800L) {
-                                        sendOn<TdApi.FoundChatMessages>(
-                                            accountId,
-                                            TdApi.SearchChatMessages().apply {
-                                                this.chatId = chatId
-                                                this.query = channelQuery
-                                                this.fromMessageId = cursorId
-                                                this.offset = 0
-                                                this.limit = channelMsgLimit
-                                                this.filter = tdFilter
+                                        val foundChat = runCatching {
+                                            withTimeoutOrNull(5_500L) {
+                                                sendOn<TdApi.FoundChatMessages>(
+                                                    accountId,
+                                                    TdApi.SearchChatMessages().apply {
+                                                        this.chatId = chatId
+                                                        this.query = channelQuery
+                                                        this.fromMessageId = cursorId
+                                                        this.offset = 0
+                                                        this.limit = channelMsgLimit
+                                                        this.filter = tdFilter
+                                                    }
+                                                )
                                             }
-                                        )
-                                    }
-                                }.getOrNull()
+                                        }.getOrNull()
 
-                                val messages = if (foundChat != null && foundChat.messages.isNotEmpty()) {
-                                    if (foundChat.nextFromMessageId != 0L) {
-                                        searchChannelOffsets[filterKey] = foundChat.nextFromMessageId
-                                        moreInChat = true
-                                    }
-                                    foundChat.messages
-                                } else if (page <= 1 && channelQuery.isNotBlank()) {
-                                    val fallback = runCatching {
-                                        withTimeoutOrNull(3_500L) {
-                                            sendOn<TdApi.FoundChatMessages>(
-                                                accountId,
-                                                TdApi.SearchChatMessages().apply {
-                                                    this.chatId = chatId
-                                                    this.query = ""
-                                                    this.fromMessageId = 0L
-                                                    this.offset = 0
-                                                    this.limit = channelFallbackLimit
-                                                    this.filter = tdFilter
+                                        var moreHere = false
+                                        val messages = if (foundChat != null && foundChat.messages.isNotEmpty()) {
+                                            if (foundChat.nextFromMessageId != 0L) {
+                                                searchChannelOffsets[filterKey] = foundChat.nextFromMessageId
+                                                moreHere = true
+                                            }
+                                            foundChat.messages
+                                        } else if (page <= 1 && channelQuery.isNotBlank() && (channelMatchesQuery || !directUsername.isNullOrBlank())) {
+                                            val fallback = runCatching {
+                                                withTimeoutOrNull(4_500L) {
+                                                    sendOn<TdApi.FoundChatMessages>(
+                                                        accountId,
+                                                        TdApi.SearchChatMessages().apply {
+                                                            this.chatId = chatId
+                                                            this.query = ""
+                                                            this.fromMessageId = 0L
+                                                            this.offset = 0
+                                                            this.limit = channelFallbackLimit
+                                                            this.filter = tdFilter
+                                                        }
+                                                    )
                                                 }
+                                            }.getOrNull()
+                                            if (fallback != null && fallback.nextFromMessageId != 0L) {
+                                                searchChannelOffsets[filterKey] = fallback.nextFromMessageId
+                                                moreHere = true
+                                            }
+                                            fallback?.messages ?: emptyArray()
+                                        } else {
+                                            emptyArray()
+                                        }
+
+                                        val mapped = messages.mapNotNull { msg ->
+                                            mapMessageToMediaResult(
+                                                accountId = accountId,
+                                                msg = msg,
+                                                existingKeys = existingKeys,
+                                                isPublicChannel = info.second,
+                                                mediaFilter = filter
                                             )
                                         }
-                                    }.getOrNull()
-                                    if (fallback != null && fallback.nextFromMessageId != 0L) {
-                                        searchChannelOffsets[filterKey] = fallback.nextFromMessageId
-                                        moreInChat = true
+                                        mapped to moreHere
                                     }
-                                    fallback?.messages ?: emptyArray()
-                                } else {
-                                    emptyArray()
-                                }
-
-                                messages.forEach { msg ->
-                                    mapMessageToMediaResult(
-                                        accountId = accountId,
-                                        msg = msg,
-                                        existingKeys = existingKeys,
-                                        isPublicChannel = info.second,
-                                        mediaFilter = filter
-                                    )?.let { localMatches += it }
-                                }
+                                }.awaitAll()
                             }
+
                             synchronized(scannedPublicChannelIds) {
                                 scannedPublicChannelIds += chatId
                             }
-                            localMatches to moreInChat
+                            val combined = filterResults.flatMap { it.first }
+                            val anyMore = filterResults.any { it.second }
+                            combined to anyMore
                         }
                     }
                 }.awaitAll()
@@ -779,13 +826,13 @@ object TdLibManager {
         }
 
         val queryLower = trimmed.lowercase()
+        val tokens = queryLower.split(Regex("\\s+")).filter { it.length >= 2 && it !in searchNoiseWords }
         val deduped = results
             .distinctBy { "${it.chatId}:${it.messageId}" }
             .sortedWith(
-                compareByDescending<TelegramMediaResult> { it.isInSavedMessages }
-                    .thenByDescending { it.title.lowercase().contains(queryLower) || it.performerOrChannel.lowercase().contains(queryLower) }
-                    .thenByDescending { !it.isDocumentMedia }
-                    .thenByDescending { it.dateEpochSeconds }
+                compareByDescending<TelegramMediaResult> { r ->
+                    scoreTelegramResult(r, queryLower, tokens)
+                }.thenByDescending { it.dateEpochSeconds }
             )
 
         val totalChannelsScanned = scannedPublicChannelIds.size
@@ -811,6 +858,29 @@ object TdLibManager {
             errorMessage = errors.firstOrNull()?.takeIf { deduped.isEmpty() },
             results = deduped
         )
+    }
+
+    private fun scoreTelegramResult(
+        r: TelegramMediaResult,
+        queryLower: String,
+        tokens: List<String>
+    ): Int {
+        val title = r.title.lowercase()
+        val artist = r.performerOrChannel.lowercase()
+        val file = r.fileName.lowercase()
+        var score = 0
+        if (title == queryLower) score += 140
+        else if (title.startsWith(queryLower)) score += 90
+        else if (title.contains(queryLower)) score += 65
+        if (artist.contains(queryLower)) score += 35
+        if (file.contains(queryLower)) score += 20
+        tokens.forEach { tok ->
+            if (title.contains(tok)) score += 22
+            if (artist.contains(tok)) score += 12
+        }
+        if (r.isInSavedMessages) score += 28
+        if (!r.isDocumentMedia) score += 10
+        return score
     }
 
     private fun extractTelegramUsername(raw: String): String? {
@@ -1010,32 +1080,135 @@ object TdLibManager {
         }.getOrDefault("Telegram" to false)
     }
 
+    suspend fun findBestTelegramMatch(
+        artist: String,
+        title: String,
+        targetDurationSec: Long?
+    ): TelegramMediaResult? = withContext(Dispatchers.IO) {
+        val accountId = activeAccountId
+        if (accountAuthStates[accountId] !is TelegramAuthState.Ready) return@withContext null
+        val query = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" ").trim()
+        if (query.length < 3) return@withContext null
+
+        val state = runCatching {
+            withTimeoutOrNull(4_500L) {
+                searchAllSources(
+                    query = query,
+                    filter = TelegramMediaFilter.AUDIO,
+                    limitPerSource = 12,
+                    page = 1
+                )
+            }
+        }.getOrNull() ?: return@withContext null
+
+        val titleLower = title.trim().lowercase()
+        val artistLower = artist.trim().lowercase()
+
+        state.results
+            .filter { !it.isVideo }
+            .mapNotNull { candidate ->
+                val ct = candidate.title.lowercase()
+                val cp = candidate.performerOrChannel.lowercase()
+                val exactTitle = ct == titleLower || ct.contains(titleLower)
+                val artistHit = artistLower.isBlank() || cp.contains(artistLower) || ct.contains(artistLower)
+                if (!exactTitle || !artistHit) return@mapNotNull null
+
+                var durScore = 20
+                if (targetDurationSec != null && targetDurationSec > 0L && candidate.durationSeconds != null && candidate.durationSeconds > 0L) {
+                    val diff = kotlin.math.abs(candidate.durationSeconds - targetDurationSec)
+                    if (diff > 18L) return@mapNotNull null
+                    durScore = when {
+                        diff <= 3L -> 60
+                        diff <= 8L -> 40
+                        else -> 15
+                    }
+                }
+                val savedBonus = if (candidate.isInSavedMessages) 25 else 0
+                val audioTypeBonus = if (!candidate.isDocumentMedia) 15 else 5
+                candidate to (durScore + savedBonus + audioTypeBonus)
+            }
+            .maxByOrNull { it.second }
+            ?.first
+    }
+
     suspend fun downloadFileToPath(
         fileId: Int,
         destinationFile: File,
+        onCopying: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         val accountId = activeAccountId
         runCatching {
             val done = CompletableDeferred<String>()
+            var lastReported = -1L
+            val report: (Long, Long) -> Unit = { dl, total ->
+                val clamped = if (total > 0L) dl.coerceIn(0L, total) else dl.coerceAtLeast(0L)
+                if (clamped != lastReported || (total > 0L && clamped >= total)) {
+                    lastReported = clamped
+                    onProgress(clamped, total)
+                }
+            }
             fileProgressListeners[fileId] = { downloaded, total, completedPath ->
-                onProgress(downloaded, total)
+                report(downloaded, total)
                 if (!completedPath.isNullOrBlank() && !done.isCompleted) {
                     done.complete(completedPath)
                 }
             }
+            var pollJob: kotlinx.coroutines.Job? = null
             try {
                 val initial = sendOn<TdApi.File>(accountId, TdApi.DownloadFile(fileId, 32, 0L, 0L, false))
+                val initialTotal = initial.expectedSize.coerceAtLeast(initial.size)
+                if (initial.local.downloadedSize > 0L || initialTotal > 0L) {
+                    report(initial.local.downloadedSize, initialTotal)
+                }
+
                 val readyPath = if (initial.local.isDownloadingCompleted && initial.local.path.isNotBlank()) {
+                    report(initialTotal.coerceAtLeast(initial.local.downloadedSize), initialTotal)
                     initial.local.path
                 } else {
+                    // Fallback GetFile poller ensures real-time progress even if TDLib coalesces UpdateFile ticks
+                    pollJob = scope.launch {
+                        while (!done.isCompleted) {
+                            kotlinx.coroutines.delay(250L)
+                            if (done.isCompleted) break
+                            val polled = runCatching { sendOn<TdApi.File>(accountId, TdApi.GetFile(fileId)) }.getOrNull()
+                                ?: continue
+                            val total = polled.expectedSize.coerceAtLeast(polled.size)
+                            report(polled.local.downloadedSize, total)
+                            if (polled.local.isDownloadingCompleted && polled.local.path.isNotBlank() && !done.isCompleted) {
+                                done.complete(polled.local.path)
+                            }
+                        }
+                    }
                     done.await()
                 }
+                pollJob?.cancel()
+
                 val source = File(readyPath)
                 destinationFile.parentFile?.mkdirs()
-                source.copyTo(destinationFile, overwrite = true)
+                val sourceTotal = source.length().coerceAtLeast(1L)
+                onCopying(0L, sourceTotal)
+                var copied = 0L
+                var lastCopyEmit = 0L
+                val buffer = ByteArray(256 * 1024)
+                source.inputStream().use { inp ->
+                    destinationFile.outputStream().use { out ->
+                        while (true) {
+                            val read = inp.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            copied += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastCopyEmit >= 120L || copied >= sourceTotal) {
+                                lastCopyEmit = now
+                                onCopying(copied, sourceTotal)
+                            }
+                        }
+                    }
+                }
                 destinationFile
             } finally {
+                pollJob?.cancel()
                 fileProgressListeners.remove(fileId)
             }
         }
@@ -1048,7 +1221,8 @@ object TdLibManager {
 
     suspend fun readStreamChunk(fileId: Int, offset: Long, length: Int): ByteArray {
         val accountId = activeAccountId
-        val file = sendOn<TdApi.File>(accountId, TdApi.DownloadFile(fileId, 16, offset, length.toLong(), true))
+        val priority = if (backgroundPrefetchLowered) 1 else 16
+        val file = sendOn<TdApi.File>(accountId, TdApi.DownloadFile(fileId, priority, offset, length.toLong(), true))
         val part = sendOn<TdApi.Data>(accountId, TdApi.ReadFilePart(file.id, offset, length.toLong()))
         return part.data
     }
@@ -1146,6 +1320,12 @@ object TdLibManager {
      * For Telegram search media, attempts an instant server-side copy (sendCopy = true) without
      * wasting mobile data; falls back to uploading localFile if forwarding is restricted.
      */
+    fun cancelActiveUpload(trackingKey: String) {
+        val fileId = activeUploadFileIds.remove(trackingKey) ?: return
+        fileUploadProgressListeners.remove(fileId)
+        sendAsyncOn(activeAccountId, TdApi.CancelPreliminaryUploadFile(fileId))
+    }
+
     suspend fun copyOrUploadToCloudChannel(
         localFile: File?,
         fileName: String,
@@ -1154,6 +1334,7 @@ object TdLibManager {
         sourceChatId: Long? = null,
         sourceMessageId: Long? = null,
         folderId: String? = null,
+        trackingKey: String? = null,
         onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): Result<Pair<TelegramIndexRecord, TelegramCloudChannelInfo>> = withContext(Dispatchers.IO) {
         val accountId = activeAccountId
@@ -1208,11 +1389,19 @@ object TdLibManager {
                 }
             }
 
-            // Standard path (YouTube/web or protected Telegram channel): upload local file
+            // Standard path (YouTube/web or protected Telegram channel): high-priority upload with live byte progress
             require(localFile != null && localFile.exists() && localFile.length() > 0L) {
                 "Local file is missing or empty for cloud upload."
             }
-            val uploaded = uploadLocalFileToChat(accountId, target.chatId, localFile, isVideo, folderId, onProgress)
+            val uploaded = uploadLocalFileToChat(
+                accountId = accountId,
+                targetChatId = target.chatId,
+                localFile = localFile,
+                isVideo = isVideo,
+                folderId = folderId,
+                trackingKey = trackingKey,
+                onProgress = onProgress
+            )
             uploaded to target
         }
     }
@@ -1238,10 +1427,75 @@ object TdLibManager {
         localFile: File,
         isVideo: Boolean,
         folderId: String?,
+        trackingKey: String?,
         onProgress: (Long, Long) -> Unit
     ): TelegramIndexRecord {
-        val inputFile = TdApi.InputFileLocal(localFile.absolutePath)
+        val totalLen = localFile.length().coerceAtLeast(1L)
+        val localInput = TdApi.InputFileLocal(localFile.absolutePath)
         val caption = TdApi.FormattedText("TeleTube · ${localFile.nameWithoutExtension}", emptyArray())
+
+        // Use TDLib PreliminaryUploadFile at max priority (32) for faster multi-part upload + real byte progress
+        val fileType: TdApi.FileType = if (isVideo) TdApi.FileTypeVideo() else TdApi.FileTypeAudio()
+        val prelimFile = runCatching {
+            sendOn<TdApi.File>(
+                accountId,
+                TdApi.PreliminaryUploadFile(localInput, fileType, 32)
+            )
+        }.getOrNull()
+
+        var lastUploadedReported = -1L
+        val reportUpload: (Long, Long) -> Unit = { up, tot ->
+            val effectiveTotal = tot.coerceAtLeast(totalLen)
+            val clamped = up.coerceIn(0L, effectiveTotal)
+            if (clamped != lastUploadedReported || clamped >= effectiveTotal) {
+                lastUploadedReported = clamped
+                onProgress(clamped, effectiveTotal)
+            }
+        }
+
+        val inputFile: TdApi.InputFile = if (prelimFile != null && prelimFile.id > 0) {
+            trackingKey?.let { activeUploadFileIds[it] = prelimFile.id }
+            val uploadDone = CompletableDeferred<Unit>()
+            fileUploadProgressListeners[prelimFile.id] = { uploaded, total, isDone ->
+                reportUpload(uploaded, total)
+                if (isDone && !uploadDone.isCompleted) {
+                    uploadDone.complete(Unit)
+                }
+            }
+            var pollJob: kotlinx.coroutines.Job? = null
+            try {
+                val initTotal = prelimFile.expectedSize.coerceAtLeast(prelimFile.size).coerceAtLeast(totalLen)
+                if (prelimFile.remote.uploadedSize > 0L) {
+                    reportUpload(prelimFile.remote.uploadedSize, initTotal)
+                }
+                if (prelimFile.remote.isUploadingCompleted) {
+                    reportUpload(totalLen, totalLen)
+                } else {
+                    // Fallback GetFile poller guarantees smooth live MB/s updates even when TDLib coalesces events
+                    pollJob = scope.launch {
+                        while (!uploadDone.isCompleted) {
+                            kotlinx.coroutines.delay(250L)
+                            if (uploadDone.isCompleted) break
+                            val polled = runCatching { sendOn<TdApi.File>(accountId, TdApi.GetFile(prelimFile.id)) }.getOrNull()
+                                ?: continue
+                            val polledTotal = polled.expectedSize.coerceAtLeast(polled.size).coerceAtLeast(totalLen)
+                            reportUpload(polled.remote.uploadedSize, polledTotal)
+                            if (polled.remote.isUploadingCompleted && !uploadDone.isCompleted) {
+                                uploadDone.complete(Unit)
+                            }
+                        }
+                    }
+                    uploadDone.await()
+                }
+            } finally {
+                pollJob?.cancel()
+                fileUploadProgressListeners.remove(prelimFile.id)
+                trackingKey?.let { activeUploadFileIds.remove(it) }
+            }
+            TdApi.InputFileId(prelimFile.id)
+        } else {
+            localInput
+        }
 
         val content = if (isVideo) {
             TdApi.InputMessageVideo().apply {
@@ -1270,11 +1524,44 @@ object TdLibManager {
                 this.inputMessageContent = content
             }
         )
-        onProgress(localFile.length() / 2, localFile.length())
 
+        val fallbackFileId = when (val c = sent.content) {
+            is TdApi.MessageVideo -> c.video.video.id
+            is TdApi.MessageAudio -> c.audio.audio.id
+            else -> 0
+        }
         val deferred = CompletableDeferred<TdApi.Message>()
         pendingUploads[sent.id] = deferred
-        val finalized = if (sent.sendingState == null) sent else deferred.await()
+
+        var fallbackPollJob: kotlinx.coroutines.Job? = null
+        if (prelimFile == null && fallbackFileId > 0) {
+            trackingKey?.let { activeUploadFileIds[it] = fallbackFileId }
+            fileUploadProgressListeners[fallbackFileId] = { uploaded, total, _ ->
+                reportUpload(uploaded, total)
+            }
+            if (sent.sendingState != null) {
+                fallbackPollJob = scope.launch {
+                    while (!deferred.isCompleted) {
+                        kotlinx.coroutines.delay(250L)
+                        if (deferred.isCompleted) break
+                        val polled = runCatching { sendOn<TdApi.File>(accountId, TdApi.GetFile(fallbackFileId)) }.getOrNull()
+                            ?: continue
+                        val polledTotal = polled.expectedSize.coerceAtLeast(polled.size).coerceAtLeast(totalLen)
+                        reportUpload(polled.remote.uploadedSize, polledTotal)
+                    }
+                }
+            }
+        }
+
+        val finalized = try {
+            if (sent.sendingState == null) sent else deferred.await()
+        } finally {
+            fallbackPollJob?.cancel()
+            if (prelimFile == null && fallbackFileId > 0) {
+                fileUploadProgressListeners.remove(fallbackFileId)
+                trackingKey?.let { activeUploadFileIds.remove(it) }
+            }
+        }
 
         val record = buildRecordFromMessage(
             accountId = accountId,
@@ -1284,7 +1571,7 @@ object TdLibManager {
             localLength = localFile.length(),
             folderId = folderId
         )
-        onProgress(localFile.length(), localFile.length())
+        onProgress(totalLen, totalLen)
         prefs?.upsertTelegramIndexRecord(record)
         return record
     }

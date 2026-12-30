@@ -8,12 +8,64 @@ export type LibraryViewMode = 'FOLDERS' | 'PLAYLISTS';
 export type FolderSortMode = 'MANUAL' | 'NEWEST' | 'NAME' | 'SIZE';
 export type DownloadJobSource = 'YOUTUBE_LINK' | 'TELEGRAM_MEDIA' | 'TELEGRAM_UPLOAD';
 export type DownloadJobStatus = 'QUEUED' | 'RUNNING' | 'PAUSED' | 'VERIFYING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
-export type UnifiedSearchFilter = 'ALL' | 'TOP_MATCH' | 'AUDIO' | 'VIDEO' | 'TELEGRAM' | 'YOUTUBE' | 'LIBRARY';
+export type UnifiedSearchFilter =
+  | 'ALL'
+  | 'TOP_MATCH'
+  | 'ARTISTS'
+  | 'ALBUMS'
+  | 'TRACKS'
+  | 'AUDIO'
+  | 'VIDEO'
+  | 'TELEGRAM'
+  | 'YOUTUBE'
+  | 'LIBRARY';
 export type DeleteScope = 'LOCAL' | 'CLOUD' | 'BOTH';
+export type ReleaseType = 'ALBUM' | 'EP' | 'SINGLE';
+export type TransferPhase =
+  | 'QUEUED'
+  | 'MATCHING'
+  | 'CONNECTING'
+  | 'TRANSFERRING'
+  | 'COPYING'
+  | 'VERIFYING'
+  | 'DONE'
+  | 'FAILED';
+
+export interface CatalogArtist {
+  id: string;
+  name: string;
+  artworkUrl?: string;
+  albumCount: number;
+}
+
+export interface CatalogTrack {
+  id: string;
+  trackNumber: number;
+  title: string;
+  artist: string;
+  albumTitle: string;
+  releaseYear?: string;
+  durationSeconds: number;
+  artworkUrl?: string;
+}
+
+export interface CatalogRelease {
+  id: string;
+  artistId: string;
+  artistName: string;
+  title: string;
+  type: ReleaseType;
+  releaseYear: string;
+  artworkUrl?: string;
+  tracks: CatalogTrack[];
+}
 
 export const UNIFIED_SEARCH_FILTERS: { id: UnifiedSearchFilter; label: string }[] = [
   { id: 'ALL', label: 'All' },
   { id: 'TOP_MATCH', label: 'Top Match' },
+  { id: 'ARTISTS', label: 'Artists' },
+  { id: 'ALBUMS', label: 'Albums' },
+  { id: 'TRACKS', label: 'Tracks' },
   { id: 'AUDIO', label: 'Audio' },
   { id: 'VIDEO', label: 'Video' },
   { id: 'TELEGRAM', label: 'Telegram' },
@@ -23,10 +75,21 @@ export const UNIFIED_SEARCH_FILTERS: { id: UnifiedSearchFilter; label: string }[
 
 export function sanitizeFolderName(raw: string): string {
   return raw
+    .replace(/\.\./g, '')
     .replace(/[\\/:*?"<>|]/g, '')
     .replace(/\s+/g, ' ')
+    .replace(/^\.+|\.+$/g, '')
     .trim()
     .slice(0, 64) || 'Playlist';
+}
+
+export function sanitizeRelativeSubpath(raw: string): string {
+  const parts = raw
+    .split(/[/\\]+/)
+    .map((p) => p.replace(/\.\./g, '').replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, ' ').replace(/^\.+|\.+$/g, '').trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  return parts.join('/');
 }
 
 export interface OutputPreset {
@@ -142,6 +205,9 @@ export interface DownloadJob {
   targetPlaylistId: string | null;
   subfolderName?: string;
   albumName?: string;
+  artistName?: string;
+  releaseYear?: string;
+  phase?: TransferPhase;
   linkedItemId?: string;
   completedAt?: number;
 }
@@ -534,3 +600,153 @@ export function formatDuration(seconds: number): string {
   const s = total % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
 }
+
+export const SAMPLE_CATALOG_ARTISTS: CatalogArtist[] = [
+  { id: 'art_midnight', name: 'The Midnight Drift', artworkUrl: STUDIO_THUMB, albumCount: 4 },
+  { id: 'art_kyoto', name: 'Kyoto Sound Archive', artworkUrl: URBAN_THUMB, albumCount: 3 },
+  { id: 'art_northline', name: 'Northline', artworkUrl: SAMPLE_DRONE_THUMB, albumCount: 3 },
+];
+
+export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
+  {
+    id: 'rel_neon_harbor',
+    artistId: 'art_midnight',
+    artistName: 'The Midnight Drift',
+    title: 'Neon Harbor',
+    type: 'ALBUM',
+    releaseYear: '2025',
+    artworkUrl: STUDIO_THUMB,
+    tracks: [
+      { id: 'tr_nh_1', trackNumber: 1, title: 'Harbor Lights Intro', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 142, artworkUrl: STUDIO_THUMB },
+      { id: 'tr_nh_2', trackNumber: 2, title: 'After Hours Tape', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 234, artworkUrl: STUDIO_THUMB },
+      { id: 'tr_nh_3', trackNumber: 3, title: 'Analog Coastline', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 268, artworkUrl: STUDIO_THUMB },
+      { id: 'tr_nh_4', trackNumber: 4, title: 'Midnight Overpass', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 249, artworkUrl: STUDIO_THUMB },
+      { id: 'tr_nh_5', trackNumber: 5, title: 'Sodium Vapor Rain', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 215, artworkUrl: STUDIO_THUMB },
+      { id: 'tr_nh_6', trackNumber: 6, title: 'Last Ferry Out', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 281, artworkUrl: STUDIO_THUMB },
+    ],
+  },
+  {
+    id: 'rel_tape_echo',
+    artistId: 'art_midnight',
+    artistName: 'The Midnight Drift',
+    title: 'Tape Echo Sessions',
+    type: 'EP',
+    releaseYear: '2024',
+    artworkUrl: URBAN_THUMB,
+    tracks: [
+      { id: 'tr_te_1', trackNumber: 1, title: 'Cassette Warmth', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 204, artworkUrl: URBAN_THUMB },
+      { id: 'tr_te_2', trackNumber: 2, title: 'Velvet Delay', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 229, artworkUrl: URBAN_THUMB },
+      { id: 'tr_te_3', trackNumber: 3, title: 'Rhodes at 2AM', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 256, artworkUrl: URBAN_THUMB },
+    ],
+  },
+  {
+    id: 'rel_chrome_horizon',
+    artistId: 'art_midnight',
+    artistName: 'The Midnight Drift',
+    title: 'Chrome Horizon',
+    type: 'SINGLE',
+    releaseYear: '2026',
+    artworkUrl: SAMPLE_DRONE_THUMB,
+    tracks: [
+      { id: 'tr_ch_1', trackNumber: 1, title: 'Chrome Horizon', artist: 'The Midnight Drift', albumTitle: 'Chrome Horizon', releaseYear: '2026', durationSeconds: 218, artworkUrl: SAMPLE_DRONE_THUMB },
+    ],
+  },
+  {
+    id: 'rel_glass_rain',
+    artistId: 'art_kyoto',
+    artistName: 'Kyoto Sound Archive',
+    title: 'Glass Rain in Shinjuku',
+    type: 'ALBUM',
+    releaseYear: '2025',
+    artworkUrl: URBAN_THUMB,
+    tracks: [
+      { id: 'tr_gr_1', trackNumber: 1, title: 'Platform 4 Drizzle', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 238, artworkUrl: URBAN_THUMB },
+      { id: 'tr_gr_2', trackNumber: 2, title: 'Quiet Alley Lanterns', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 261, artworkUrl: URBAN_THUMB },
+      { id: 'tr_gr_3', trackNumber: 3, title: 'Wet Asphalt Lo-Fi', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 207, artworkUrl: URBAN_THUMB },
+      { id: 'tr_gr_4', trackNumber: 4, title: 'First Train Dawn', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 274, artworkUrl: URBAN_THUMB },
+    ],
+  },
+  {
+    id: 'rel_dusk_transit',
+    artistId: 'art_kyoto',
+    artistName: 'Kyoto Sound Archive',
+    title: 'Dusk Transit',
+    type: 'SINGLE',
+    releaseYear: '2024',
+    artworkUrl: STUDIO_THUMB,
+    tracks: [
+      { id: 'tr_dt_1', trackNumber: 1, title: 'Dusk Transit', artist: 'Kyoto Sound Archive', albumTitle: 'Dusk Transit', releaseYear: '2024', durationSeconds: 199, artworkUrl: STUDIO_THUMB },
+    ],
+  },
+  {
+    id: 'rel_alpine_signal',
+    artistId: 'art_northline',
+    artistName: 'Northline',
+    title: 'Alpine Signal',
+    type: 'ALBUM',
+    releaseYear: '2025',
+    artworkUrl: SAMPLE_DRONE_THUMB,
+    tracks: [
+      { id: 'tr_as_1', trackNumber: 1, title: 'Ridge Line', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 245, artworkUrl: SAMPLE_DRONE_THUMB },
+      { id: 'tr_as_2', trackNumber: 2, title: 'Misty Pine Valley', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 224, artworkUrl: SAMPLE_DRONE_THUMB },
+      { id: 'tr_as_3', trackNumber: 3, title: 'Timberline Echo', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 258, artworkUrl: SAMPLE_DRONE_THUMB },
+    ],
+  },
+  {
+    id: 'rel_glacier_ep',
+    artistId: 'art_northline',
+    artistName: 'Northline',
+    title: 'Glacier Sunrise EP',
+    type: 'EP',
+    releaseYear: '2023',
+    artworkUrl: SAMPLE_DRONE_THUMB,
+    tracks: [
+      { id: 'tr_gs_1', trackNumber: 1, title: 'First Light', artist: 'Northline', albumTitle: 'Glacier Sunrise EP', releaseYear: '2023', durationSeconds: 194, artworkUrl: SAMPLE_DRONE_THUMB },
+      { id: 'tr_gs_2', trackNumber: 2, title: 'Cold Current', artist: 'Northline', albumTitle: 'Glacier Sunrise EP', releaseYear: '2023', durationSeconds: 212, artworkUrl: SAMPLE_DRONE_THUMB },
+    ],
+  },
+];
+
+export function searchSampleCatalog(query: string): {
+  artists: CatalogArtist[];
+  albums: CatalogRelease[];
+  tracks: CatalogTrack[];
+} {
+  const q = query.trim().toLowerCase();
+  if (!q) return { artists: [], albums: [], tracks: [] };
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const scoreText = (text: string): number => {
+    const low = text.toLowerCase();
+    if (low === q) return 100;
+    if (low.includes(q)) return 85;
+    const hits = tokens.filter((t) => low.includes(t)).length;
+    return hits > 0 ? Math.round((hits / tokens.length) * 65) : 0;
+  };
+
+  const matchedArtists = SAMPLE_CATALOG_ARTISTS
+    .map((a) => ({ a, s: scoreText(a.name) }))
+    .filter((x) => x.s > 0)
+    .sort((x, y) => y.s - x.s)
+    .map((x) => x.a);
+
+  const matchedAlbums = SAMPLE_CATALOG_RELEASES
+    .map((r) => ({ r, s: Math.max(scoreText(r.title), scoreText(r.artistName)) }))
+    .filter((x) => x.s > 0)
+    .sort((x, y) => y.s - x.s)
+    .map((x) => x.r);
+
+  const matchedTracks = SAMPLE_CATALOG_RELEASES
+    .flatMap((r) => r.tracks)
+    .map((t) => ({ t, s: Math.max(scoreText(t.title), scoreText(`${t.artist} ${t.albumTitle}`)) }))
+    .filter((x) => x.s > 0)
+    .sort((x, y) => y.s - x.s)
+    .map((x) => x.t);
+
+  // Always offer rich catalog preview hits even for arbitrary queries so users can explore the discography sheet
+  return {
+    artists: matchedArtists.length > 0 ? matchedArtists : SAMPLE_CATALOG_ARTISTS.slice(0, 2),
+    albums: matchedAlbums.length > 0 ? matchedAlbums : SAMPLE_CATALOG_RELEASES.slice(0, 3),
+    tracks: matchedTracks.length > 0 ? matchedTracks.slice(0, 8) : SAMPLE_CATALOG_RELEASES[0].tracks.slice(0, 3),
+  };
+}
+

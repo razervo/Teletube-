@@ -10,9 +10,14 @@ import com.teletube.app.engine.AppUpdateChecker
 import com.teletube.app.engine.AppUpdateNotifier
 import com.teletube.app.engine.DownloadEngine
 import com.teletube.app.engine.DownloadQueueManager
+import com.teletube.app.engine.MusicCatalogResolver
 import com.teletube.app.engine.TdLibManager
 import com.teletube.app.model.AppUpdateInfo
 import com.teletube.app.model.AppUpdateState
+import com.teletube.app.model.CatalogArtist
+import com.teletube.app.model.CatalogRelease
+import com.teletube.app.model.CatalogSearchResult
+import com.teletube.app.model.CatalogTrack
 import com.teletube.app.model.CustomPlaylist
 import com.teletube.app.model.DeleteScope
 import com.teletube.app.model.DownloadJob
@@ -29,6 +34,7 @@ import com.teletube.app.model.MediaPreview
 import com.teletube.app.model.OutputPreset
 import com.teletube.app.model.PlaybackUiState
 import com.teletube.app.model.SearchResult
+import com.teletube.app.model.SpotifyTrack
 import com.teletube.app.model.TelegramAccountRecord
 import com.teletube.app.model.TelegramAuthState
 import com.teletube.app.model.TelegramCloudChannelInfo
@@ -37,10 +43,12 @@ import com.teletube.app.model.TelegramMediaFilter
 import com.teletube.app.model.TelegramMediaResult
 import com.teletube.app.model.TelegramSearchState
 import com.teletube.app.model.ThemePreference
+import com.teletube.app.model.TransferTelemetry
 import com.teletube.app.model.UnifiedSearchEntry
 import com.teletube.app.model.UnifiedSearchFilter
 import com.teletube.app.player.TeleTubePlayerController
 import com.teletube.app.storage.MediaStorage
+import com.teletube.app.storage.PlaybackCacheManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -66,8 +74,18 @@ data class MainUiState(
     val telegramResults: List<TelegramMediaResult> = emptyList(),
     val telegramSearchState: TelegramSearchState = TelegramSearchState(),
     val webResults: List<SearchResult> = emptyList(),
+    val catalogResult: CatalogSearchResult = CatalogSearchResult(),
+    val isCatalogLoading: Boolean = false,
     val rankedResults: List<UnifiedSearchEntry> = emptyList(),
     val selectedTelegramIds: Set<String> = emptySet(),
+    // Artist Discography Sheet
+    val selectedArtist: CatalogArtist? = null,
+    val artistReleases: List<CatalogRelease> = emptyList(),
+    val artistReleasesLoading: Boolean = false,
+    val artistReleasesError: String? = null,
+    val initialExpandedReleaseId: String? = null,
+    val albumTracksCache: Map<String, List<CatalogTrack>> = emptyMap(),
+    val loadingAlbumIds: Set<String> = emptySet(),
     val authSubmitting: Boolean = false,
     val authSubmittingLabel: String? = null,
     val errorMessage: String? = null,
@@ -90,6 +108,8 @@ data class MainUiState(
     // Settings
     val autoUploadToSavedMessages: Boolean = false,
     val retentionPolicy: LocalRetentionPolicy = LocalRetentionPolicy.KEEP_LOCAL,
+    val playbackCacheLimitMb: Int = 500,
+    val playbackCacheUsedBytes: Long = 0L,
     val wifiOnlyDownloads: Boolean = false,
     val maxConcurrentDownloads: Int = 2,
     val themePreference: ThemePreference = ThemePreference.DARK,
@@ -111,6 +131,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             defaultPreset = prefs.getDefaultPreset(),
             autoUploadToSavedMessages = prefs.getAutoUploadToSavedMessages(),
             retentionPolicy = prefs.getRetentionPolicy(),
+            playbackCacheLimitMb = prefs.getPlaybackCacheLimitMb(),
             wifiOnlyDownloads = prefs.getWifiOnlyDownloads(),
             maxConcurrentDownloads = prefs.getMaxConcurrentDownloads(),
             themePreference = prefs.getThemePreference(),
@@ -128,6 +149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isAddingAccount: StateFlow<Boolean> = TdLibManager.isAddingAccount
     val cloudChannel: StateFlow<TelegramCloudChannelInfo?> = TdLibManager.cloudChannel
     val downloadJobs: StateFlow<List<DownloadJob>> = DownloadQueueManager.jobs
+    val transferTelemetry: StateFlow<TransferTelemetry> = DownloadQueueManager.telemetry
     val playbackState: StateFlow<PlaybackUiState> = playerController.state
 
     init {
@@ -158,6 +180,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             checkForAppUpdate(silent = true)
         }
         refreshLibrary()
+        refreshPlaybackCacheUsage()
     }
 
     fun refreshLibrary() {
@@ -170,6 +193,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     rootOrder = prefs.getRootManualOrder()
                 )
             }
+            playerController.updateLibraryPool(items)
             _uiState.update {
                 it.copy(
                     allItems = items,
@@ -178,6 +202,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     rootManualOrder = rootOrder
                 )
             }
+            refreshPlaybackCacheUsage()
         }
     }
 
@@ -207,6 +232,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     telegramResults = emptyList(),
                     telegramSearchState = TelegramSearchState(),
                     webResults = emptyList(),
+                    catalogResult = CatalogSearchResult(),
+                    isCatalogLoading = false,
                     rankedResults = emptyList()
                 )
             }
@@ -250,7 +277,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cur.copy(
                     telegramSearchState = resultState,
                     telegramResults = resultState.results,
-                    rankedResults = buildRankedFeed(trimmed, cur.savedResults, resultState.results, cur.webResults)
+                    rankedResults = buildRankedFeed(trimmed, cur.catalogResult, cur.savedResults, resultState.results, cur.webResults)
                 )
             }
             hydrateTelegramThumbnails(trimmed, resultState.results)
@@ -284,7 +311,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 st.copy(
                     telegramSearchState = resultState,
                     telegramResults = resultState.results,
-                    rankedResults = buildRankedFeed(trimmed, st.savedResults, resultState.results, st.webResults),
+                    rankedResults = buildRankedFeed(trimmed, st.catalogResult, st.savedResults, resultState.results, st.webResults),
                     toastMessage = if (addedCount > 0) "Loaded $addedCount more Telegram match${if (addedCount == 1) "" else "es"}"
                     else "No additional Telegram matches found"
                 )
@@ -302,12 +329,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { cur ->
             cur.copy(
                 isSearching = true,
+                isCatalogLoading = true,
                 savedResults = localMatches,
-                rankedResults = buildRankedFeed(query, localMatches, emptyList(), emptyList()),
+                catalogResult = CatalogSearchResult(),
+                rankedResults = buildRankedFeed(query, CatalogSearchResult(), localMatches, emptyList(), emptyList()),
                 telegramSearchState = TelegramSearchState(isLoading = true),
                 errorMessage = null,
                 engineOutdatedPrompt = null
             )
+        }
+
+        val catalogDeferred = viewModelScope.launch {
+            val catalogRes = MusicCatalogResolver.searchCatalog(query).getOrDefault(CatalogSearchResult())
+            if (_uiState.value.query.trim().equals(query, ignoreCase = true)) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        catalogResult = catalogRes,
+                        isCatalogLoading = false,
+                        rankedResults = buildRankedFeed(query, catalogRes, cur.savedResults, cur.telegramResults, cur.webResults)
+                    )
+                }
+            }
         }
 
         val tgDeferred = viewModelScope.launch {
@@ -323,7 +365,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     cur.copy(
                         telegramSearchState = resultState,
                         telegramResults = resultState.results,
-                        rankedResults = buildRankedFeed(query, cur.savedResults, resultState.results, cur.webResults)
+                        rankedResults = buildRankedFeed(query, cur.catalogResult, cur.savedResults, resultState.results, cur.webResults)
                     )
                 }
                 hydrateTelegramThumbnails(query, resultState.results)
@@ -331,14 +373,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val webDeferred = viewModelScope.launch {
-            DownloadEngine.searchMedia(query, limit = 10)
+            DownloadEngine.searchMedia(query, limit = 20)
                 .onSuccess { list ->
                     pendingEngineRetry = null
                     if (_uiState.value.query.trim().equals(query, ignoreCase = true)) {
                         _uiState.update { cur ->
                             cur.copy(
                                 webResults = list,
-                                rankedResults = buildRankedFeed(query, cur.savedResults, cur.telegramResults, list),
+                                rankedResults = buildRankedFeed(query, cur.catalogResult, cur.savedResults, cur.telegramResults, list),
                                 engineOutdatedPrompt = null
                             )
                         }
@@ -362,10 +404,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
 
+        catalogDeferred.join()
         tgDeferred.join()
         webDeferred.join()
         if (_uiState.value.query.trim().equals(query, ignoreCase = true)) {
-            _uiState.update { it.copy(isSearching = false) }
+            _uiState.update { it.copy(isSearching = false, isCatalogLoading = false) }
         }
     }
 
@@ -383,7 +426,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     cur.copy(
                         telegramResults = updatedTg,
-                        rankedResults = buildRankedFeed(query, cur.savedResults, updatedTg, cur.webResults)
+                        rankedResults = buildRankedFeed(query, cur.catalogResult, cur.savedResults, updatedTg, cur.webResults)
                     )
                 }
             }
@@ -392,25 +435,260 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun buildRankedFeed(
         query: String,
+        catalog: CatalogSearchResult,
         saved: List<LibraryEntry.MediaFile>,
         telegram: List<TelegramMediaResult>,
         youtube: List<SearchResult>
     ): List<UnifiedSearchEntry> {
         val merged = mutableListOf<UnifiedSearchEntry>()
+        catalog.artists.forEach { artist ->
+            val base = scoreMatch(query, artist.name, "artist")
+            merged += UnifiedSearchEntry.ArtistItem("art_${artist.source.name}_${artist.id}", base + 34, artist)
+        }
+        catalog.albums.forEach { album ->
+            val base = scoreMatch(query, album.title, album.artistName)
+            merged += UnifiedSearchEntry.AlbumItem("alb_${album.source.name}_${album.id}", base + 24, album)
+        }
+        catalog.tracks.forEach { track ->
+            val base = scoreMatch(query, track.title, "${track.artist} ${track.albumTitle}")
+            merged += UnifiedSearchEntry.CatalogTrackItem("trk_${track.id}", base + 20, track)
+        }
         saved.forEach { item ->
             val base = scoreMatch(query, item.name.substringBeforeLast('.'), "${item.albumName.orEmpty()} ${item.sourceChannelTitle.orEmpty()}")
-            merged += UnifiedSearchEntry.SavedItem("saved_${item.id}", base + 8, item)
+            merged += UnifiedSearchEntry.SavedItem("saved_${item.id}", base + 12, item)
         }
         telegram.forEach { tg ->
             val base = scoreMatch(query, tg.title, "${tg.performerOrChannel} ${tg.chatTitle}")
-            val bonus = if (tg.isInSavedMessages) 10 else if (!tg.isDocumentMedia) 4 else 0
+            val bonus = if (tg.isInSavedMessages) 12 else if (!tg.isDocumentMedia) 5 else 0
             merged += UnifiedSearchEntry.TelegramItem("tg_${tg.id}", base + bonus, tg)
         }
         youtube.forEach { yt ->
-            val base = scoreMatch(query, yt.title, yt.channel)
-            merged += UnifiedSearchEntry.YoutubeItem("web_${yt.id}", base + 3, yt)
+            val base = DownloadEngine.scoreYoutubeCandidate(query, yt)
+            merged += UnifiedSearchEntry.YoutubeItem("web_${yt.id}", base, yt)
         }
         return merged.sortedByDescending { it.score }
+    }
+
+    // --- Artist Discography & Nested Album/Single Batch Queue ---
+
+    fun openArtistDiscography(artist: CatalogArtist, expandReleaseId: String? = null) {
+        _uiState.update {
+            it.copy(
+                selectedArtist = artist,
+                artistReleases = emptyList(),
+                artistReleasesLoading = true,
+                artistReleasesError = null,
+                initialExpandedReleaseId = expandReleaseId
+            )
+        }
+        viewModelScope.launch {
+            MusicCatalogResolver.fetchArtistDiscography(artist)
+                .onSuccess { releases ->
+                    _uiState.update { cur ->
+                        if (cur.selectedArtist?.id == artist.id) {
+                            cur.copy(
+                                artistReleases = releases,
+                                artistReleasesLoading = false,
+                                artistReleasesError = null
+                            )
+                        } else cur
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { cur ->
+                        if (cur.selectedArtist?.id == artist.id) {
+                            cur.copy(
+                                artistReleasesLoading = false,
+                                artistReleasesError = err.message ?: "Unable to load discography."
+                            )
+                        } else cur
+                    }
+                }
+        }
+    }
+
+    fun openAlbumInDiscography(album: CatalogRelease) {
+        val artist = CatalogArtist(
+            id = album.artistId.ifBlank { album.artistName.lowercase() },
+            source = album.source,
+            name = album.artistName,
+            artworkUrl = album.artworkUrl
+        )
+        openArtistDiscography(artist, expandReleaseId = album.id)
+    }
+
+    fun retryArtistDiscography() {
+        val artist = _uiState.value.selectedArtist ?: return
+        openArtistDiscography(artist, expandReleaseId = _uiState.value.initialExpandedReleaseId)
+    }
+
+    fun dismissArtistDiscography() {
+        _uiState.update {
+            it.copy(
+                selectedArtist = null,
+                artistReleases = emptyList(),
+                artistReleasesLoading = false,
+                artistReleasesError = null,
+                initialExpandedReleaseId = null
+            )
+        }
+    }
+
+    fun loadReleaseTracks(release: CatalogRelease) {
+        val cur = _uiState.value
+        if (cur.albumTracksCache.containsKey(release.id) || release.id in cur.loadingAlbumIds) return
+        _uiState.update { it.copy(loadingAlbumIds = it.loadingAlbumIds + release.id) }
+        viewModelScope.launch {
+            MusicCatalogResolver.fetchAlbumTracks(release)
+                .onSuccess { tracks ->
+                    _uiState.update { st ->
+                        st.copy(
+                            albumTracksCache = st.albumTracksCache + (release.id to tracks),
+                            loadingAlbumIds = st.loadingAlbumIds - release.id
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { st ->
+                        st.copy(loadingAlbumIds = st.loadingAlbumIds - release.id)
+                    }
+                }
+        }
+    }
+
+    fun enqueueSingleCatalogTrack(track: CatalogTrack) {
+        val preset = if (_uiState.value.defaultPreset.extension == "mp4") OutputPreset.AUDIO_MP3_320 else _uiState.value.defaultPreset
+        val artistClean = MediaStorage.sanitizeFolderName(track.artist)
+        val albumClean = track.albumTitle.takeIf { it.isNotBlank() }?.let { MediaStorage.sanitizeFolderName(it) }
+        val subfolder = if (albumClean != null) "$artistClean/$albumClean" else artistClean
+        val padTitle = if (track.trackNumber > 0) "${track.trackNumber.toString().padStart(2, '0')} - ${track.title}" else track.title
+        val job = DownloadJob(
+            id = "cat_${UUID.randomUUID()}",
+            source = DownloadJobSource.YOUTUBE_LINK,
+            title = padTitle,
+            urlOrRef = "catalog:${track.id}",
+            isVideo = false,
+            preset = preset,
+            subfolderName = subfolder,
+            artistName = track.artist,
+            albumName = track.albumTitle.ifBlank { null },
+            releaseYear = track.releaseYear,
+            playlistIndex = track.trackNumber.takeIf { it > 0 },
+            thumbnailUrl = track.artworkUrl,
+            spotifyTrack = SpotifyTrack(
+                title = track.title,
+                artist = track.artist,
+                album = track.albumTitle,
+                coverUrl = track.artworkUrl,
+                durationMs = track.durationSeconds.takeIf { it > 0L }?.let { it * 1000L },
+                releaseYear = track.releaseYear,
+                trackNumber = track.trackNumber.takeIf { it > 0 },
+                discNumber = track.discNumber
+            )
+        )
+        DownloadQueueManager.enqueue(getApplication(), job)
+        _uiState.update { it.copy(toastMessage = "Queued \"${track.title}\" → $subfolder") }
+    }
+
+    fun enqueueReleaseTracks(
+        artistName: String,
+        release: CatalogRelease,
+        preloadedTracks: List<CatalogTrack>,
+        preset: OutputPreset
+    ) {
+        viewModelScope.launch {
+            val tracks = preloadedTracks.ifEmpty {
+                MusicCatalogResolver.fetchAlbumTracks(release).getOrDefault(emptyList())
+            }
+            if (tracks.isEmpty()) {
+                _uiState.update { it.copy(toastMessage = "No tracks found for \"${release.title}\".") }
+                return@launch
+            }
+            enqueueBatchFromSelections(artistName, listOf(release to tracks), preset)
+            dismissArtistDiscography()
+        }
+    }
+
+    fun enqueueMultipleReleases(
+        artistName: String,
+        selections: List<Pair<CatalogRelease, List<CatalogTrack>>>,
+        preset: OutputPreset
+    ) {
+        if (selections.isEmpty()) return
+        enqueueBatchFromSelections(artistName, selections, preset)
+        dismissArtistDiscography()
+    }
+
+    private fun enqueueBatchFromSelections(
+        artistName: String,
+        selections: List<Pair<CatalogRelease, List<CatalogTrack>>>,
+        preset: OutputPreset
+    ) {
+        val safeArtist = MediaStorage.sanitizeFolderName(artistName)
+        val allJobs = mutableListOf<DownloadJob>()
+        val rootFolders = prefs.getFolders().toMutableList()
+        val artistFolderId = rootFolders.firstOrNull {
+            it.parentId == null && it.name.equals(safeArtist, ignoreCase = true)
+        }?.id ?: ("fld_${UUID.randomUUID().toString().take(8)}").also { newId ->
+            rootFolders += MediaFolder(id = newId, name = safeArtist, parentId = null)
+        }
+
+        selections.forEach { (release, tracks) ->
+            if (tracks.isEmpty()) return@forEach
+            val safeAlbum = MediaStorage.sanitizeFolderName(release.title)
+            val relSubpath = "$safeArtist/$safeAlbum"
+            val albumFolderId = rootFolders.firstOrNull {
+                it.parentId == artistFolderId && it.name.equals(safeAlbum, ignoreCase = true)
+            }?.id ?: ("fld_${UUID.randomUUID().toString().take(8)}").also { newId ->
+                rootFolders += MediaFolder(id = newId, name = safeAlbum, parentId = artistFolderId)
+            }
+            val batchId = "batch_${UUID.randomUUID().toString().take(8)}"
+            val total = tracks.size
+            val pad = if (total >= 100) 3 else 2
+
+            tracks.forEachIndexed { idx, track ->
+                val num = track.trackNumber.takeIf { it > 0 } ?: (idx + 1)
+                val numbered = "${num.toString().padStart(pad, '0')} - ${track.title}"
+                allJobs += DownloadJob(
+                    id = "cat_${UUID.randomUUID()}",
+                    source = DownloadJobSource.YOUTUBE_LINK,
+                    title = numbered,
+                    urlOrRef = "catalog:${track.id}",
+                    isVideo = false,
+                    preset = preset,
+                    targetFolderId = albumFolderId,
+                    subfolderName = relSubpath,
+                    artistName = artistName,
+                    albumName = release.title,
+                    releaseYear = release.releaseYear ?: track.releaseYear,
+                    batchId = batchId,
+                    batchTitle = "$artistName – ${release.title}",
+                    playlistIndex = num,
+                    playlistTotal = total,
+                    thumbnailUrl = release.artworkUrl ?: track.artworkUrl,
+                    spotifyTrack = SpotifyTrack(
+                        title = track.title,
+                        artist = track.artist.ifBlank { artistName },
+                        album = release.title,
+                        coverUrl = release.artworkUrl ?: track.artworkUrl,
+                        durationMs = track.durationSeconds.takeIf { it > 0L }?.let { it * 1000L },
+                        releaseYear = release.releaseYear ?: track.releaseYear,
+                        trackNumber = num,
+                        discNumber = track.discNumber
+                    )
+                )
+            }
+        }
+
+        if (allJobs.isEmpty()) return
+        prefs.saveFolders(rootFolders)
+        DownloadQueueManager.enqueueAll(getApplication(), allJobs)
+        _uiState.update {
+            it.copy(
+                folders = rootFolders,
+                toastMessage = "Queued ${allJobs.size} tracks under $safeArtist/"
+            )
+        }
     }
 
     private fun scoreMatch(query: String, title: String, secondary: String): Int {
@@ -784,6 +1062,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeJob(jobId: String) = DownloadQueueManager.resume(getApplication(), jobId)
     fun cancelJob(jobId: String) = DownloadQueueManager.cancel(jobId)
     fun retryJob(jobId: String) = DownloadQueueManager.retry(getApplication(), jobId)
+    fun retryAllFailedJobs() = DownloadQueueManager.retryAllFailed(getApplication())
     fun removeDownloadJob(jobId: String) = DownloadQueueManager.removeJob(jobId)
     fun clearCompletedJobs() = DownloadQueueManager.clearCompleted()
 
@@ -1155,6 +1434,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setRetentionPolicy(policy: LocalRetentionPolicy) {
         prefs.setRetentionPolicy(policy)
         _uiState.update { it.copy(retentionPolicy = policy) }
+    }
+
+    fun refreshPlaybackCacheUsage() {
+        viewModelScope.launch {
+            val used = PlaybackCacheManager.getCacheUsageBytes(getApplication())
+            _uiState.update { it.copy(playbackCacheUsedBytes = used) }
+        }
+    }
+
+    fun setPlaybackCacheLimitMb(limitMb: Int) {
+        prefs.setPlaybackCacheLimitMb(limitMb)
+        _uiState.update { it.copy(playbackCacheLimitMb = limitMb) }
+        viewModelScope.launch {
+            val protected = buildSet {
+                val cur = playerController.state.value.currentItem
+                cur?.file?.absolutePath?.let(::add)
+                cur?.telegramRecord?.cachedLocalPath?.let(::add)
+            }
+            val remaining = PlaybackCacheManager.enforceLimit(getApplication(), limitMb, protected)
+            val label = if (limitMb >= 1024) "${limitMb / 1024} GB" else "$limitMb MB"
+            _uiState.update {
+                it.copy(
+                    playbackCacheUsedBytes = remaining,
+                    toastMessage = "Playback cache limit set to $label"
+                )
+            }
+        }
+    }
+
+    fun clearPlaybackCache() {
+        viewModelScope.launch {
+            val protected = buildSet {
+                val cur = playerController.state.value.currentItem
+                cur?.file?.absolutePath?.let(::add)
+                cur?.telegramRecord?.cachedLocalPath?.let(::add)
+            }
+            val remaining = PlaybackCacheManager.clearAll(getApplication(), protected)
+            _uiState.update {
+                it.copy(
+                    playbackCacheUsedBytes = remaining,
+                    toastMessage = "Cleared temporary playback cache"
+                )
+            }
+        }
     }
 
     fun setWifiOnlyDownloads(enabled: Boolean) {

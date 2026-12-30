@@ -399,16 +399,116 @@ object DownloadEngine {
             }
         }
 
-    suspend fun searchMedia(query: String, limit: Int = 10): Result<List<SearchResult>> =
+    private val youtubeJunkTerms = listOf(
+        "reaction", "tiktok", "shorts", "#shorts", "1 hour", "10 hour", "hour loop",
+        "8d audio", "slowed", "reverb", "nightcore", "sped up", "speed up",
+        "karaoke", "8-bit", "ringtone", "chipmunk", "bass boosted", "mashup", "parody", "cover by"
+    )
+
+    private val youtubeOfficialTerms = listOf(
+        "official audio", "official lyric", "audio", "- topic", "vevo", "official music video"
+    )
+
+    fun scoreYoutubeCandidate(
+        query: String,
+        candidate: SearchResult,
+        targetDurationSec: Long? = null,
+        preferAudio: Boolean = false
+    ): Int {
+        val q = query.trim().lowercase()
+        val title = candidate.title.lowercase()
+        val channel = candidate.channel.lowercase()
+        val tokens = q.split(Regex("\\s+")).filter { it.length >= 2 }
+        var score = 0
+
+        if (title == q) score += 120
+        else if (title.startsWith(q)) score += 85
+        else if (title.contains(q)) score += 60
+        if (channel.contains(q)) score += 25
+        if (tokens.isNotEmpty()) {
+            val titleHits = tokens.count { title.contains(it) }
+            val channelHits = tokens.count { channel.contains(it) }
+            if (titleHits == tokens.size) score += 40
+            score += titleHits * 11 + channelHits * 6
+        }
+
+        // Official & studio upload boosts
+        if (channel.endsWith(" - topic") || channel.contains(" - topic")) score += 55
+        if (channel.contains("vevo")) score += 40
+        if (preferAudio && title.contains("official audio")) score += 45
+        else if (title.contains("official audio")) score += 32
+        if (title.contains("official lyric")) score += 18
+        if (title.contains("official video") || title.contains("official music video")) {
+            score += if (preferAudio) 8 else 26
+        }
+
+        // Penalize YouTube junk unless the user explicitly searched for that term
+        youtubeJunkTerms.forEach { junk ->
+            if (title.contains(junk) && !q.contains(junk)) {
+                score -= 70
+            }
+        }
+        if (title.contains("live") && !q.contains("live") && preferAudio) score -= 24
+        if (title.contains("remix") && !q.contains("remix") && preferAudio) score -= 20
+        if (title.contains("acoustic") && !q.contains("acoustic") && preferAudio) score -= 18
+
+        // Shorts / ultra-short clips penalty unless user wants shorts
+        val dur = candidate.durationSeconds
+        if (dur != null) {
+            if (dur < 45L && !q.contains("short") && !q.contains("intro") && !q.contains("skit")) {
+                score -= 80
+            } else if (dur > 1800L && !q.contains("mix") && !q.contains("album") && !q.contains("full") && !q.contains("live")) {
+                score -= 50
+            }
+            if (targetDurationSec != null && targetDurationSec > 0L) {
+                val diff = kotlin.math.abs(dur - targetDurationSec)
+                score += when {
+                    diff <= 4L -> 70
+                    diff <= 10L -> 45
+                    diff <= 20L -> 20
+                    diff <= 45L -> -15
+                    else -> -55
+                }
+            }
+        }
+
+        return score
+    }
+
+    suspend fun resolveBestYoutubeMatch(
+        track: SpotifyTrack,
+        isVideo: Boolean
+    ): Result<SearchResult?> = withContext(Dispatchers.IO) {
+        val query = if (isVideo) track.videoSearchQuery else track.searchQuery
+        val targetDur = track.durationMs?.takeIf { it > 0L }?.let { it / 1000L }
+        searchMedia(query, limit = 8, applySmartRanking = false).map { candidates ->
+            candidates.maxByOrNull { c ->
+                scoreYoutubeCandidate(
+                    query = listOf(track.artist, track.title).filter { it.isNotBlank() }.joinToString(" "),
+                    candidate = c,
+                    targetDurationSec = targetDur,
+                    preferAudio = !isVideo
+                )
+            }
+        }
+    }
+
+    suspend fun searchMedia(
+        query: String,
+        limit: Int = 20,
+        applySmartRanking: Boolean = true
+    ): Result<List<SearchResult>> =
         withContext(Dispatchers.IO) {
             val trimmed = query.trim()
             if (trimmed.isBlank()) return@withContext Result.failure(IllegalArgumentException("Enter a song or video name to search."))
-            val cacheKey = "${trimmed.lowercase()}|$limit"
+            val cacheKey = "${trimmed.lowercase()}|$limit|$applySmartRanking"
             searchCache[cacheKey]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let {
                 return@withContext Result.success(it.value)
             }
 
-            cancelActiveSearch()
+            if (applySmartRanking) {
+                cancelActiveSearch()
+            }
 
             runCatching {
                 val request = YoutubeDLRequest("ytsearch$limit:$trimmed").apply {
@@ -419,7 +519,11 @@ object DownloadEngine {
                     addOption("--socket-timeout", "10")
                 }
                 val response = executeWithInitRetry {
-                    YoutubeDL.getInstance().execute(request, ACTIVE_SEARCH_PROCESS_ID)
+                    if (applySmartRanking) {
+                        YoutubeDL.getInstance().execute(request, ACTIVE_SEARCH_PROCESS_ID)
+                    } else {
+                        YoutubeDL.getInstance().execute(request)
+                    }
                 }
                 val raw = response.out.trim()
                 val jsonStart = raw.indexOf('{')
@@ -427,7 +531,7 @@ object DownloadEngine {
 
                 val json = JSONObject(raw.substring(jsonStart))
                 val entries = json.optJSONArray("entries") ?: return@runCatching emptyList()
-                val results = mutableListOf<SearchResult>()
+                val rawResults = mutableListOf<SearchResult>()
 
                 for (i in 0 until entries.length()) {
                     val item = entries.optJSONObject(i) ?: continue
@@ -448,7 +552,7 @@ object DownloadEngine {
                         ?: item.optString("webpage_url").takeIf { it.startsWith("http") }
                         ?: "https://www.youtube.com/watch?v=$id"
 
-                    results += SearchResult(
+                    rawResults += SearchResult(
                         id = id,
                         title = title,
                         channel = channel,
@@ -457,22 +561,38 @@ object DownloadEngine {
                         url = rawUrl
                     )
                 }
-                if (searchCache.size > 24) searchCache.clear()
+                val results = if (applySmartRanking) {
+                    rawResults
+                        .distinctBy { it.id }
+                        .sortedByDescending { scoreYoutubeCandidate(trimmed, it) }
+                } else {
+                    rawResults.distinctBy { it.id }
+                }
+                if (searchCache.size > 32) searchCache.clear()
                 searchCache[cacheKey] = CacheEntry(results, System.currentTimeMillis() + SEARCH_CACHE_TTL_MS)
                 results
             }
         }
 
-    fun buildJobRequest(job: DownloadJob, outputDir: File): YoutubeDLRequest {
+    fun buildJobRequest(job: DownloadJob, outputDir: File, overrideTargetUrl: String? = null): YoutubeDLRequest {
         val numberPrefix = job.playlistIndex?.takeIf { it > 0 }?.let { idx ->
             val padWidth = if ((job.playlistTotal ?: 0) >= 100) 3 else 2
             "${idx.toString().padStart(padWidth, '0')} - "
         }.orEmpty()
-        val outputTemplate = "${outputDir.absolutePath}/${numberPrefix}%(title).110B.%(ext)s"
-        val target = job.spotifyTrack?.let { track ->
-            val q = if (job.isVideo) track.videoSearchQuery else track.searchQuery
-            "ytsearch1:$q"
-        } ?: job.urlOrRef.trim()
+        val cleanTrackTitle = job.spotifyTrack?.title?.trim()?.takeIf { it.isNotBlank() }
+        val outputTemplate = if (cleanTrackTitle != null) {
+            val safeFileTitle = cleanTrackTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(110)
+            "${outputDir.absolutePath}/${numberPrefix}$safeFileTitle.%(ext)s"
+        } else {
+            "${outputDir.absolutePath}/${numberPrefix}%(title).110B.%(ext)s"
+        }
+        val target = overrideTargetUrl?.takeIf { it.startsWith("http") }
+            ?: job.urlOrRef.trim().takeIf { it.startsWith("http") && !it.contains("open.spotify.com", true) }
+            ?: job.spotifyTrack?.let { track ->
+                val q = if (job.isVideo) track.videoSearchQuery else track.searchQuery
+                "ytsearch1:$q"
+            }
+            ?: job.urlOrRef.trim()
 
         return YoutubeDLRequest(target).apply {
             addOption("--no-mtime")
@@ -481,7 +601,7 @@ object DownloadEngine {
             addOption("--progress")
             addOption("--progress-template", "download:TTPROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress._percent_str)s")
             addOption("--concurrent-fragments", "4")
-            addOption("--buffer-size", "16K")
+            addOption("--buffer-size", "32K")
             addOption("--socket-timeout", "15")
             addOption("--no-check-certificates")
             addOption("--retries", "3")
@@ -510,15 +630,32 @@ object DownloadEngine {
                 addOption("--add-metadata")
             }
 
-            // Playlist name = album metadata + track number tag for clean player grouping
-            val album = job.albumName?.trim()?.takeIf { it.isNotBlank() }
+            // Full embedded ID3/MP4 tags for clean Artist / Album / Track N/M / Year library grouping
+            val metaParts = mutableListOf<String>()
+            val artist = (job.artistName ?: job.spotifyTrack?.artist)?.trim()?.takeIf { it.isNotBlank() }
+            val album = (job.albumName ?: job.spotifyTrack?.album)?.trim()?.takeIf { it.isNotBlank() }
+            val year = (job.releaseYear ?: job.spotifyTrack?.releaseYear)?.trim()?.takeIf { it.length == 4 }
+            val trackTitle = job.spotifyTrack?.title?.trim()?.takeIf { it.isNotBlank() }
+            if (trackTitle != null) {
+                metaParts += "-metadata title=\"${trackTitle.replace("\"", "'")}\""
+            }
+            if (artist != null) {
+                val safeArtist = artist.replace("\"", "'")
+                metaParts += "-metadata artist=\"$safeArtist\""
+                metaParts += "-metadata album_artist=\"$safeArtist\""
+            }
             if (album != null) {
-                val safeAlbum = album.replace("\"", "'")
-                val trackMeta = job.playlistIndex?.takeIf { it > 0 }?.let { idx ->
-                    val tot = job.playlistTotal?.takeIf { it >= idx }
-                    if (tot != null) " -metadata track=$idx/$tot" else " -metadata track=$idx"
-                }.orEmpty()
-                addOption("--postprocessor-args", "ffmpeg:-metadata album=\"$safeAlbum\"$trackMeta")
+                metaParts += "-metadata album=\"${album.replace("\"", "'")}\""
+            }
+            if (year != null) {
+                metaParts += "-metadata date=\"$year\""
+            }
+            job.playlistIndex?.takeIf { it > 0 }?.let { idx ->
+                val tot = job.playlistTotal?.takeIf { it >= idx }
+                metaParts += if (tot != null) "-metadata track=$idx/$tot" else "-metadata track=$idx"
+            }
+            if (metaParts.isNotEmpty()) {
+                addOption("--postprocessor-args", "ffmpeg:${metaParts.joinToString(" ")}")
             }
 
             if (job.useAria2c) {

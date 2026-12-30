@@ -1,5 +1,8 @@
 package com.teletube.app.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,19 +23,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Refresh
@@ -65,12 +72,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.teletube.app.model.CatalogArtist
+import com.teletube.app.model.CatalogRelease
+import com.teletube.app.model.CatalogTrack
 import com.teletube.app.model.CustomPlaylist
 import com.teletube.app.model.DownloadJob
 import com.teletube.app.model.DownloadJobStatus
@@ -79,7 +90,10 @@ import com.teletube.app.model.LibraryEntry
 import com.teletube.app.model.MediaFolder
 import com.teletube.app.model.MediaFormatOption
 import com.teletube.app.model.MediaPreview
+import com.teletube.app.model.OutputPreset
+import com.teletube.app.model.ReleaseType
 import com.teletube.app.model.TelegramMediaResult
+import com.teletube.app.model.TransferTelemetry
 import com.teletube.app.model.UnifiedSearchEntry
 import com.teletube.app.model.UnifiedSearchFilter
 import com.teletube.app.storage.MediaStorage
@@ -87,6 +101,7 @@ import com.teletube.app.ui.MainUiState
 import com.teletube.app.ui.components.ArtworkThumb
 import com.teletube.app.ui.components.formatDurationSec
 import com.teletube.app.ui.components.formatFileBytes
+import com.teletube.app.ui.components.formatSpeedBps
 import com.teletube.app.ui.theme.accentColorForKey
 
 /**
@@ -99,6 +114,7 @@ import com.teletube.app.ui.theme.accentColorForKey
 fun ConverterScreen(
     uiState: MainUiState,
     downloadJobs: List<DownloadJob>,
+    transferTelemetry: TransferTelemetry,
     onQueryChanged: (String) -> Unit,
     onSearchFilterSelected: (UnifiedSearchFilter) -> Unit,
     onSubmitOmnibox: () -> Unit,
@@ -109,6 +125,14 @@ fun ConverterScreen(
     onStreamTelegram: (TelegramMediaResult) -> Unit,
     onToggleTelegramSelection: (String) -> Unit,
     onDownloadTelegramBatch: (List<TelegramMediaResult>) -> Unit,
+    onOpenArtistDiscography: (CatalogArtist) -> Unit,
+    onOpenAlbumDiscography: (CatalogRelease) -> Unit,
+    onDownloadCatalogTrack: (CatalogTrack) -> Unit,
+    onRetryArtistDiscography: () -> Unit,
+    onDismissArtistDiscography: () -> Unit,
+    onLoadReleaseTracks: (CatalogRelease) -> Unit,
+    onDownloadReleaseTracks: (String, CatalogRelease, List<CatalogTrack>, OutputPreset) -> Unit,
+    onDownloadMultipleReleases: (String, List<Pair<CatalogRelease, List<CatalogTrack>>>, OutputPreset) -> Unit,
     onOpenFormatPreview: (String) -> Unit,
     onPreviewYoutubeOnline: (url: String, title: String, audioOnly: Boolean, durationSec: Long?, thumbnailUrl: String?, cachedDirectUrl: String?) -> Unit,
     onDismissPreview: () -> Unit,
@@ -158,23 +182,42 @@ fun ConverterScreen(
             )
             if (activeJobs.isNotEmpty()) {
                 val avg = activeJobs.map { it.progressPercent }.average().toInt()
+                val speedSummary = buildList {
+                    if (transferTelemetry.downloadBytesPerSec > 0L) {
+                        add("↓ ${formatSpeedBps(transferTelemetry.downloadBytesPerSec)}")
+                    }
+                    if (transferTelemetry.uploadBytesPerSec > 0L) {
+                        add("↑ ${formatSpeedBps(transferTelemetry.uploadBytesPerSec)}")
+                    }
+                }.joinToString(" · ")
                 TextButton(onClick = onOpenDownloadsTab) {
                     Text(
-                        text = "${activeJobs.size} downloading · $avg%",
+                        text = if (speedSummary.isNotBlank()) {
+                            "${activeJobs.size} active · $speedSummary"
+                        } else {
+                            "${activeJobs.size} active · $avg%"
+                        },
                         style = MaterialTheme.typography.labelMedium.merge(
                             TextStyle(fontFeatureSettings = "tnum")
                         ),
                         color = accent,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
 
         if (activeJobs.isNotEmpty()) {
-            val avg = (activeJobs.map { it.progressPercent }.average() / 100.0).toFloat()
+            val targetAvg = (activeJobs.map { it.progressPercent }.average() / 100.0).toFloat().coerceIn(0f, 1f)
+            val smoothAvg by animateFloatAsState(
+                targetValue = targetAvg,
+                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                label = "search_header_progress"
+            )
             LinearProgressIndicator(
-                progress = { avg.coerceIn(0f, 1f) },
+                progress = { smoothAvg },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp)
@@ -194,7 +237,7 @@ fun ConverterScreen(
             modifier = Modifier.fillMaxWidth(),
             placeholder = {
                 Text(
-                    "Song, video, Telegram channel, or link",
+                    "Artist, album, song, Telegram, or link",
                     color = muted
                 )
             },
@@ -348,10 +391,24 @@ fun ConverterScreen(
                 }
             }
         } else {
-            val filteredEntries = remember(uiState.rankedResults, uiState.searchFilter) {
+            val showCatalogCarousels = uiState.searchFilter == UnifiedSearchFilter.ALL &&
+                (uiState.catalogResult.artists.isNotEmpty() || uiState.catalogResult.albums.isNotEmpty())
+
+            val filteredEntries = remember(uiState.rankedResults, uiState.searchFilter, showCatalogCarousels) {
                 when (uiState.searchFilter) {
-                    UnifiedSearchFilter.ALL -> uiState.rankedResults
-                    UnifiedSearchFilter.TOP_MATCH -> uiState.rankedResults.take(5)
+                    UnifiedSearchFilter.ALL -> {
+                        if (showCatalogCarousels) {
+                            uiState.rankedResults.filterNot {
+                                it is UnifiedSearchEntry.ArtistItem || it is UnifiedSearchEntry.AlbumItem
+                            }
+                        } else {
+                            uiState.rankedResults
+                        }
+                    }
+                    UnifiedSearchFilter.TOP_MATCH -> uiState.rankedResults.take(6)
+                    UnifiedSearchFilter.ARTISTS -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.ArtistItem>()
+                    UnifiedSearchFilter.ALBUMS -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.AlbumItem>()
+                    UnifiedSearchFilter.TRACKS -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.CatalogTrackItem>()
                     UnifiedSearchFilter.AUDIO -> uiState.rankedResults.filter { it.isAudio }
                     UnifiedSearchFilter.VIDEO -> uiState.rankedResults.filter { it.isVideo }
                     UnifiedSearchFilter.TELEGRAM -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.TelegramItem>()
@@ -359,7 +416,7 @@ fun ConverterScreen(
                     UnifiedSearchFilter.LIBRARY -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.SavedItem>()
                 }
             }
-            val topKey = uiState.rankedResults.firstOrNull()?.takeIf { it.score >= 60 }?.key
+            val topKey = filteredEntries.firstOrNull()?.takeIf { it.score >= 60 }?.key
             val showTelegramNotices = uiState.searchFilter == UnifiedSearchFilter.ALL ||
                 uiState.searchFilter == UnifiedSearchFilter.TOP_MATCH ||
                 uiState.searchFilter == UnifiedSearchFilter.TELEGRAM ||
@@ -397,11 +454,15 @@ fun ConverterScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 112.dp)
             ) {
-                if (showTelegramNotices && (!tgState.errorMessage.isNullOrBlank() || tgState.isLoading || !tgState.statusNote.isNullOrBlank())) {
+                if (showTelegramNotices && (!tgState.errorMessage.isNullOrBlank() || tgState.isLoading || uiState.isCatalogLoading || !tgState.statusNote.isNullOrBlank())) {
                     item(key = "tg_notice") {
-                        if (tgState.isLoading) {
+                        if (tgState.isLoading || uiState.isCatalogLoading) {
                             Text(
-                                text = "Scanning Telegram channels & YouTube…",
+                                text = when {
+                                    uiState.isCatalogLoading && tgState.isLoading -> "Searching music catalog, Telegram & YouTube…"
+                                    uiState.isCatalogLoading -> "Searching official music catalog…"
+                                    else -> "Scanning Telegram channels & YouTube…"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = accent,
                                 modifier = Modifier.padding(bottom = 8.dp)
@@ -447,11 +508,77 @@ fun ConverterScreen(
                     }
                 }
 
-                if ((uiState.isSearching || tgState.isLoading) && filteredEntries.isEmpty()) {
+                if (showCatalogCarousels && uiState.catalogResult.artists.isNotEmpty()) {
+                    item(key = "catalog_artists_carousel") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SectionLabel("Top Artists")
+                            if (uiState.catalogResult.artists.size > 1) {
+                                Text(
+                                    text = "See all",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    modifier = Modifier.clickable { onSearchFilterSelected(UnifiedSearchFilter.ARTISTS) }
+                                )
+                            }
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(bottom = 14.dp)
+                        ) {
+                            items(uiState.catalogResult.artists.take(8), key = { "ca_${it.id}" }) { artist ->
+                                CatalogArtistCard(
+                                    artist = artist,
+                                    onClick = { onOpenArtistDiscography(artist) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (showCatalogCarousels && uiState.catalogResult.albums.isNotEmpty()) {
+                    item(key = "catalog_albums_carousel") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SectionLabel("Official Albums & Singles")
+                            if (uiState.catalogResult.albums.size > 1) {
+                                Text(
+                                    text = "See all",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    modifier = Modifier.clickable { onSearchFilterSelected(UnifiedSearchFilter.ALBUMS) }
+                                )
+                            }
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(bottom = 14.dp)
+                        ) {
+                            items(uiState.catalogResult.albums.take(10), key = { "calb_${it.id}" }) { release ->
+                                CatalogAlbumCard(
+                                    release = release,
+                                    onClick = { onOpenAlbumDiscography(release) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if ((uiState.isSearching || uiState.isCatalogLoading || tgState.isLoading) && filteredEntries.isEmpty() && !showCatalogCarousels) {
                     items(4) {
                         SkeletonResultRow()
                     }
-                } else if (filteredEntries.isEmpty()) {
+                } else if (filteredEntries.isEmpty() && !showCatalogCarousels) {
                     item(key = "empty_filtered") {
                         Box(
                             modifier = Modifier
@@ -471,6 +598,166 @@ fun ConverterScreen(
                 items(filteredEntries, key = { it.key }) { entry ->
                     val isTopMatch = entry.key == topKey
                     when (entry) {
+                        is UnifiedSearchEntry.ArtistItem -> {
+                            val artist = entry.item
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenArtistDiscography(artist) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ArtworkThumb(
+                                    title = artist.name,
+                                    thumbnailUrl = artist.artworkUrl,
+                                    isVideo = false,
+                                    size = 48.dp,
+                                    cornerRadius = 24.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = artist.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = onBg,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = listOfNotNull(
+                                            if (isTopMatch) "Top match" else "Artist",
+                                            "Browse discography",
+                                            artist.albumCount.takeIf { it > 0 }?.let { "$it releases" }
+                                        ).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isTopMatch) accent else muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    Icons.Outlined.ChevronRight,
+                                    contentDescription = "Open discography",
+                                    tint = muted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            HorizontalDivider(color = onBg.copy(alpha = 0.06f))
+                        }
+                        is UnifiedSearchEntry.AlbumItem -> {
+                            val release = entry.item
+                            val typeLabel = when (release.type) {
+                                ReleaseType.ALBUM -> "Album"
+                                ReleaseType.EP -> "EP"
+                                ReleaseType.SINGLE -> "Single"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenAlbumDiscography(release) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ArtworkThumb(
+                                    title = release.title,
+                                    thumbnailUrl = release.artworkUrl,
+                                    isVideo = false,
+                                    size = 50.dp,
+                                    cornerRadius = 10.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = release.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = onBg,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = listOfNotNull(
+                                            if (isTopMatch) "Top match" else null,
+                                            typeLabel,
+                                            release.artistName,
+                                            release.releaseYear,
+                                            release.trackCount.takeIf { it > 0 }?.let { "$it tracks" }
+                                        ).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall.merge(
+                                            TextStyle(fontFeatureSettings = "tnum")
+                                        ),
+                                        color = if (isTopMatch) accent else muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    Icons.Outlined.ChevronRight,
+                                    contentDescription = "Open album",
+                                    tint = muted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            HorizontalDivider(color = onBg.copy(alpha = 0.06f))
+                        }
+                        is UnifiedSearchEntry.CatalogTrackItem -> {
+                            val track = entry.item
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onDownloadCatalogTrack(track) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ArtworkThumb(
+                                    title = track.title,
+                                    thumbnailUrl = track.artworkUrl,
+                                    isVideo = false,
+                                    size = 48.dp,
+                                    cornerRadius = 10.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = onBg,
+                                        fontWeight = if (isTopMatch) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = listOfNotNull(
+                                            if (isTopMatch) "Top match" else null,
+                                            track.artist,
+                                            track.albumTitle.takeIf { it.isNotBlank() },
+                                            formatDurationSec(track.durationSeconds).takeIf { it.isNotBlank() }
+                                        ).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall.merge(
+                                            TextStyle(fontFeatureSettings = "tnum")
+                                        ),
+                                        color = if (isTopMatch) accent else muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDownloadCatalogTrack(track) },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Download,
+                                        contentDescription = "Download track",
+                                        tint = accent
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = onBg.copy(alpha = 0.06f))
+                        }
                         is UnifiedSearchEntry.SavedItem -> {
                             val item = entry.item
                             MediaResultRow(
@@ -646,6 +933,127 @@ fun ConverterScreen(
                 onConfirmDownload = onEnqueueFromPreview
             )
         }
+    }
+
+    val selectedArtist = uiState.selectedArtist
+    if (selectedArtist != null) {
+        ModalBottomSheet(
+            onDismissRequest = onDismissArtistDiscography,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = surface
+        ) {
+            ArtistDiscographySheetContent(
+                artist = selectedArtist,
+                releases = uiState.artistReleases,
+                isLoading = uiState.artistReleasesLoading,
+                errorMessage = uiState.artistReleasesError,
+                initialExpandedReleaseId = uiState.initialExpandedReleaseId,
+                albumTracksCache = uiState.albumTracksCache,
+                loadingAlbumIds = uiState.loadingAlbumIds,
+                defaultPreset = uiState.defaultPreset,
+                onRetry = onRetryArtistDiscography,
+                onExpandRelease = onLoadReleaseTracks,
+                onDownloadTracks = { artistName, release, tracks, preset ->
+                    onDownloadReleaseTracks(artistName, release, tracks, preset)
+                },
+                onDownloadMultipleReleases = { artistName, selections, preset ->
+                    onDownloadMultipleReleases(artistName, selections, preset)
+                },
+                onClose = onDismissArtistDiscography
+            )
+        }
+    }
+}
+
+@Composable
+private fun CatalogArtistCard(
+    artist: CatalogArtist,
+    onClick: () -> Unit
+) {
+    val onBg = MaterialTheme.colorScheme.onBackground
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        modifier = Modifier
+            .width(92.dp)
+            .clickable { onClick() },
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+            contentAlignment = Alignment.Center
+        ) {
+            ArtworkThumb(
+                title = artist.name,
+                thumbnailUrl = artist.artworkUrl,
+                isVideo = false,
+                size = 72.dp,
+                cornerRadius = 36.dp
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = artist.name,
+            style = MaterialTheme.typography.labelMedium,
+            color = onBg,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "Discography",
+            style = MaterialTheme.typography.labelSmall,
+            color = muted,
+            fontSize = 10.sp,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun CatalogAlbumCard(
+    release: CatalogRelease,
+    onClick: () -> Unit
+) {
+    val onBg = MaterialTheme.colorScheme.onBackground
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val typeLabel = when (release.type) {
+        ReleaseType.ALBUM -> "Album"
+        ReleaseType.EP -> "EP"
+        ReleaseType.SINGLE -> "Single"
+    }
+    Column(
+        modifier = Modifier
+            .width(126.dp)
+            .clickable { onClick() }
+    ) {
+        ArtworkThumb(
+            title = release.title,
+            thumbnailUrl = release.artworkUrl,
+            isVideo = false,
+            size = 126.dp,
+            cornerRadius = 12.dp
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = release.title,
+            style = MaterialTheme.typography.labelMedium,
+            color = onBg,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = listOfNotNull(release.artistName, release.releaseYear ?: typeLabel).joinToString(" · "),
+            style = MaterialTheme.typography.labelSmall.merge(
+                TextStyle(fontFeatureSettings = "tnum")
+            ),
+            color = muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

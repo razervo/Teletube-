@@ -6,6 +6,8 @@ import {
   Bell,
   Check,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   CloudUpload,
   Copy,
@@ -19,16 +21,19 @@ import {
   Library,
   ListMusic,
   Loader2,
+  ListEnd,
   Maximize2,
   Minimize2,
   MoreHorizontal,
   MoreVertical,
+  Music2,
   Pause,
   Pencil,
   PictureInPicture2,
   Play,
   PlayCircle,
   Plus,
+  Radio,
   RefreshCw,
   Repeat,
   Repeat1,
@@ -43,16 +48,23 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Sliders,
   Smartphone,
   Square,
+  Sun,
   Timer,
   Trash2,
+  Volume2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   accentColorForTitle,
   buildFormatOptions,
   buildYoutubeSearchResults,
+  CatalogArtist,
+  CatalogRelease,
+  CatalogTrack,
   CustomPlaylist,
   DeleteScope,
   DownloadJob,
@@ -73,19 +85,48 @@ import {
   LocalRetentionPolicy,
   MediaFolder,
   OUTPUT_PRESETS,
+  ReleaseType,
+  SAMPLE_CATALOG_RELEASES,
   SAMPLE_TELEGRAM_RESULTS,
   SAMPLE_UPDATE_INFO,
   sanitizeFolderName,
+  sanitizeRelativeSubpath,
   SearchResultItem,
+  searchSampleCatalog,
   TelegramAccountItem,
   TelegramSearchItem,
   ThemePreference,
+  TransferPhase,
   UNIFIED_SEARCH_FILTERS,
   UnifiedSearchFilter,
 } from '../data/sampleMedia';
 
 type BottomTab = 'search' | 'library' | 'downloads' | 'player' | 'settings';
 type AuthPhase = 'phone' | 'otp' | 'ready';
+type AudioStageTab = 'art' | 'lyrics' | 'eq';
+
+const EQ_PRESETS: Record<string, { label: string; bands: number[]; bass: number }> = {
+  FLAT: { label: 'Flat', bands: [0, 0, 0, 0, 0], bass: 0 },
+  BASS: { label: 'Bass', bands: [0.75, 0.45, 0, 0.1, 0.2], bass: 0.7 },
+  VOCAL: { label: 'Vocal', bands: [-0.2, 0.15, 0.55, 0.4, 0.1], bass: 0.1 },
+  ROCK: { label: 'Rock', bands: [0.5, 0.2, -0.15, 0.35, 0.55], bass: 0.35 },
+  ELECTRONIC: { label: 'Electronic', bands: [0.65, 0.3, -0.1, 0.45, 0.65], bass: 0.6 },
+  LATE_NIGHT: { label: 'Late Night', bands: [0.25, 0.15, 0.05, -0.15, -0.25], bass: 0.2 },
+};
+
+const EQ_LABELS = ['60Hz', '230Hz', '910Hz', '3.6kHz', '14kHz'];
+const CACHE_LIMIT_OPTIONS_MB = [100, 250, 500, 1024, 2048];
+
+const SAMPLE_SYNCED_LYRICS = [
+  { t: 0, text: 'City lights dissolve behind the glass' },
+  { t: 18, text: 'Quiet frequencies drift through the rain' },
+  { t: 36, text: 'Every midnight echo slows down time' },
+  { t: 56, text: 'Keep the signal warm until the dawn' },
+  { t: 78, text: 'Shadows trace the skyline out of reach' },
+  { t: 102, text: 'Nothing left to chase when melodies stay' },
+  { t: 128, text: 'Streaming through the clouds without a pause' },
+  { t: 158, text: 'Holding onto chords that fade away' },
+];
 
 const HISTORY_STORAGE_KEY = 'teletube_preview_downloads_v2';
 
@@ -124,6 +165,13 @@ export function DevicePreview() {
   const [selectedEntryIds, setSelectedEntryIds] = useState<string[]>([]);
   const [previewFolderId, setPreviewFolderId] = useState<string | null>(null);
   const [previewPlaylistId, setPreviewPlaylistId] = useState<string | null>(null);
+
+  // Artist Discography sheet state
+  const [selectedArtist, setSelectedArtist] = useState<CatalogArtist | null>(null);
+  const [discographyType, setDiscographyType] = useState<ReleaseType>('ALBUM');
+  const [expandedReleaseId, setExpandedReleaseId] = useState<string | null>(null);
+  const [selectedCatalogTrackIds, setSelectedCatalogTrackIds] = useState<string[]>([]);
+  const [discographyFormat, setDiscographyFormat] = useState<'mp3_320' | 'm4a' | 'mp3_192'>('mp3_320');
 
   // Library state
   const [libraryMode, setLibraryMode] = useState<LibraryViewMode>('FOLDERS');
@@ -168,7 +216,16 @@ export function DevicePreview() {
   const [speed, setSpeed] = useState(1);
   const [sleepTimerMin, setSleepTimerMin] = useState<number | null>(null);
   const [shuffle, setShuffle] = useState(false);
+  const [autoRadio, setAutoRadio] = useState(true);
   const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
+  const [audioStageTab, setAudioStageTab] = useState<AudioStageTab>('art');
+  const [eqEnabled, setEqEnabled] = useState(false);
+  const [eqPresetKey, setEqPresetKey] = useState('FLAT');
+  const [eqBands, setEqBands] = useState<number[]>([0, 0, 0, 0, 0]);
+  const [bassBoost, setBassBoost] = useState(0);
+  const [videoHud, setVideoHud] = useState<{ label: string; pct: number } | null>(null);
+  const [videoBrightness, setVideoBrightness] = useState(85);
+  const [videoVolume, setVideoVolume] = useState(70);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
   const [queueDragIdx, setQueueDragIdx] = useState<number | null>(null);
@@ -177,6 +234,8 @@ export function DevicePreview() {
   const [autoUpload, setAutoUpload] = useState(true);
   const [cloudConnected, setCloudConnected] = useState(true);
   const [retention, setRetention] = useState<LocalRetentionPolicy>('KEEP_LOCAL');
+  const [cacheLimitMb, setCacheLimitMb] = useState(500);
+  const [cacheUsedMb, setCacheUsedMb] = useState(142);
   const [wifiOnly, setWifiOnly] = useState(false);
   const [maxConcurrent, setMaxConcurrent] = useState(3);
   const [defaultPresetId, setDefaultPresetId] = useState('audio_mp3_320');
@@ -238,20 +297,67 @@ export function DevicePreview() {
     return () => window.clearTimeout(timer);
   }, [query, simulateTgError]);
 
-  // Simulate background download progress with real bytes, speed & ETA
+  // Dual-lane real-time parallel transfer engine (~180ms ticks for smooth progress bars + live MB/s)
   useEffect(() => {
-    const active = jobs.some((j) => j.status === 'RUNNING' || j.status === 'VERIFYING');
-    if (!active) return;
+    const hasWork = jobs.some(
+      (j) => j.status === 'QUEUED' || j.status === 'RUNNING' || j.status === 'VERIFYING'
+    );
+    if (!hasWork) return;
     const timer = window.setInterval(() => {
-      setJobs((prev) =>
-        prev.map((job) => {
+      setJobs((prev) => {
+        const queuedUploadsToAdd: DownloadJob[] = [];
+        let activeDl = prev.filter(
+          (j) => j.source !== 'TELEGRAM_UPLOAD' && (j.status === 'RUNNING' || j.status === 'VERIFYING')
+        ).length;
+        let activeUl = prev.filter(
+          (j) => j.source === 'TELEGRAM_UPLOAD' && (j.status === 'RUNNING' || j.status === 'VERIFYING')
+        ).length;
+
+        const nextJobs = prev.map((job) => {
+          const isUpload = job.source === 'TELEGRAM_UPLOAD';
+
+          if (job.status === 'QUEUED') {
+            if (!isUpload && activeDl < 3) {
+              activeDl += 1;
+              return {
+                ...job,
+                status: 'RUNNING' as const,
+                phase: (job.artistName ? 'MATCHING' : 'CONNECTING') as TransferPhase,
+                progress: Math.max(job.progress, 2),
+                statusLine: job.artistName ? 'Matching best audio source…' : 'Connecting…',
+              };
+            }
+            if (isUpload && activeUl < 3) {
+              activeUl += 1;
+              return {
+                ...job,
+                status: 'RUNNING' as const,
+                phase: 'CONNECTING' as TransferPhase,
+                progress: Math.max(job.progress, 3),
+                statusLine: 'Connecting to TeleTube Cloud…',
+              };
+            }
+            return job;
+          }
+
           if (job.status === 'RUNNING') {
-            const step = 12 + Math.random() * 11;
-            const next = Math.min(100, job.progress + step);
+            // Brief smart-match phase for catalog downloads
+            if (job.phase === 'MATCHING' && job.progress < 10) {
+              return {
+                ...job,
+                progress: job.progress + 5,
+                statusLine: 'Matched official audio · starting download…',
+              };
+            }
+            const baseStep = isUpload ? 6.5 + Math.random() * 6 : 5.5 + Math.random() * 6.5;
+            const next = Math.min(100, job.progress + baseStep);
             const downloaded = Math.round((job.sizeBytes * next) / 100);
-            const speedBps = Math.round(2_400_000 + Math.random() * 3_100_000);
+            const speedBps = isUpload
+              ? Math.round(5_800_000 + Math.random() * 4_600_000)
+              : Math.round(4_200_000 + Math.random() * 5_400_000);
             const remaining = Math.max(0, job.sizeBytes - downloaded);
             const eta = speedBps > 0 ? Math.ceil(remaining / speedBps) : 0;
+
             if (next >= 100) {
               return {
                 ...job,
@@ -259,45 +365,82 @@ export function DevicePreview() {
                 bytesDownloaded: job.sizeBytes,
                 bytesPerSec: 0,
                 etaSeconds: 0,
-                status: 'VERIFYING',
-                statusLine: 'Saving to Downloads/TeleTube…',
+                status: 'VERIFYING' as const,
+                phase: (isUpload ? 'VERIFYING' : 'COPYING') as TransferPhase,
+                statusLine: isUpload
+                  ? 'Verifying upload in TeleTube Cloud…'
+                  : 'Saving to Downloads/TeleTube…',
               };
             }
             return {
               ...job,
+              phase: 'TRANSFERRING' as TransferPhase,
               progress: next,
               bytesDownloaded: downloaded,
               bytesPerSec: speedBps,
               etaSeconds: eta,
-              statusLine: `Downloading · ${Math.round(next)}%`,
+              statusLine: isUpload
+                ? `Uploading to TeleTube Cloud · ${Math.round(next)}%`
+                : `Downloading · ${Math.round(next)}%`,
             };
           }
+
           if (job.status === 'VERIFYING') {
+            if (isUpload) {
+              const postUrl = `https://t.me/c/2194830192/${50 + Math.floor(Math.random() * 200)}`;
+              setItems((cur) =>
+                cur.map((it) =>
+                  it.id === job.linkedItemId
+                    ? {
+                        ...it,
+                        inSavedMessages: true,
+                        cloudChannelTitle: 'TeleTube Cloud',
+                        telegramPostUrl: postUrl,
+                        isCloudOnly: retention === 'AUTO_DELETE_AFTER_VERIFIED_UPLOAD',
+                      }
+                    : it
+                )
+              );
+              showToast(`Verified in TeleTube Cloud`);
+              return {
+                ...job,
+                status: 'COMPLETED' as const,
+                phase: 'DONE' as TransferPhase,
+                progress: 100,
+                bytesDownloaded: job.sizeBytes,
+                bytesPerSec: 0,
+                etaSeconds: 0,
+                cloudChannelTitle: 'TeleTube Cloud',
+                telegramPostUrl: postUrl,
+                completedAt: Date.now(),
+                statusLine:
+                  retention === 'AUTO_DELETE_AFTER_VERIFIED_UPLOAD'
+                    ? 'Verified in TeleTube Cloud · local copy deleted'
+                    : 'Verified & synced to TeleTube Cloud',
+              };
+            }
+
             const fileName = `${job.title}.${job.extension}`;
-            const displayPath = job.subfolderName
-              ? `Downloads/TeleTube/${job.subfolderName}/${fileName}`
+            const safeSub = job.subfolderName ? sanitizeRelativeSubpath(job.subfolderName) : '';
+            const displayPath = safeSub
+              ? `Downloads/TeleTube/${safeSub}/${fileName}`
               : `Downloads/TeleTube/${fileName}`;
             const contentUri = `content://media/external/downloads/${1050 + Math.floor(Math.random() * 800)}`;
-            const shouldCloudSync = autoUpload;
-            const postUrl = shouldCloudSync
-              ? `https://t.me/c/2194830192/${50 + Math.floor(Math.random() * 200)}`
-              : undefined;
+            const newItemId = job.linkedItemId || `file_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
             const newItem: LibraryFileItem = {
-              id: job.linkedItemId || `file_${Date.now()}`,
+              id: newItemId,
               name: fileName,
               extension: job.extension,
               sizeBytes: job.sizeBytes,
               durationSeconds: 218,
               thumbnail: job.thumbnail,
               folderId: job.targetFolderId,
-              inSavedMessages: shouldCloudSync,
-              cloudChannelTitle: shouldCloudSync ? 'TeleTube Cloud' : undefined,
-              telegramPostUrl: postUrl,
+              inSavedMessages: false,
               albumName: job.albumName,
               displayPath,
               addedAt: Date.now(),
             };
-            setItems((cur) => (cur.some((i) => i.name === fileName) ? cur : [newItem, ...cur]));
+            setItems((cur) => (cur.some((i) => i.displayPath === displayPath) ? cur : [newItem, ...cur]));
             if (job.targetPlaylistId) {
               setPlaylists((pls) =>
                 pls.map((pl) =>
@@ -307,38 +450,57 @@ export function DevicePreview() {
                 )
               );
             }
-            showToast(
-              shouldCloudSync
-                ? job.source === 'TELEGRAM_MEDIA'
-                  ? `Saved & copied to TeleTube Cloud`
-                  : `Saved & synced to TeleTube Cloud`
-                : `Saved ${fileName}`
-            );
+
+            if (autoUpload) {
+              queuedUploadsToAdd.push({
+                id: `ul_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+                source: 'TELEGRAM_UPLOAD',
+                title: job.title,
+                isVideo: job.isVideo,
+                extension: job.extension,
+                sizeBytes: job.sizeBytes,
+                bytesDownloaded: 0,
+                bytesPerSec: 0,
+                etaSeconds: 2,
+                progress: 0,
+                status: 'QUEUED',
+                phase: 'QUEUED',
+                statusLine: 'Queued for TeleTube Cloud',
+                displayPath,
+                thumbnail: job.thumbnail,
+                targetFolderId: job.targetFolderId,
+                targetPlaylistId: null,
+                subfolderName: job.subfolderName,
+                albumName: job.albumName,
+                artistName: job.artistName,
+                releaseYear: job.releaseYear,
+                linkedItemId: newItemId,
+              });
+            } else {
+              showToast(`Saved ${fileName}`);
+            }
+
             return {
               ...job,
-              status: 'COMPLETED',
+              status: 'COMPLETED' as const,
+              phase: 'DONE' as TransferPhase,
               progress: 100,
               bytesDownloaded: job.sizeBytes,
               bytesPerSec: 0,
               etaSeconds: 0,
               displayPath,
               contentUri,
-              cloudChannelTitle: shouldCloudSync ? 'TeleTube Cloud' : undefined,
-              telegramPostUrl: postUrl,
               completedAt: Date.now(),
-              linkedItemId: newItem.id,
-              statusLine:
-                shouldCloudSync && retention === 'AUTO_DELETE_AFTER_VERIFIED_UPLOAD'
-                  ? 'Verified in TeleTube Cloud · local copy deleted'
-                  : shouldCloudSync
-                  ? 'Saved locally & synced to TeleTube Cloud'
-                  : `Saved to ${displayPath}`,
+              linkedItemId: newItemId,
+              statusLine: autoUpload ? 'Saved locally · uploading to Cloud' : `Saved to ${displayPath}`,
             };
           }
           return job;
-        })
-      );
-    }, 520);
+        });
+
+        return queuedUploadsToAdd.length > 0 ? [...queuedUploadsToAdd, ...nextJobs] : nextJobs;
+      });
+    }, 180);
     return () => window.clearInterval(timer);
   }, [jobs, autoUpload, retention]);
 
@@ -416,7 +578,16 @@ export function DevicePreview() {
     return buildYoutubeSearchResults(q);
   }, [query]);
 
+  const catalogMatches = useMemo(() => {
+    const q = query.trim();
+    if (!q || /^https?:\/\//i.test(q)) return { artists: [], albums: [], tracks: [] };
+    return searchSampleCatalog(q);
+  }, [query]);
+
   type RankedEntry =
+    | { kind: 'ARTIST'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: CatalogArtist }
+    | { kind: 'ALBUM'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: CatalogRelease }
+    | { kind: 'CATALOG_TRACK'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: CatalogTrack }
     | { kind: 'LIBRARY'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: LibraryFileItem }
     | { kind: 'TELEGRAM'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: TelegramSearchItem }
     | { kind: 'YOUTUBE'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: SearchResultItem };
@@ -439,6 +610,30 @@ export function DevicePreview() {
       return s;
     };
     const list: RankedEntry[] = [
+      ...catalogMatches.artists.map((item) => ({
+        kind: 'ARTIST' as const,
+        key: `art_${item.id}`,
+        score: scoreText(item.name, '', 26),
+        isVideo: false,
+        isAudio: true,
+        item,
+      })),
+      ...catalogMatches.albums.map((item) => ({
+        kind: 'ALBUM' as const,
+        key: `alb_${item.id}`,
+        score: scoreText(item.title, item.artistName, 22),
+        isVideo: false,
+        isAudio: true,
+        item,
+      })),
+      ...catalogMatches.tracks.map((item) => ({
+        kind: 'CATALOG_TRACK' as const,
+        key: `ctr_${item.id}`,
+        score: scoreText(item.title, `${item.artist} ${item.albumTitle}`, 20),
+        isVideo: false,
+        isAudio: true,
+        item,
+      })),
       ...savedMatches.map((item) => ({
         kind: 'LIBRARY' as const,
         key: `lib_${item.id}`,
@@ -465,12 +660,21 @@ export function DevicePreview() {
       })),
     ];
     return list.sort((a, b) => b.score - a.score);
-  }, [query, savedMatches, tgMatches, webMatches]);
+  }, [query, catalogMatches, savedMatches, tgMatches, webMatches]);
+
+  const showCatalogCarousels =
+    searchFilter === 'ALL' && (catalogMatches.artists.length > 0 || catalogMatches.albums.length > 0);
 
   const filteredRankedEntries = useMemo(() => {
     switch (searchFilter) {
       case 'TOP_MATCH':
-        return rankedEntries.slice(0, 5);
+        return rankedEntries.slice(0, 6);
+      case 'ARTISTS':
+        return rankedEntries.filter((e) => e.kind === 'ARTIST');
+      case 'ALBUMS':
+        return rankedEntries.filter((e) => e.kind === 'ALBUM');
+      case 'TRACKS':
+        return rankedEntries.filter((e) => e.kind === 'CATALOG_TRACK');
       case 'AUDIO':
         return rankedEntries.filter((e) => e.isAudio);
       case 'VIDEO':
@@ -482,19 +686,36 @@ export function DevicePreview() {
       case 'LIBRARY':
         return rankedEntries.filter((e) => e.kind === 'LIBRARY');
       default:
-        return rankedEntries;
+        return showCatalogCarousels
+          ? rankedEntries.filter((e) => e.kind !== 'ARTIST' && e.kind !== 'ALBUM')
+          : rankedEntries;
     }
-  }, [rankedEntries, searchFilter]);
+  }, [rankedEntries, searchFilter, showCatalogCarousels]);
 
   const activeAccount = accounts.find((a) => a.id === activeAccountId) || accounts[0];
   const activeJobs = jobs.filter(
     (j) => j.status === 'RUNNING' || j.status === 'QUEUED' || j.status === 'VERIFYING'
   );
   const pausedJobs = jobs.filter((j) => j.status === 'PAUSED');
+  const failedJobs = jobs.filter((j) => j.status === 'FAILED');
   const historyJobs = jobs.filter(
     (j) => j.status === 'COMPLETED' || j.status === 'FAILED' || j.status === 'CANCELLED'
   );
   const activeCount = activeJobs.length;
+
+  const transferTelemetry = useMemo(() => {
+    const runningDownloads = activeJobs.filter((j) => j.source !== 'TELEGRAM_UPLOAD' && j.status === 'RUNNING');
+    const runningUploads = activeJobs.filter((j) => j.source === 'TELEGRAM_UPLOAD' && j.status === 'RUNNING');
+    const downloadBytesPerSec = runningDownloads.reduce((s, j) => s + (j.bytesPerSec || 0), 0);
+    const uploadBytesPerSec = runningUploads.reduce((s, j) => s + (j.bytesPerSec || 0), 0);
+    return {
+      activeDownloadCount: runningDownloads.length,
+      activeUploadCount: runningUploads.length,
+      downloadBytesPerSec,
+      uploadBytesPerSec,
+      autoBoostActive: runningDownloads.length > 0 || runningUploads.length > 0,
+    };
+  }, [activeJobs]);
 
   const breadcrumbs = useMemo(() => {
     const trail: MediaFolder[] = [];
@@ -771,6 +992,102 @@ export function DevicePreview() {
     setDeleteDialogTarget(null);
   };
 
+  const openArtistDiscography = (artist: CatalogArtist, expandRelease?: CatalogRelease) => {
+    setSelectedArtist(artist);
+    setSelectedCatalogTrackIds([]);
+    if (expandRelease) {
+      setDiscographyType(expandRelease.type);
+      setExpandedReleaseId(expandRelease.id);
+    } else {
+      const releases = SAMPLE_CATALOG_RELEASES.filter((r) => r.artistId === artist.id);
+      const firstType = releases[0]?.type || 'ALBUM';
+      setDiscographyType(firstType);
+      setExpandedReleaseId(releases.find((r) => r.type === firstType)?.id || null);
+    }
+  };
+
+  const ensureNestedArtistAlbumFolder = (artistName: string, albumTitle: string): string => {
+    const safeArtist = sanitizeFolderName(artistName);
+    const safeAlbum = sanitizeFolderName(albumTitle);
+    const existingArtist = folders.find((f) => f.parentId === null && f.name.toLowerCase() === safeArtist.toLowerCase());
+    const artistId = existingArtist?.id || `fld_art_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const existingAlbum = existingArtist
+      ? folders.find((f) => f.parentId === existingArtist.id && f.name.toLowerCase() === safeAlbum.toLowerCase())
+      : undefined;
+    const albumId = existingAlbum?.id || `fld_alb_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    if (!existingArtist || !existingAlbum) {
+      setFolders((prev) => {
+        const next = [...prev];
+        if (!next.some((f) => f.id === artistId)) {
+          next.push({ id: artistId, name: safeArtist, parentId: null, sortMode: 'MANUAL', manualOrder: [] });
+        }
+        if (!next.some((f) => f.id === albumId)) {
+          next.push({ id: albumId, name: safeAlbum, parentId: artistId, sortMode: 'MANUAL', manualOrder: [] });
+        }
+        return next;
+      });
+    }
+    return albumId;
+  };
+
+  const enqueueDiscographyTracks = (
+    artistName: string,
+    albumTitle: string,
+    releaseYear: string | undefined,
+    tracks: CatalogTrack[],
+    fmt: 'mp3_320' | 'm4a' | 'mp3_192' = discographyFormat
+  ) => {
+    if (tracks.length === 0) return;
+    const safeArtist = sanitizeFolderName(artistName);
+    const safeAlbum = sanitizeFolderName(albumTitle);
+    const relSubpath = `${safeArtist}/${safeAlbum}`;
+    const ext = fmt === 'm4a' ? 'm4a' : 'mp3';
+    const albumFolderId = ensureNestedArtistAlbumFolder(artistName, albumTitle);
+    const pad = tracks.length >= 100 ? 3 : 2;
+    const newJobs: DownloadJob[] = tracks.map((t, idx) => {
+      const num = String(t.trackNumber > 0 ? t.trackNumber : idx + 1).padStart(pad, '0');
+      const approxBytes = Math.max(4_200_000, Math.round((t.durationSeconds || 210) * (ext === 'm4a' ? 24_000 : 40_000)));
+      return {
+        id: `cat_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`,
+        source: 'YOUTUBE_LINK',
+        title: `${num} - ${t.title}`,
+        isVideo: false,
+        extension: ext,
+        sizeBytes: approxBytes,
+        bytesDownloaded: 0,
+        bytesPerSec: 0,
+        etaSeconds: 3,
+        progress: 0,
+        status: 'QUEUED',
+        phase: 'QUEUED',
+        statusLine: `Queued → ${relSubpath}`,
+        thumbnail: t.artworkUrl,
+        targetFolderId: albumFolderId,
+        targetPlaylistId: null,
+        subfolderName: relSubpath,
+        albumName: albumTitle,
+        artistName,
+        releaseYear,
+      };
+    });
+    setJobs((prev) => [...newJobs, ...prev]);
+    setSelectedArtist(null);
+    setSelectedCatalogTrackIds([]);
+    setActiveTab('downloads');
+    showToast(`Queued ${tracks.length} track${tracks.length === 1 ? '' : 's'} → ${relSubpath}`);
+  };
+
+  const retryAllFailedJobs = () => {
+    setJobs((prev) =>
+      prev.map((j) =>
+        j.status === 'FAILED'
+          ? { ...j, status: 'QUEUED', phase: 'QUEUED', progress: 0, bytesDownloaded: 0, bytesPerSec: 0, statusLine: 'Queued for retry' }
+          : j
+      )
+    );
+    showToast('Retrying failed transfers');
+  };
+
   const downloadTelegramBatch = (list: TelegramSearchItem[]) => {
     const newJobs: DownloadJob[] = list.map((t, i) => ({
       id: `tg_${Date.now()}_${i}`,
@@ -782,9 +1099,10 @@ export function DevicePreview() {
       bytesDownloaded: 0,
       bytesPerSec: 0,
       etaSeconds: 4,
-      progress: 6,
-      status: 'RUNNING',
-      statusLine: 'Connecting to Telegram…',
+      progress: 4,
+      status: 'QUEUED',
+      phase: 'QUEUED',
+      statusLine: 'Queued from Telegram',
       thumbnail: t.thumbnail,
       targetFolderId: currentFolderId,
       targetPlaylistId: null,
@@ -1068,11 +1386,20 @@ export function DevicePreview() {
                           onClick={() => setActiveTab('downloads')}
                           className={`text-[11px] font-semibold tabular-nums cursor-pointer ${accentText}`}
                         >
-                          {activeCount} active ·{' '}
-                          {Math.round(
-                            activeJobs.reduce((s, j) => s + j.progress, 0) / activeCount
-                          )}
-                          %
+                          {transferTelemetry.downloadBytesPerSec > 0 || transferTelemetry.uploadBytesPerSec > 0
+                            ? `${activeCount} active · ${[
+                                transferTelemetry.downloadBytesPerSec > 0
+                                  ? `↓ ${formatSpeed(transferTelemetry.downloadBytesPerSec)}`
+                                  : '',
+                                transferTelemetry.uploadBytesPerSec > 0
+                                  ? `↑ ${formatSpeed(transferTelemetry.uploadBytesPerSec)}`
+                                  : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}`
+                            : `${activeCount} active · ${Math.round(
+                                activeJobs.reduce((s, j) => s + j.progress, 0) / activeCount
+                              )}%`}
                         </button>
                       )}
                     </div>
@@ -1083,7 +1410,7 @@ export function DevicePreview() {
                         className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/10 cursor-pointer"
                       >
                         <div
-                          className={`h-full transition-all duration-300 ${accentBg}`}
+                          className={`h-full transition-all duration-150 ${accentBg}`}
                           style={{
                             width: `${Math.round(
                               activeJobs.reduce((s, j) => s + j.progress, 0) / activeCount
@@ -1104,7 +1431,7 @@ export function DevicePreview() {
                       <input
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
-                        placeholder="Song, video, Telegram channel, or link"
+                        placeholder="Artist, album, song, Telegram, or link"
                         className="w-full bg-transparent text-xs outline-none placeholder:text-[#787886]"
                       />
                       {query && (
@@ -1137,7 +1464,7 @@ export function DevicePreview() {
                     {!query.trim() ? (
                       <div className="mt-4 space-y-4">
                         <div className="flex flex-wrap gap-2">
-                          {['Lo-Fi Rain', 'Synth Session', 'https://youtube.com/playlist?list=demo'].map(
+                          {['The Midnight Drift', 'Kyoto Sound Archive', 'https://youtube.com/playlist?list=demo'].map(
                             (hint) => (
                               <button
                                 key={hint}
@@ -1248,14 +1575,182 @@ export function DevicePreview() {
                         ) : (
                           <>
                             <p className={`text-[10px] tabular-nums ${mutedText}`}>
-                              {filteredRankedEntries.length} ranked results
+                              {filteredRankedEntries.length} ranked results · catalog + Telegram + YouTube
                               {publicChannelsScanned > 0
-                                ? ` · ${publicChannelsScanned} Telegram channels scanned`
+                                ? ` · ${publicChannelsScanned} channels`
                                 : ''}
                             </p>
+
+                            {showCatalogCarousels && catalogMatches.artists.length > 0 && (
+                              <div className="space-y-2 pt-1">
+                                <div className="flex items-center justify-between">
+                                  <span className={`text-[11px] font-semibold ${mutedText}`}>Top Artists</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSearchFilter('ARTISTS')}
+                                    className={`text-[10px] font-semibold cursor-pointer ${accentText}`}
+                                  >
+                                    See all
+                                  </button>
+                                </div>
+                                <div className="flex gap-3 overflow-x-auto pb-1">
+                                  {catalogMatches.artists.map((artist) => (
+                                    <button
+                                      key={artist.id}
+                                      type="button"
+                                      onClick={() => openArtistDiscography(artist)}
+                                      className="flex w-[76px] shrink-0 flex-col items-center text-center cursor-pointer"
+                                    >
+                                      <img
+                                        src={artist.artworkUrl}
+                                        alt=""
+                                        className="h-14 w-14 rounded-full object-cover ring-1 ring-white/10"
+                                      />
+                                      <span className="mt-1.5 w-full truncate text-[10.5px] font-semibold">
+                                        {artist.name}
+                                      </span>
+                                      <span className={`text-[9.5px] ${mutedText}`}>Discography</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {showCatalogCarousels && catalogMatches.albums.length > 0 && (
+                              <div className="space-y-2 pt-1">
+                                <div className="flex items-center justify-between">
+                                  <span className={`text-[11px] font-semibold ${mutedText}`}>Official Albums &amp; Singles</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSearchFilter('ALBUMS')}
+                                    className={`text-[10px] font-semibold cursor-pointer ${accentText}`}
+                                  >
+                                    See all
+                                  </button>
+                                </div>
+                                <div className="flex gap-2.5 overflow-x-auto pb-1">
+                                  {catalogMatches.albums.map((rel) => {
+                                    const artist = catalogMatches.artists.find((a) => a.id === rel.artistId) || {
+                                      id: rel.artistId,
+                                      name: rel.artistName,
+                                      artworkUrl: rel.artworkUrl,
+                                      albumCount: 1,
+                                    };
+                                    return (
+                                      <button
+                                        key={rel.id}
+                                        type="button"
+                                        onClick={() => openArtistDiscography(artist, rel)}
+                                        className="flex w-[108px] shrink-0 flex-col text-left cursor-pointer"
+                                      >
+                                        <img
+                                          src={rel.artworkUrl}
+                                          alt=""
+                                          className="h-[108px] w-[108px] rounded-xl object-cover"
+                                        />
+                                        <span className="mt-1.5 truncate text-[11px] font-semibold">
+                                          {rel.title}
+                                        </span>
+                                        <span className={`truncate text-[9.5px] tabular-nums ${mutedText}`}>
+                                          {rel.releaseYear} · {rel.type === 'SINGLE' ? 'Single' : rel.type === 'EP' ? 'EP' : `${rel.tracks.length} tracks`}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
                             <div className={`divide-y ${dividerCol}`}>
                               {filteredRankedEntries.map((entry, idx) => {
                                 const isTop = idx === 0 && entry.score >= 35;
+                                if (entry.kind === 'ARTIST') {
+                                  const artist = entry.item;
+                                  return (
+                                    <button
+                                      key={entry.key}
+                                      type="button"
+                                      onClick={() => openArtistDiscography(artist)}
+                                      className="flex w-full items-center gap-3 py-2.5 text-left cursor-pointer"
+                                    >
+                                      <img
+                                        src={artist.artworkUrl}
+                                        alt=""
+                                        className="h-11 w-11 shrink-0 rounded-full object-cover"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <p className="truncate text-[12.5px] font-semibold">{artist.name}</p>
+                                        <p className={`truncate text-[10.5px] ${isTop ? accentText : mutedText}`}>
+                                          {isTop ? 'Top match · ' : ''}Artist · Browse discography
+                                        </p>
+                                      </div>
+                                      <ChevronRight className={`h-4 w-4 shrink-0 ${mutedText}`} />
+                                    </button>
+                                  );
+                                }
+                                if (entry.kind === 'ALBUM') {
+                                  const rel = entry.item;
+                                  const artistObj = catalogMatches.artists.find((a) => a.id === rel.artistId) || {
+                                    id: rel.artistId,
+                                    name: rel.artistName,
+                                    artworkUrl: rel.artworkUrl,
+                                    albumCount: 1,
+                                  };
+                                  return (
+                                    <button
+                                      key={entry.key}
+                                      type="button"
+                                      onClick={() => openArtistDiscography(artistObj, rel)}
+                                      className="flex w-full items-center gap-3 py-2.5 text-left cursor-pointer"
+                                    >
+                                      <img
+                                        src={rel.artworkUrl}
+                                        alt=""
+                                        className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <p className="truncate text-[12.5px] font-semibold">{rel.title}</p>
+                                        <p className={`truncate text-[10.5px] tabular-nums ${isTop ? accentText : mutedText}`}>
+                                          {isTop ? 'Top match · ' : ''}{rel.type} · {rel.artistName} · {rel.releaseYear} · {rel.tracks.length} tracks
+                                        </p>
+                                      </div>
+                                      <ChevronRight className={`h-4 w-4 shrink-0 ${mutedText}`} />
+                                    </button>
+                                  );
+                                }
+                                if (entry.kind === 'CATALOG_TRACK') {
+                                  const track = entry.item;
+                                  return (
+                                    <div key={entry.key} className="flex items-center gap-3 py-2.5">
+                                      <img
+                                        src={track.artworkUrl}
+                                        alt=""
+                                        className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <p className="truncate text-[12.5px] font-medium">{track.title}</p>
+                                        <p className={`truncate text-[10.5px] tabular-nums ${isTop ? accentText : mutedText}`}>
+                                          {isTop ? 'Top match · ' : ''}{track.artist} · {track.albumTitle} · {formatDuration(track.durationSeconds)}
+                                        </p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          enqueueDiscographyTracks(
+                                            track.artist,
+                                            track.albumTitle,
+                                            track.releaseYear,
+                                            [track]
+                                          )
+                                        }
+                                        className={`p-2 cursor-pointer ${accentText}`}
+                                        aria-label="Download track"
+                                      >
+                                        <Download className="h-4 w-4" />
+                                      </button>
+                                    </div>
+                                  );
+                                }
                                 if (entry.kind === 'LIBRARY') {
                                   const item = entry.item;
                                   return (
@@ -1866,28 +2361,64 @@ export function DevicePreview() {
                     <div className="flex items-center justify-between">
                       <div>
                         <h1 className="font-display text-2xl font-bold tracking-[-0.03em]">Downloads</h1>
-                        <p className={`text-[10px] ${mutedText}`}>Saved to Downloads/TeleTube</p>
+                        <p className={`text-[10px] ${mutedText}`}>Saved to Downloads/TeleTube/Artist/Album</p>
                       </div>
-                      {historyJobs.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setJobs((prev) =>
-                              prev.filter(
-                                (j) =>
-                                  j.status === 'RUNNING' ||
-                                  j.status === 'QUEUED' ||
-                                  j.status === 'VERIFYING' ||
-                                  j.status === 'PAUSED'
+                      <div className="flex items-center gap-2.5">
+                        {failedJobs.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={retryAllFailedJobs}
+                            className="text-[11px] font-semibold text-rose-400 cursor-pointer"
+                          >
+                            Retry {failedJobs.length}
+                          </button>
+                        )}
+                        {historyJobs.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setJobs((prev) =>
+                                prev.filter(
+                                  (j) =>
+                                    j.status === 'RUNNING' ||
+                                    j.status === 'QUEUED' ||
+                                    j.status === 'VERIFYING' ||
+                                    j.status === 'PAUSED'
+                                )
                               )
-                            )
-                          }
-                          className={`text-[11px] font-medium cursor-pointer ${mutedText}`}
-                        >
-                          Clear done
-                        </button>
-                      )}
+                            }
+                            className={`text-[11px] font-medium cursor-pointer ${mutedText}`}
+                          >
+                            Clear done
+                          </button>
+                        )}
+                      </div>
                     </div>
+
+                    {/* Live Dual-Lane Telemetry Strip */}
+                    {activeCount > 0 && (
+                      <div className={`flex items-center justify-between rounded-2xl border ${borderCol} ${surface} px-3.5 py-2.5`}>
+                        <div className="flex items-center gap-3 text-[11px] font-semibold tabular-nums">
+                          <span className={`inline-flex items-center gap-1 ${accentText}`}>
+                            <ArrowDown className="h-3.5 w-3.5" />
+                            {transferTelemetry.downloadBytesPerSec > 0
+                              ? formatSpeed(transferTelemetry.downloadBytesPerSec)
+                              : '0 KB/s'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-sky-400">
+                            <ArrowUp className="h-3.5 w-3.5" />
+                            {transferTelemetry.uploadBytesPerSec > 0
+                              ? formatSpeed(transferTelemetry.uploadBytesPerSec)
+                              : '0 KB/s'}
+                          </span>
+                        </div>
+                        {transferTelemetry.autoBoostActive && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[9.5px] font-bold text-amber-400">
+                            <Zap className="h-3 w-3" /> Auto-Boost
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     <button
                       type="button"
@@ -1902,93 +2433,132 @@ export function DevicePreview() {
                         <p className={`text-[11px] font-semibold ${mutedText}`}>
                           Active ({activeJobs.length + pausedJobs.length})
                         </p>
-                        {[...activeJobs, ...pausedJobs].map((job) => (
-                          <div key={job.id} className={`rounded-2xl border ${borderCol} ${surface} p-3`}>
-                            <div className="flex items-center gap-2.5">
-                              <img
-                                src={job.thumbnail}
-                                alt=""
-                                className="h-10 w-10 shrink-0 rounded-lg object-cover"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-xs font-semibold">{job.title}</p>
-                                <p className={`truncate text-[10px] ${mutedText}`}>
-                                  {job.source === 'TELEGRAM_MEDIA' ? 'Telegram' : 'Web'} · {job.statusLine}
-                                </p>
-                              </div>
-                              {job.status === 'PAUSED' ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setJobs((prev) =>
-                                      prev.map((j) =>
-                                        j.id === job.id ? { ...j, status: 'RUNNING', statusLine: 'Resuming…' } : j
+                        {[...activeJobs, ...pausedJobs].map((job) => {
+                          const isUpload = job.source === 'TELEGRAM_UPLOAD';
+                          const badgeLabel =
+                            job.status === 'PAUSED'
+                              ? 'PAUSED'
+                              : job.status === 'QUEUED'
+                              ? isUpload
+                                ? 'UPLOAD QUEUED'
+                                : 'QUEUED'
+                              : job.phase === 'MATCHING'
+                              ? 'MATCHING'
+                              : job.phase === 'COPYING'
+                              ? 'SAVING'
+                              : job.phase === 'VERIFYING'
+                              ? 'VERIFYING'
+                              : isUpload
+                              ? 'UPLOADING'
+                              : 'DOWNLOADING';
+                          const badgeCls = isUpload
+                            ? 'bg-sky-500/15 text-sky-400'
+                            : job.status === 'PAUSED'
+                            ? 'bg-zinc-500/20 text-zinc-400'
+                            : job.phase === 'MATCHING'
+                            ? 'bg-amber-500/15 text-amber-400'
+                            : 'bg-emerald-500/15 text-emerald-400';
+                          const barCls =
+                            job.status === 'PAUSED'
+                              ? 'bg-zinc-500'
+                              : isUpload
+                              ? 'bg-sky-400'
+                              : accentBg;
+                          return (
+                            <div key={job.id} className={`rounded-2xl border ${borderCol} ${surface} p-3`}>
+                              <div className="flex items-center gap-2.5">
+                                <img
+                                  src={job.thumbnail}
+                                  alt=""
+                                  className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold tracking-wide ${badgeCls}`}>
+                                      {badgeLabel}
+                                    </span>
+                                    <p className="truncate text-xs font-semibold">{job.title}</p>
+                                  </div>
+                                  <p className={`mt-0.5 truncate text-[10px] ${mutedText}`}>
+                                    {job.artistName && job.albumName
+                                      ? `${job.artistName} / ${job.albumName}`
+                                      : `${job.source === 'TELEGRAM_MEDIA' ? 'Telegram' : isUpload ? 'TeleTube Cloud' : 'Web'} · ${job.statusLine}`}
+                                  </p>
+                                </div>
+                                {job.status === 'PAUSED' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setJobs((prev) =>
+                                        prev.map((j) =>
+                                          j.id === job.id ? { ...j, status: 'RUNNING', statusLine: 'Resuming…' } : j
+                                        )
                                       )
-                                    )
-                                  }
-                                  className="p-1 cursor-pointer"
-                                >
-                                  <Play className="h-4 w-4" />
-                                </button>
-                              ) : (
+                                    }
+                                    className="p-1 cursor-pointer"
+                                  >
+                                    <Play className="h-4 w-4" />
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setJobs((prev) =>
+                                        prev.map((j) =>
+                                          j.id === job.id
+                                            ? { ...j, status: 'PAUSED', bytesPerSec: 0, statusLine: 'Paused' }
+                                            : j
+                                        )
+                                      )
+                                    }
+                                    className="p-1 cursor-pointer"
+                                  >
+                                    <Pause className="h-4 w-4" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() =>
                                     setJobs((prev) =>
                                       prev.map((j) =>
                                         j.id === job.id
-                                          ? { ...j, status: 'PAUSED', bytesPerSec: 0, statusLine: 'Paused' }
+                                          ? { ...j, status: 'CANCELLED', bytesPerSec: 0, statusLine: 'Cancelled' }
                                           : j
                                       )
                                     )
                                   }
-                                  className="p-1 cursor-pointer"
+                                  className={`p-1 ${mutedText} cursor-pointer`}
                                 >
-                                  <Pause className="h-4 w-4" />
+                                  <X className="h-4 w-4" />
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setJobs((prev) =>
-                                    prev.map((j) =>
-                                      j.id === job.id
-                                        ? { ...j, status: 'CANCELLED', bytesPerSec: 0, statusLine: 'Cancelled' }
-                                        : j
-                                    )
-                                  )
-                                }
-                                className={`p-1 ${mutedText} cursor-pointer`}
-                              >
-                                <X className="h-4 w-4" />
-                              </button>
+                              </div>
+                              <div className={`mt-2.5 h-1.5 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
+                                {job.status === 'RUNNING' && job.progress <= 2 ? (
+                                  <div className={`h-full w-1/3 rounded-full ${barCls} animate-pulse`} />
+                                ) : (
+                                  <div
+                                    className={`h-full transition-all duration-150 ${barCls}`}
+                                    style={{ width: `${Math.round(job.progress)}%` }}
+                                  />
+                                )}
+                              </div>
+                              <div className={`mt-1.5 flex items-center justify-between text-[10px] tabular-nums ${mutedText}`}>
+                                <span>
+                                  {job.status === 'QUEUED'
+                                    ? 'Waiting for slot…'
+                                    : job.phase === 'MATCHING'
+                                    ? 'Finding best official audio…'
+                                    : `${formatFileSize(job.bytesDownloaded || 0)} / ${formatFileSize(job.sizeBytes)}`}
+                                  {job.bytesPerSec ? ` · ${formatSpeed(job.bytesPerSec)}` : ''}
+                                  {job.status === 'RUNNING' && job.etaSeconds ? ` · ${formatEta(job.etaSeconds)}` : ''}
+                                </span>
+                                <span className="font-semibold">
+                                  {job.status === 'QUEUED' ? '—' : `${Math.round(job.progress)}%`}
+                                </span>
+                              </div>
                             </div>
-                            <div className={`mt-2.5 h-1.5 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
-                              {job.status === 'RUNNING' && job.progress <= 0.5 ? (
-                                <div className={`h-full w-1/3 rounded-full ${accentBg} animate-pulse`} />
-                              ) : (
-                                <div
-                                  className={`h-full transition-all duration-300 ${
-                                    job.status === 'PAUSED' ? 'bg-zinc-500' : accentBg
-                                  }`}
-                                  style={{ width: `${Math.round(job.progress)}%` }}
-                                />
-                              )}
-                            </div>
-                            <div className={`mt-1.5 flex items-center justify-between text-[10px] tabular-nums ${mutedText}`}>
-                              <span>
-                                {job.status === 'RUNNING' && job.progress <= 0.5
-                                  ? 'Connecting…'
-                                  : `${formatFileSize(job.bytesDownloaded || 0)} / ${formatFileSize(job.sizeBytes)}`}
-                                {job.bytesPerSec ? ` · ${formatSpeed(job.bytesPerSec)}` : ''}
-                                {job.status === 'RUNNING' && job.etaSeconds ? ` · ${formatEta(job.etaSeconds)}` : ''}
-                              </span>
-                              <span className="font-semibold">
-                                {job.status === 'RUNNING' && job.progress <= 0.5 ? '—' : `${Math.round(job.progress)}%`}
-                              </span>
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
 
@@ -2014,7 +2584,7 @@ export function DevicePreview() {
                                       isDone ? accentText : job.status === 'FAILED' ? 'text-rose-500' : mutedText
                                     }`}
                                   >
-                                    {job.status === 'COMPLETED' ? 'Completed' : job.status} ·{' '}
+                                    {job.status === 'COMPLETED' ? (job.statusLine || 'Completed') : job.status} ·{' '}
                                     {formatFileSize(job.sizeBytes)} ·{' '}
                                     {job.source === 'TELEGRAM_MEDIA' ? 'Telegram' : 'Web'}
                                   </p>
@@ -2197,38 +2767,245 @@ export function DevicePreview() {
 
                     {currentItem ? (
                       <>
-                        {/* Artwork or Video Viewport */}
+                        {/* Artwork / Lyrics / EQ or Gesture Video Viewport */}
                         {currentItem.extension === 'mp4' ? (
-                          <div className="relative mt-4 aspect-video w-full overflow-hidden rounded-2xl bg-black shadow-2xl">
-                            <img
-                              src={currentItem.thumbnail}
-                              alt=""
-                              className="h-full w-full object-cover opacity-90"
-                            />
-                            <div className="absolute bottom-2 right-2 flex items-center gap-1 rounded-lg bg-black/60 p-1 text-white">
-                              <button
-                                type="button"
-                                onClick={() => setIsPip(true)}
-                                className="p-1 cursor-pointer"
-                              >
-                                <PictureInPicture2 className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setIsFullscreen(true)}
-                                className="p-1 cursor-pointer"
-                              >
-                                <Maximize2 className="h-3.5 w-3.5" />
-                              </button>
+                          <div className="mt-4 space-y-2">
+                            <div
+                              className="relative aspect-video w-full overflow-hidden rounded-2xl bg-black shadow-2xl"
+                              onDoubleClick={(e) => {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const fwd = e.clientX - rect.left > rect.width / 2;
+                                setProgressSec((p) =>
+                                  Math.max(0, Math.min(currentItem.durationSeconds || 210, p + (fwd ? 10 : -10)))
+                                );
+                                setVideoHud({ label: fwd ? '+10s' : '−10s', pct: fwd ? 100 : 0 });
+                                window.setTimeout(() => setVideoHud(null), 650);
+                              }}
+                            >
+                              <img
+                                src={currentItem.thumbnail}
+                                alt=""
+                                className="h-full w-full object-cover transition-opacity"
+                                style={{ opacity: Math.max(0.25, videoBrightness / 100) }}
+                              />
+                              {videoHud && (
+                                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                                  <div className="flex items-center gap-2 rounded-xl bg-black/75 px-3.5 py-2 text-xs font-semibold text-white tabular-nums">
+                                    {videoHud.label === 'Brightness' && <Sun className="h-3.5 w-3.5" />}
+                                    {videoHud.label === 'Volume' && <Volume2 className="h-3.5 w-3.5" />}
+                                    <span>{videoHud.label}</span>
+                                    {(videoHud.label === 'Brightness' || videoHud.label === 'Volume') && (
+                                      <span>{videoHud.pct}%</span>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                              <div className="absolute bottom-2 right-2 flex items-center gap-1 rounded-lg bg-black/60 p-1 text-white">
+                                <button
+                                  type="button"
+                                  onClick={() => setIsPip(true)}
+                                  className="p-1 cursor-pointer"
+                                >
+                                  <PictureInPicture2 className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setIsFullscreen(true)}
+                                  className="p-1 cursor-pointer"
+                                >
+                                  <Maximize2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                            <div className={`grid grid-cols-2 gap-2 rounded-xl ${isDark ? 'bg-white/[0.06]' : 'bg-black/[0.05]'} px-2.5 py-1.5 text-[10px] ${mutedText}`}>
+                              <label className="flex items-center gap-1.5 tabular-nums">
+                                <Sun className="h-3 w-3 shrink-0" />
+                                <input
+                                  type="range"
+                                  min={20}
+                                  max={100}
+                                  value={videoBrightness}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    setVideoBrightness(v);
+                                    setVideoHud({ label: 'Brightness', pct: v });
+                                  }}
+                                  onMouseUp={() => window.setTimeout(() => setVideoHud(null), 500)}
+                                  className="w-full accent-[#1DB954]"
+                                />
+                              </label>
+                              <label className="flex items-center gap-1.5 tabular-nums">
+                                <Volume2 className="h-3 w-3 shrink-0" />
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  value={videoVolume}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    setVideoVolume(v);
+                                    setVideoHud({ label: 'Volume', pct: v });
+                                  }}
+                                  onMouseUp={() => window.setTimeout(() => setVideoHud(null), 500)}
+                                  className="w-full accent-[#1DB954]"
+                                />
+                              </label>
                             </div>
                           </div>
                         ) : (
-                          <div className="mx-auto mt-5 aspect-square w-[84%] overflow-hidden rounded-3xl shadow-[0_24px_50px_-14px_rgba(0,0,0,0.65)]">
-                            <img
-                              src={currentItem.thumbnail}
-                              alt=""
-                              className="h-full w-full object-cover"
-                            />
+                          <div className="mt-4 space-y-3">
+                            <div className={`mx-auto grid w-[84%] grid-cols-3 gap-1 rounded-xl ${isDark ? 'bg-white/[0.07]' : 'bg-black/[0.06]'} p-1 text-[11px]`}>
+                              {([
+                                { id: 'art', label: 'Art', Icon: Play },
+                                { id: 'lyrics', label: 'Lyrics', Icon: Music2 },
+                                { id: 'eq', label: 'EQ', Icon: Sliders },
+                              ] as const).map(({ id, label, Icon }) => {
+                                const active = audioStageTab === id;
+                                return (
+                                  <button
+                                    key={id}
+                                    type="button"
+                                    onClick={() => setAudioStageTab(id)}
+                                    className={`flex items-center justify-center gap-1 rounded-lg py-1.5 font-semibold transition-colors cursor-pointer ${
+                                      active
+                                        ? isDark
+                                          ? 'bg-[#1DB954]/25 text-white'
+                                          : 'bg-[#15803D]/20 text-[#0B0B0F]'
+                                        : mutedText
+                                    }`}
+                                  >
+                                    <Icon className="h-3 w-3" />
+                                    {label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {audioStageTab === 'art' && (
+                              <div className="mx-auto aspect-square w-[84%] overflow-hidden rounded-3xl shadow-[0_24px_50px_-14px_rgba(0,0,0,0.65)]">
+                                <img
+                                  src={currentItem.thumbnail}
+                                  alt=""
+                                  className="h-full w-full object-cover"
+                                />
+                              </div>
+                            )}
+
+                            {audioStageTab === 'lyrics' && (
+                              <div className={`mx-auto flex aspect-square w-[84%] flex-col overflow-hidden rounded-3xl border ${borderCol} ${isDark ? 'bg-[#15151B]/90' : 'bg-white/90'} p-4 shadow-xl`}>
+                                <div className="mb-2 flex items-center justify-between text-[10px]">
+                                  <span className={`font-semibold ${mutedText}`}>LRCLIB · Synced</span>
+                                  <span className={accentText}>Tap line to seek</span>
+                                </div>
+                                <div className="studio-scroll flex-1 space-y-2.5 overflow-y-auto pr-1">
+                                  {SAMPLE_SYNCED_LYRICS.map((line, i) => {
+                                    const nextT = SAMPLE_SYNCED_LYRICS[i + 1]?.t ?? 9999;
+                                    const isActive = progressSec >= line.t && progressSec < nextT;
+                                    return (
+                                      <button
+                                        key={line.t}
+                                        type="button"
+                                        onClick={() => setProgressSec(line.t)}
+                                        className={`block w-full text-left leading-snug transition-colors cursor-pointer ${
+                                          isActive
+                                            ? 'text-[15px] font-bold'
+                                            : progressSec > line.t
+                                            ? `text-[12px] ${mutedText} opacity-60`
+                                            : 'text-[12px] opacity-80'
+                                        }`}
+                                      >
+                                        {line.text}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {audioStageTab === 'eq' && (
+                              <div className={`mx-auto flex aspect-square w-[84%] flex-col justify-between rounded-3xl border ${borderCol} ${isDark ? 'bg-[#15151B]/92' : 'bg-white/95'} p-3.5 shadow-xl`}>
+                                <div className="flex items-center justify-between">
+                                  <div>
+                                    <p className="text-xs font-bold">Equalizer &amp; Bass</p>
+                                    <p className={`text-[10px] ${mutedText}`}>
+                                      {eqEnabled ? `Active · ${EQ_PRESETS[eqPresetKey]?.label ?? 'Custom'}` : 'Bypassed'}
+                                    </p>
+                                  </div>
+                                  <input
+                                    type="checkbox"
+                                    checked={eqEnabled}
+                                    onChange={(e) => setEqEnabled(e.target.checked)}
+                                    className="h-4 w-4 accent-[#1DB954] cursor-pointer"
+                                  />
+                                </div>
+                                <div className="flex gap-1 overflow-x-auto pb-0.5">
+                                  {Object.entries(EQ_PRESETS).map(([key, preset]) => (
+                                    <button
+                                      key={key}
+                                      type="button"
+                                      onClick={() => {
+                                        setEqPresetKey(key);
+                                        setEqBands([...preset.bands]);
+                                        setBassBoost(preset.bass);
+                                        if (key !== 'FLAT') setEqEnabled(true);
+                                      }}
+                                      className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer ${
+                                        eqPresetKey === key
+                                          ? isDark
+                                            ? 'bg-[#1DB954]/25 text-[#1DB954]'
+                                            : 'bg-[#15803D]/20 text-[#15803D]'
+                                          : `${surfaceSubtle} ${mutedText}`
+                                      }`}
+                                    >
+                                      {preset.label}
+                                    </button>
+                                  ))}
+                                </div>
+                                <div className="space-y-1">
+                                  {EQ_LABELS.map((lbl, idx) => {
+                                    const val = eqBands[idx] ?? 0;
+                                    const db = Math.round(val * 12);
+                                    return (
+                                      <label key={lbl} className="flex items-center gap-1.5 text-[10px] tabular-nums">
+                                        <span className={`w-9 ${mutedText}`}>{lbl}</span>
+                                        <input
+                                          type="range"
+                                          min={-1}
+                                          max={1}
+                                          step={0.05}
+                                          value={val}
+                                          onChange={(e) => {
+                                            const next = [...eqBands];
+                                            next[idx] = Number(e.target.value);
+                                            setEqBands(next);
+                                            setEqPresetKey('CUSTOM');
+                                            setEqEnabled(true);
+                                          }}
+                                          className="flex-1 accent-[#1DB954]"
+                                        />
+                                        <span className="w-8 text-right">{db > 0 ? `+${db}` : db}dB</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                                <label className={`flex items-center gap-1.5 text-[10px] tabular-nums ${accentText}`}>
+                                  <span className="w-9 font-semibold">Bass</span>
+                                  <input
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.05}
+                                    value={bassBoost}
+                                    onChange={(e) => {
+                                      setBassBoost(Number(e.target.value));
+                                      setEqEnabled(true);
+                                    }}
+                                    className="flex-1 accent-[#1DB954]"
+                                  />
+                                  <span className="w-8 text-right">{Math.round(bassBoost * 100)}%</span>
+                                </label>
+                              </div>
+                            )}
                           </div>
                         )}
 
@@ -2301,7 +3078,7 @@ export function DevicePreview() {
                           <button
                             type="button"
                             onClick={() => setIsPlaying((p) => !p)}
-                            className={`flex h-14 w-14 items-center justify-center rounded-full shadow-lg cursor-pointer ${primaryBtn}`}
+                            className={`flex h-14 w-14 items-center justify-center rounded-full shadow-lg transition-transform active:scale-90 cursor-pointer ${primaryBtn}`}
                           >
                             {isPlaying ? (
                               <Pause className="h-6 w-6" />
@@ -2425,7 +3202,19 @@ export function DevicePreview() {
                         <div className="mt-5">
                           <div className="mb-2 flex items-center justify-between">
                             <p className="text-xs font-semibold">Up Next ({queue.length})</p>
-                            <span className={`text-[10px] ${mutedText}`}>Drag to reorder</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAutoRadio((r) => !r);
+                                showToast(!autoRadio ? 'Auto Radio enabled' : 'Auto Radio off');
+                              }}
+                              className={`inline-flex items-center gap-1 text-[10px] font-semibold cursor-pointer ${
+                                autoRadio ? accentText : mutedText
+                              }`}
+                            >
+                              <Radio className="h-3 w-3" />
+                              {autoRadio ? 'Auto Radio On' : 'Auto Radio'}
+                            </button>
                           </div>
                           <div className="space-y-1">
                             {queue.map((q, idx) => {
@@ -2463,6 +3252,26 @@ export function DevicePreview() {
                                       {q.name.replace(/\.[^.]+$/, '')}
                                     </span>
                                   </button>
+                                  {!isCur && idx !== queue.findIndex((i) => i.id === currentItem.id) + 1 && (
+                                    <button
+                                      type="button"
+                                      title="Play next"
+                                      onClick={() => {
+                                        setQueue((prev) => {
+                                          const copy = [...prev];
+                                          const curIdx = copy.findIndex((x) => x.id === currentItem.id);
+                                          const [moved] = copy.splice(idx, 1);
+                                          const insertAt = Math.min(copy.length, (idx < curIdx ? curIdx : curIdx + 1));
+                                          copy.splice(insertAt, 0, moved);
+                                          return copy;
+                                        });
+                                        showToast(`Playing "${q.name.replace(/\.[^.]+$/, '')}" next`);
+                                      }}
+                                      className={`p-0.5 ${accentText} cursor-pointer`}
+                                    >
+                                      <ListEnd className="h-3 w-3" />
+                                    </button>
+                                  )}
                                   {idx > 0 && (
                                     <button
                                       type="button"
@@ -2653,12 +3462,66 @@ export function DevicePreview() {
                               <span className={mutedText}>
                                 {pol === 'KEEP_LOCAL'
                                   ? 'Save in Downloads/TeleTube and Telegram.'
-                                  : 'Remove local copy only after TDLib verifies size.'}
+                                  : 'Removes the real Downloads/TeleTube copy after TDLib verifies size.'}
                               </span>
                             </span>
                           </label>
                         )
                       )}
+
+                      {/* Playback Cache LRU Limit */}
+                      <div className={`rounded-2xl border ${borderCol} ${surface} p-3 space-y-2`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-semibold">Playback Cache</p>
+                            <p className={`text-[10px] tabular-nums ${mutedText}`}>
+                              {cacheUsedMb} MB / {cacheLimitMb >= 1024 ? `${cacheLimitMb / 1024} GB` : `${cacheLimitMb} MB`} cached streams
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={cacheUsedMb === 0}
+                            onClick={() => {
+                              setCacheUsedMb(0);
+                              showToast('Cleared temporary playback cache');
+                            }}
+                            className={`rounded-lg border ${borderCol} px-2.5 py-1 text-[10px] font-semibold cursor-pointer disabled:opacity-40`}
+                          >
+                            Clear
+                          </button>
+                        </div>
+                        <div className={`h-1.5 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
+                          <div
+                            className={`h-full transition-all duration-300 ${accentBg}`}
+                            style={{ width: `${Math.min(100, Math.round((cacheUsedMb / cacheLimitMb) * 100))}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          {CACHE_LIMIT_OPTIONS_MB.map((mb) => {
+                            const active = cacheLimitMb === mb;
+                            return (
+                              <button
+                                key={mb}
+                                type="button"
+                                onClick={() => {
+                                  setCacheLimitMb(mb);
+                                  setCacheUsedMb((u) => Math.min(u, mb));
+                                  showToast(`Cache limit set to ${mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`}`);
+                                }}
+                                className={`rounded-lg px-2 py-1 text-[10px] font-semibold tabular-nums cursor-pointer ${
+                                  active
+                                    ? isDark
+                                      ? 'bg-[#1DB954]/20 text-[#1DB954]'
+                                      : 'bg-[#15803D]/15 text-[#15803D]'
+                                    : `${surfaceSubtle} ${mutedText}`
+                                }`}
+                              >
+                                {mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
 
                     {/* Downloads */}
@@ -3036,6 +3899,249 @@ export function DevicePreview() {
                   );
                 })}
               </nav>
+
+              {/* Artist Discography Picker Sheet */}
+              {selectedArtist && (() => {
+                const artistReleases = SAMPLE_CATALOG_RELEASES.filter((r) => r.artistId === selectedArtist.id);
+                const availableTypes: ReleaseType[] = (['ALBUM', 'EP', 'SINGLE'] as ReleaseType[]).filter((t) =>
+                  artistReleases.some((r) => r.type === t)
+                );
+                const currentType: ReleaseType = availableTypes.includes(discographyType)
+                  ? discographyType
+                  : availableTypes[0] || 'ALBUM';
+                const visibleReleases = artistReleases.filter((r) => r.type === currentType);
+                const allTracksInArtist = artistReleases.flatMap((r) => r.tracks);
+                const selectedTracks = allTracksInArtist.filter((t) => selectedCatalogTrackIds.includes(t.id));
+                const extPreview = discographyFormat === 'm4a' ? 'm4a' : 'mp3';
+                const sampleAlbum = visibleReleases[0]?.title || 'Album';
+                return (
+                  <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/65 backdrop-blur-[2px]">
+                    <div className={`flex max-h-[86%] flex-col rounded-t-3xl border-t ${borderCol} ${surface}`}>
+                      <div className="flex items-center gap-3 p-4 pb-2">
+                        <img
+                          src={selectedArtist.artworkUrl}
+                          alt=""
+                          className="h-14 w-14 shrink-0 rounded-full object-cover ring-1 ring-white/15"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <h2 className="truncate font-display text-lg font-bold">{selectedArtist.name}</h2>
+                          <p className={`text-[10.5px] ${mutedText}`}>
+                            {artistReleases.length} releases · Tap to expand &amp; select
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedArtist(null)}
+                          className="p-1.5 cursor-pointer"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      <div className="px-4 pb-2">
+                        <div className={`flex items-center gap-1.5 rounded-lg ${surfaceSubtle} px-2.5 py-1.5 text-[9.5px] font-mono ${mutedText}`}>
+                          <Folder className={`h-3 w-3 shrink-0 ${accentText}`} />
+                          <span className="truncate">
+                            Downloads/TeleTube/{sanitizeFolderName(selectedArtist.name)}/{sanitizeFolderName(sampleAlbum)}/01 - Title.{extPreview}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 px-4 pb-2">
+                        {([
+                          { id: 'mp3_320', label: 'MP3 320' },
+                          { id: 'm4a', label: 'M4A' },
+                          { id: 'mp3_192', label: 'MP3 192' },
+                        ] as const).map((fmt) => (
+                          <button
+                            key={fmt.id}
+                            type="button"
+                            onClick={() => setDiscographyFormat(fmt.id)}
+                            className={`rounded-full px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                              discographyFormat === fmt.id
+                                ? `${accentBg} text-black`
+                                : `border ${borderCol} ${mutedText}`
+                            }`}
+                          >
+                            {fmt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex gap-1.5 px-4 pb-2.5">
+                        {availableTypes.map((type) => (
+                          <button
+                            key={type}
+                            type="button"
+                            onClick={() => setDiscographyType(type)}
+                            className={`flex-1 rounded-xl py-1.5 text-[11px] font-semibold cursor-pointer ${
+                              currentType === type
+                                ? 'bg-white text-black'
+                                : `border ${borderCol} ${mutedText}`
+                            }`}
+                          >
+                            {type === 'ALBUM' ? 'Albums' : type === 'EP' ? 'EPs' : 'Singles'}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="studio-scroll flex-1 overflow-y-auto px-4 pb-3 space-y-2">
+                        {visibleReleases.map((rel) => {
+                          const isExpanded = expandedReleaseId === rel.id;
+                          const allChecked = rel.tracks.every((t) => selectedCatalogTrackIds.includes(t.id));
+                          return (
+                            <div key={rel.id} className={`rounded-2xl border ${borderCol} ${surfaceSubtle} overflow-hidden`}>
+                              <div className="flex items-center gap-2.5 p-2.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedReleaseId((cur) => (cur === rel.id ? null : rel.id))
+                                  }
+                                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                                >
+                                  <img
+                                    src={rel.artworkUrl}
+                                    alt=""
+                                    className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-xs font-semibold">{rel.title}</p>
+                                    <p className={`truncate text-[10px] tabular-nums ${mutedText}`}>
+                                      {rel.releaseYear} · {rel.tracks.length} track{rel.tracks.length === 1 ? '' : 's'}
+                                    </p>
+                                  </div>
+                                  {isExpanded ? (
+                                    <ChevronDown className={`h-4 w-4 ${mutedText}`} />
+                                  ) : (
+                                    <ChevronRight className={`h-4 w-4 ${mutedText}`} />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    enqueueDiscographyTracks(selectedArtist.name, rel.title, rel.releaseYear, rel.tracks)
+                                  }
+                                  className={`rounded-lg p-1.5 cursor-pointer ${accentText}`}
+                                  title="Download album"
+                                >
+                                  <Download className="h-4 w-4" />
+                                </button>
+                              </div>
+
+                              {isExpanded && (
+                                <div className={`border-t ${borderCol} px-2.5 py-2 space-y-1`}>
+                                  <div className="flex items-center justify-between pb-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const ids = rel.tracks.map((t) => t.id);
+                                        setSelectedCatalogTrackIds((prev) =>
+                                          allChecked
+                                            ? prev.filter((id) => !ids.includes(id))
+                                            : Array.from(new Set([...prev, ...ids]))
+                                        );
+                                      }}
+                                      className={`text-[10px] font-semibold cursor-pointer ${accentText}`}
+                                    >
+                                      {allChecked ? 'Unselect album' : 'Select all tracks'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        enqueueDiscographyTracks(
+                                          selectedArtist.name,
+                                          rel.title,
+                                          rel.releaseYear,
+                                          rel.tracks
+                                        )
+                                      }
+                                      className={`text-[10px] font-semibold cursor-pointer ${mutedText}`}
+                                    >
+                                      Download album
+                                    </button>
+                                  </div>
+                                  {rel.tracks.map((track) => {
+                                    const checked = selectedCatalogTrackIds.includes(track.id);
+                                    return (
+                                      <button
+                                        key={track.id}
+                                        type="button"
+                                        onClick={() =>
+                                          setSelectedCatalogTrackIds((prev) =>
+                                            prev.includes(track.id)
+                                              ? prev.filter((id) => id !== track.id)
+                                              : [...prev, track.id]
+                                          )
+                                        }
+                                        className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left hover:bg-white/5 cursor-pointer"
+                                      >
+                                        {checked ? (
+                                          <CheckSquare className={`h-3.5 w-3.5 shrink-0 ${accentText}`} />
+                                        ) : (
+                                          <Square className={`h-3.5 w-3.5 shrink-0 ${mutedText}`} />
+                                        )}
+                                        <span className={`w-5 text-[10px] tabular-nums ${mutedText}`}>
+                                          {String(track.trackNumber).padStart(2, '0')}
+                                        </span>
+                                        <span className="flex-1 truncate text-[11.5px]">{track.title}</span>
+                                        <span className={`text-[10px] tabular-nums ${mutedText}`}>
+                                          {formatDuration(track.durationSeconds)}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className={`border-t ${borderCol} p-3.5`}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (selectedTracks.length > 0) {
+                              const targetReleases = artistReleases.filter((r) =>
+                                r.tracks.some((t) => selectedCatalogTrackIds.includes(t.id))
+                              );
+                              targetReleases.forEach((rel) => {
+                                const relTracks = rel.tracks.filter((t) =>
+                                  selectedCatalogTrackIds.includes(t.id)
+                                );
+                                enqueueDiscographyTracks(
+                                  selectedArtist.name,
+                                  rel.title,
+                                  rel.releaseYear,
+                                  relTracks
+                                );
+                              });
+                            } else if (visibleReleases[0]) {
+                              const target =
+                                visibleReleases.find((r) => r.id === expandedReleaseId) || visibleReleases[0];
+                              enqueueDiscographyTracks(
+                                selectedArtist.name,
+                                target.title,
+                                target.releaseYear,
+                                target.tracks
+                              );
+                            }
+                          }}
+                          className={`flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                        >
+                          <Download className="h-4 w-4" />
+                          {selectedTracks.length > 0
+                            ? `Download ${selectedTracks.length} Selected`
+                            : `Download ${
+                                (visibleReleases.find((r) => r.id === expandedReleaseId) || visibleReleases[0])
+                                  ?.title || 'Album'
+                              }`}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Preview & File Selection Sheet (full scrollable playlists + all folders/playlists!) */}
               {previewTarget && (

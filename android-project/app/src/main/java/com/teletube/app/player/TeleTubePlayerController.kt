@@ -9,17 +9,19 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.teletube.app.data.TeleTubePreferences
+import com.teletube.app.model.AudioEqPreset
 import com.teletube.app.model.LibraryEntry
 import com.teletube.app.model.PlaybackUiState
 import com.teletube.app.model.RepeatModeState
+import com.teletube.app.storage.PlaybackCacheManager
 import com.teletube.app.ui.theme.accentColorHexForKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,66 +36,85 @@ import java.io.File
  * - Local files & Scoped Storage content:// URIs (Downloads/TeleTube)
  * - Direct online preview streams (YouTube HTTP streams before downloading)
  * - Telegram MP3/video streaming via TdLibStreamDataSource (partial-byte seeking, zero wait)
- * - Artwork metadata, accent tinting, fullscreen video & Picture-in-Picture flags
- * - Full queue management including long-press drag-and-drop reordering
+ * - Artwork metadata, accent tinting, synced lyrics, 5-band EQ + bass boost
+ * - Smart Play Next queue, Auto Radio mode, fullscreen video & Picture-in-Picture flags
+ * - Shared ExoPlayer instance wired to TeleTubePlaybackService for lock-screen & Bluetooth controls
  */
 @OptIn(UnstableApi::class)
 class TeleTubePlayerController(context: Context) {
 
     private val appContext = context.applicationContext
+    private val prefs = TeleTubePreferences(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val audioEffects = AudioEffectsManager()
 
-    private val fastLoadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(
-            /* minBufferMs = */ 10_000,
-            /* maxBufferMs = */ 30_000,
-            /* bufferForPlaybackMs = */ 1_000,
-            /* bufferForPlaybackAfterRebufferMs = */ 2_000
+    val player: ExoPlayer = TeleTubePlayerHolder.getOrCreate(appContext)
+
+    private val initialEqEnabled = prefs.getEqEnabled()
+    private val initialEqPreset = prefs.getEqPreset()
+    private val initialEqBands = prefs.getEqBands()
+    private val initialBassBoost = prefs.getBassBoost()
+    private val initialAutoRadio = prefs.getAutoRadioEnabled()
+
+    private val _state = MutableStateFlow(
+        PlaybackUiState(
+            autoRadioEnabled = initialAutoRadio,
+            eqEnabled = initialEqEnabled,
+            eqPreset = initialEqPreset,
+            eqBands = initialEqBands,
+            bassBoost = initialBassBoost
         )
-        .build()
-
-    val player: ExoPlayer = ExoPlayer.Builder(appContext)
-        .setLoadControl(fastLoadControl)
-        .setMediaSourceFactory(
-            DefaultMediaSourceFactory { TeleTubeRoutingDataSource(appContext) }
-        )
-        .build()
-
-    private val _state = MutableStateFlow(PlaybackUiState())
+    )
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
     private var mediaController: MediaController? = null
+    private var lyricsJob: Job? = null
+    private var libraryPool: List<LibraryEntry.MediaFile> = emptyList()
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isPlaying = isPlaying) }
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            audioEffects.attachToSession(audioSessionId)
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            _state.update {
+                it.copy(
+                    isBuffering = playbackState == Player.STATE_BUFFERING,
+                    durationMs = player.duration.coerceAtLeast(0L)
+                )
+            }
+            if (playbackState == Player.STATE_ENDED) {
+                handleTrackEnded()
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    isBuffering = false,
+                    errorMessage = error.localizedMessage ?: "Unable to play this media."
+                )
+            }
+        }
+    }
 
     init {
-        player.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _state.update { it.copy(isPlaying = isPlaying) }
-            }
+        audioEffects.applySettings(initialEqEnabled, initialEqBands, initialBassBoost)
+        if (player.audioSessionId > 0) {
+            audioEffects.attachToSession(player.audioSessionId)
+        }
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                _state.update {
-                    it.copy(
-                        isBuffering = playbackState == Player.STATE_BUFFERING,
-                        durationMs = player.duration.coerceAtLeast(0L)
-                    )
-                }
-                if (playbackState == Player.STATE_ENDED) {
-                    handleTrackEnded()
-                }
-            }
+        TeleTubePlayerHolder.onSkipNext = { skipNext() }
+        TeleTubePlayerHolder.onSkipPrevious = { skipPrevious() }
 
-            override fun onPlayerError(error: PlaybackException) {
-                _state.update {
-                    it.copy(
-                        isPlaying = false,
-                        isBuffering = false,
-                        errorMessage = error.localizedMessage ?: "Unable to play this media."
-                    )
-                }
-            }
-        })
+        player.addListener(playerListener)
 
-        // Connect to background MediaSessionService for lock-screen & notification controls
+        // Connect to background MediaSessionService for lock-screen & Bluetooth controls
         runCatching {
             val token = SessionToken(appContext, ComponentName(appContext, TeleTubePlaybackService::class.java))
             val future = MediaController.Builder(appContext, token).buildAsync()
@@ -119,9 +140,13 @@ class TeleTubePlayerController(context: Context) {
                         )
                     }
                 }
-                delay(300L)
+                delay(250L)
             }
         }
+    }
+
+    fun updateLibraryPool(items: List<LibraryEntry.MediaFile>) {
+        libraryPool = items
     }
 
     fun playItem(
@@ -147,6 +172,7 @@ class TeleTubePlayerController(context: Context) {
         val streamingCloud = uri.scheme == TdLibStreamDataSource.SCHEME || isOnlinePreview
         val cleanTitle = item.name.substringBeforeLast('.')
         val accentHex = accentColorHexForKey(cleanTitle)
+        val trackChanged = _state.value.currentItem?.id != item.id
 
         _state.update {
             it.copy(
@@ -158,8 +184,22 @@ class TeleTubePlayerController(context: Context) {
                 artworkUrl = item.thumbnailUrl,
                 accentColorHex = accentHex,
                 isFullscreenVideo = if (!item.isVideo) false else it.isFullscreenVideo,
+                lyrics = if (trackChanged) null else it.lyrics,
+                lyricsLoading = if (trackChanged) false else it.lyricsLoading,
                 errorMessage = null,
                 positionMs = 0L
+            )
+        }
+
+        if (streamingCloud) {
+            val protected = buildSet {
+                item.file?.absolutePath?.let(::add)
+                item.telegramRecord?.cachedLocalPath?.let(::add)
+            }
+            PlaybackCacheManager.enforceLimitAsync(
+                context = appContext,
+                limitMb = prefs.getPlaybackCacheLimitMb(),
+                protectedPaths = protected
             )
         }
 
@@ -188,6 +228,40 @@ class TeleTubePlayerController(context: Context) {
         player.setMediaItem(mediaItem)
         player.prepare()
         player.play()
+
+        if (trackChanged && !item.isVideo) {
+            loadLyricsForCurrent()
+        } else if (trackChanged) {
+            lyricsJob?.cancel()
+        }
+    }
+
+    fun loadLyricsForCurrent() {
+        val item = _state.value.currentItem ?: return
+        lyricsJob?.cancel()
+        _state.update { it.copy(lyricsLoading = true, lyrics = null) }
+        lyricsJob = scope.launch {
+            val loaded = runCatching { LyricsRepository.loadLyrics(appContext, item) }.getOrNull()
+            if (_state.value.currentItem?.id == item.id) {
+                _state.update { it.copy(lyrics = loaded, lyricsLoading = false) }
+            }
+        }
+    }
+
+    fun playNext(item: LibraryEntry.MediaFile) {
+        _state.update { cur ->
+            if (cur.currentItem?.id == item.id) return@update cur
+            val mutable = cur.queue.toMutableList()
+            val existingIdx = mutable.indexOfFirst { it.id == item.id }
+            var currentIdx = cur.currentIndex
+            if (existingIdx >= 0) {
+                mutable.removeAt(existingIdx)
+                if (existingIdx < currentIdx) currentIdx -= 1
+            }
+            val insertAt = (currentIdx + 1).coerceIn(0, mutable.size)
+            mutable.add(insertAt, item)
+            cur.copy(queue = mutable, currentIndex = currentIdx)
+        }
     }
 
     fun addToQueue(item: LibraryEntry.MediaFile) {
@@ -245,11 +319,16 @@ class TeleTubePlayerController(context: Context) {
     fun skipNext() {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
-        val nextIndex = if (cur.shuffleEnabled && cur.queue.size > 1) {
-            cur.queue.indices.filter { it != cur.currentIndex }.random()
-        } else {
-            (cur.currentIndex + 1) % cur.queue.size
+        if (cur.shuffleEnabled && cur.queue.size > 1) {
+            val nextIndex = cur.queue.indices.filter { it != cur.currentIndex }.random()
+            playItem(cur.queue[nextIndex], cur.queue)
+            return
         }
+        val atEnd = cur.currentIndex >= cur.queue.lastIndex
+        if (atEnd && cur.repeatMode == RepeatModeState.OFF && cur.autoRadioEnabled) {
+            if (playNextRadioRecommendation(cur)) return
+        }
+        val nextIndex = (cur.currentIndex + 1) % cur.queue.size
         playItem(cur.queue[nextIndex], cur.queue)
     }
 
@@ -266,6 +345,12 @@ class TeleTubePlayerController(context: Context) {
 
     fun toggleShuffle() {
         _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+    }
+
+    fun toggleAutoRadio() {
+        val next = !_state.value.autoRadioEnabled
+        prefs.setAutoRadioEnabled(next)
+        _state.update { it.copy(autoRadioEnabled = next) }
     }
 
     fun cycleRepeatMode() {
@@ -297,6 +382,57 @@ class TeleTubePlayerController(context: Context) {
         }
     }
 
+    // --- Equalizer & Bass Boost ---
+
+    fun setEqEnabled(enabled: Boolean) {
+        prefs.setEqEnabled(enabled)
+        _state.update { cur ->
+            audioEffects.applySettings(enabled, cur.eqBands, cur.bassBoost)
+            cur.copy(eqEnabled = enabled)
+        }
+    }
+
+    fun setEqPreset(preset: AudioEqPreset) {
+        val nextBands = if (preset == AudioEqPreset.CUSTOM) _state.value.eqBands else preset.bands
+        val nextBass = if (preset == AudioEqPreset.CUSTOM) _state.value.bassBoost else preset.bassBoost
+        prefs.setEqPreset(preset)
+        prefs.setEqBands(nextBands)
+        prefs.setBassBoost(nextBass)
+        _state.update { cur ->
+            val enableEq = if (preset != AudioEqPreset.FLAT) true else cur.eqEnabled
+            if (enableEq != cur.eqEnabled) prefs.setEqEnabled(enableEq)
+            audioEffects.applySettings(enableEq, nextBands, nextBass)
+            cur.copy(eqEnabled = enableEq, eqPreset = preset, eqBands = nextBands, bassBoost = nextBass)
+        }
+    }
+
+    fun setEqBand(index: Int, value: Float) {
+        if (index !in 0..4) return
+        val clamped = value.coerceIn(-1f, 1f)
+        _state.update { cur ->
+            val nextBands = cur.eqBands.toMutableList().apply {
+                while (size < 5) add(0f)
+                this[index] = clamped
+            }
+            prefs.setEqPreset(AudioEqPreset.CUSTOM)
+            prefs.setEqBands(nextBands)
+            if (!cur.eqEnabled) prefs.setEqEnabled(true)
+            audioEffects.applySettings(true, nextBands, cur.bassBoost)
+            cur.copy(eqEnabled = true, eqPreset = AudioEqPreset.CUSTOM, eqBands = nextBands)
+        }
+    }
+
+    fun setBassBoost(amount: Float) {
+        val clamped = amount.coerceIn(0f, 1f)
+        prefs.setBassBoost(clamped)
+        _state.update { cur ->
+            val enableEq = if (clamped > 0.02f) true else cur.eqEnabled
+            if (enableEq != cur.eqEnabled) prefs.setEqEnabled(enableEq)
+            audioEffects.applySettings(enableEq, cur.eqBands, clamped)
+            cur.copy(eqEnabled = enableEq, bassBoost = clamped)
+        }
+    }
+
     fun updateItemAfterRename(oldId: String, updated: LibraryEntry.MediaFile) {
         _state.update { cur ->
             val newQueue = cur.queue.map { if (it.id == oldId) updated else it }
@@ -310,7 +446,17 @@ class TeleTubePlayerController(context: Context) {
             val newQueue = cur.queue.filterNot { it.id == itemId }
             if (cur.currentItem?.id == itemId) {
                 player.stop()
-                cur.copy(currentItem = null, queue = newQueue, currentIndex = -1, isPlaying = false, positionMs = 0L, durationMs = 0L)
+                lyricsJob?.cancel()
+                cur.copy(
+                    currentItem = null,
+                    queue = newQueue,
+                    currentIndex = -1,
+                    isPlaying = false,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    lyrics = null,
+                    lyricsLoading = false
+                )
             } else {
                 val newIdx = cur.currentItem?.let { c -> newQueue.indexOfFirst { it.id == c.id } } ?: -1
                 cur.copy(queue = newQueue, currentIndex = newIdx)
@@ -330,6 +476,32 @@ class TeleTubePlayerController(context: Context) {
         _state.update { it.copy(errorMessage = null) }
     }
 
+    private fun pickRadioCandidate(cur: PlaybackUiState): LibraryEntry.MediaFile? {
+        val current = cur.currentItem ?: return null
+        val inQueueIds = cur.queue.map { it.id }.toSet()
+        val unplayed = libraryPool.filter { it.id !in inQueueIds && it.id != current.id }
+        val candidates = if (unplayed.isNotEmpty()) unplayed else libraryPool.filter { it.id != current.id }
+        if (candidates.isEmpty()) return null
+
+        return candidates.maxByOrNull { cand ->
+            var score = 0
+            if (cand.isVideo == current.isVideo) score += 20
+            if (!current.albumName.isNullOrBlank() && cand.albumName.equals(current.albumName, true)) score += 35
+            if (!current.sourceChannelTitle.isNullOrBlank() && cand.sourceChannelTitle.equals(current.sourceChannelTitle, true)) score += 25
+            if (cand.folderId != null && cand.folderId == current.folderId) score += 15
+            if (cand.extension.equals(current.extension, true)) score += 8
+            if (cand.tags.isNotEmpty() && cand.tags.any { t -> current.tags.contains(t) }) score += 18
+            score
+        }
+    }
+
+    private fun playNextRadioRecommendation(cur: PlaybackUiState): Boolean {
+        val candidate = pickRadioCandidate(cur) ?: return false
+        val updatedQueue = if (cur.queue.any { it.id == candidate.id }) cur.queue else cur.queue + candidate
+        playItem(candidate, updatedQueue)
+        return true
+    }
+
     private fun handleTrackEnded() {
         val cur = _state.value
         when (cur.repeatMode) {
@@ -341,13 +513,19 @@ class TeleTubePlayerController(context: Context) {
             RepeatModeState.OFF -> {
                 if (cur.currentIndex in 0 until cur.queue.lastIndex) {
                     skipNext()
+                } else if (cur.autoRadioEnabled) {
+                    playNextRadioRecommendation(cur)
                 }
             }
         }
     }
 
     fun release() {
+        lyricsJob?.cancel()
+        audioEffects.release()
+        player.removeListener(playerListener)
+        TeleTubePlayerHolder.onSkipNext = null
+        TeleTubePlayerHolder.onSkipPrevious = null
         mediaController?.release()
-        player.release()
     }
 }

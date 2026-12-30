@@ -52,10 +52,26 @@ object MediaStorage {
 
     fun sanitizeFolderName(raw: String): String =
         raw.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .replace(Regex("\\.{2,}"), "_")
             .replace(Regex("\\s+"), " ")
             .trim()
+            .trim('.')
             .take(64)
-            .ifBlank { "Playlist" }
+            .ifBlank { "Collection" }
+
+    /**
+     * Sanitizes a potentially nested relative subfolder path such as "Artist Name/Album Title"
+     * while strictly preventing path traversal or invalid Android filename characters.
+     */
+    fun sanitizeRelativeSubpath(raw: String): String {
+        val segments = raw.replace('\\', '/')
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it != "." && it != ".." }
+            .take(3)
+            .map { sanitizeFolderName(it) }
+        return segments.joinToString("/")
+    }
 
     fun exportStagingFiles(
         context: Context,
@@ -66,7 +82,9 @@ object MediaStorage {
             .filter { it.isFile && it.extension.lowercase() in SUPPORTED_EXTENSIONS }
             .toList()
 
-        val cleanSubfolder = subfolderName?.takeIf { it.isNotBlank() }?.let { sanitizeFolderName(it) }
+        val cleanSubfolder = subfolderName?.takeIf { it.isNotBlank() }
+            ?.let { sanitizeRelativeSubpath(it) }
+            ?.takeIf { it.isNotBlank() }
         val exported = mutableListOf<ExportedMedia>()
         val resolver = context.contentResolver
         val existingNames = queryExistingTeleTubeNames(context, cleanSubfolder).toMutableSet()
@@ -98,7 +116,7 @@ object MediaStorage {
                 if (uri != null) {
                     runCatching {
                         resolver.openOutputStream(uri)?.use { out ->
-                            source.inputStream().use { inp -> inp.copyTo(out) }
+                            source.inputStream().use { inp -> inp.copyTo(out, bufferSize = 256 * 1024) }
                         } ?: error("Unable to open MediaStore output stream.")
                         values.clear()
                         values.put(MediaStore.Downloads.IS_PENDING, 0)
@@ -445,17 +463,33 @@ object MediaStorage {
     }
 
     fun deleteLocalCopy(context: Context, uriString: String?, filePath: String?): Boolean {
+        var realDeleted = false
+        val isStagingTemp = filePath?.contains("UploadStaging") == true
+
+        if (!uriString.isNullOrBlank()) {
+            val uriDeleted = runCatching {
+                val uri = Uri.parse(uriString)
+                when (uri.scheme) {
+                    "content" -> context.contentResolver.delete(uri, null, null) > 0
+                    "file" -> uri.path?.let { File(it) }?.let { f -> !f.exists() || f.delete() } ?: false
+                    else -> false
+                }
+            }.getOrDefault(false)
+            if (uriDeleted) realDeleted = true
+        }
+
         if (!filePath.isNullOrBlank()) {
             val f = File(filePath)
-            if (f.exists()) return f.delete()
+            if (f.exists()) {
+                val removed = runCatching { f.delete() }.getOrDefault(false)
+                if (removed && !isStagingTemp) realDeleted = true
+            } else if (!isStagingTemp && uriString.isNullOrBlank()) {
+                // Already gone from disk
+                realDeleted = true
+            }
         }
-        if (!uriString.isNullOrBlank()) {
-            return runCatching {
-                val uri = Uri.parse(uriString)
-                context.contentResolver.delete(uri, null, null) > 0
-            }.getOrDefault(false)
-        }
-        return false
+
+        return realDeleted
     }
 
     fun openFile(context: Context, uriString: String?, mimeType: String?, filePath: String? = null): Boolean {

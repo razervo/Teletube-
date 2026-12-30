@@ -126,12 +126,69 @@ enum class SearchTab(val label: String) {
 enum class UnifiedSearchFilter(val label: String) {
     ALL("All"),
     TOP_MATCH("Top Match"),
+    ARTISTS("Artists"),
+    ALBUMS("Albums"),
+    TRACKS("Tracks"),
     AUDIO("Audio"),
     VIDEO("Video"),
     TELEGRAM("Telegram"),
     YOUTUBE("YouTube"),
     LIBRARY("Library")
 }
+
+enum class CatalogSource(val label: String) {
+    DEEZER("Catalog"),
+    ITUNES("Catalog")
+}
+
+enum class ReleaseType(val label: String) {
+    ALBUM("Albums"),
+    EP("EPs"),
+    SINGLE("Singles")
+}
+
+data class CatalogArtist(
+    val id: String,
+    val source: CatalogSource,
+    val name: String,
+    val artworkUrl: String? = null,
+    val fanCount: Long = 0L,
+    val albumCount: Int = 0
+)
+
+data class CatalogTrack(
+    val id: String,
+    val source: CatalogSource,
+    val trackNumber: Int,
+    val discNumber: Int = 1,
+    val title: String,
+    val artist: String,
+    val albumTitle: String,
+    val releaseYear: String? = null,
+    val durationSeconds: Long = 0L,
+    val artworkUrl: String? = null,
+    val explicit: Boolean = false
+)
+
+data class CatalogRelease(
+    val id: String,
+    val source: CatalogSource,
+    val artistId: String,
+    val artistName: String,
+    val title: String,
+    val type: ReleaseType,
+    val releaseYear: String? = null,
+    val artworkUrl: String? = null,
+    val trackCount: Int = 0,
+    val tracks: List<CatalogTrack> = emptyList()
+)
+
+data class CatalogSearchResult(
+    val artists: List<CatalogArtist> = emptyList(),
+    val albums: List<CatalogRelease> = emptyList(),
+    val tracks: List<CatalogTrack> = emptyList(),
+    val sourceLabel: String = ""
+)
 
 enum class DeleteScope {
     LOCAL,
@@ -283,10 +340,13 @@ data class SpotifyTrack(
     val artist: String,
     val album: String,
     val coverUrl: String? = null,
-    val durationMs: Long? = null
+    val durationMs: Long? = null,
+    val releaseYear: String? = null,
+    val trackNumber: Int? = null,
+    val discNumber: Int? = null
 ) {
     val searchQuery: String
-        get() = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ") + " audio"
+        get() = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ") + " official audio"
 
     val videoSearchQuery: String
         get() = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ")
@@ -306,6 +366,33 @@ sealed interface UnifiedSearchEntry {
     val score: Int
     val isVideo: Boolean
     val isAudio: Boolean
+
+    data class ArtistItem(
+        override val key: String,
+        override val score: Int,
+        val item: CatalogArtist
+    ) : UnifiedSearchEntry {
+        override val isVideo: Boolean get() = false
+        override val isAudio: Boolean get() = true
+    }
+
+    data class AlbumItem(
+        override val key: String,
+        override val score: Int,
+        val item: CatalogRelease
+    ) : UnifiedSearchEntry {
+        override val isVideo: Boolean get() = false
+        override val isAudio: Boolean get() = true
+    }
+
+    data class CatalogTrackItem(
+        override val key: String,
+        override val score: Int,
+        val item: CatalogTrack
+    ) : UnifiedSearchEntry {
+        override val isVideo: Boolean get() = false
+        override val isAudio: Boolean get() = true
+    }
 
     data class SavedItem(
         override val key: String,
@@ -367,6 +454,25 @@ enum class DownloadJobStatus(val label: String) {
     CANCELLED("Cancelled")
 }
 
+enum class TransferPhase(val label: String) {
+    QUEUED("Queued"),
+    MATCHING("Matching"),
+    CONNECTING("Connecting"),
+    TRANSFERRING("Transferring"),
+    COPYING("Saving"),
+    VERIFYING("Verifying"),
+    DONE("Done"),
+    FAILED("Failed")
+}
+
+data class TransferTelemetry(
+    val activeDownloadCount: Int = 0,
+    val activeUploadCount: Int = 0,
+    val downloadBytesPerSec: Long = 0L,
+    val uploadBytesPerSec: Long = 0L,
+    val autoBoostActive: Boolean = false
+)
+
 data class DownloadJob(
     val id: String,
     val source: DownloadJobSource,
@@ -378,7 +484,11 @@ data class DownloadJob(
     val targetFolderId: String? = null,
     val targetPlaylistId: String? = null,
     val subfolderName: String? = null,
+    val artistName: String? = null,
     val albumName: String? = null,
+    val releaseYear: String? = null,
+    val batchId: String? = null,
+    val batchTitle: String? = null,
     val playlistIndex: Int? = null,
     val playlistTotal: Int? = null,
     val telegramChatId: Long? = null,
@@ -393,6 +503,7 @@ data class DownloadJob(
     val thumbnailUrl: String? = null,
     val useAria2c: Boolean = true,
     val spotifyTrack: SpotifyTrack? = null,
+    val phase: TransferPhase = TransferPhase.QUEUED,
     val progressPercent: Float = 0f,
     val bytesDownloaded: Long = 0L,
     val totalBytes: Long = 0L,
@@ -489,6 +600,29 @@ enum class RepeatModeState(val label: String) {
     ONE("Repeat One")
 }
 
+enum class AudioEqPreset(val label: String, val bands: List<Float>, val bassBoost: Float) {
+    FLAT("Flat", listOf(0f, 0f, 0f, 0f, 0f), 0f),
+    BASS_BOOST("Bass", listOf(0.75f, 0.45f, 0f, 0.1f, 0.2f), 0.7f),
+    VOCAL("Vocal", listOf(-0.2f, 0.15f, 0.55f, 0.4f, 0.1f), 0.1f),
+    ROCK("Rock", listOf(0.5f, 0.2f, -0.15f, 0.35f, 0.55f), 0.35f),
+    ELECTRONIC("Electronic", listOf(0.65f, 0.3f, -0.1f, 0.45f, 0.65f), 0.6f),
+    ACOUSTIC("Acoustic", listOf(0.3f, 0.2f, 0.15f, 0.3f, 0.35f), 0.15f),
+    LATE_NIGHT("Late Night", listOf(0.25f, 0.15f, 0.05f, -0.15f, -0.25f), 0.2f),
+    CUSTOM("Custom", listOf(0f, 0f, 0f, 0f, 0f), 0f)
+}
+
+data class LyricLine(
+    val timestampMs: Long,
+    val text: String
+)
+
+data class TrackLyrics(
+    val trackId: String,
+    val isSynced: Boolean,
+    val source: String,
+    val lines: List<LyricLine>
+)
+
 data class PlaybackUiState(
     val currentItem: LibraryEntry.MediaFile? = null,
     val queue: List<LibraryEntry.MediaFile> = emptyList(),
@@ -504,6 +638,13 @@ data class PlaybackUiState(
     val sleepTimerEndsAtMs: Long? = null,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
+    val autoRadioEnabled: Boolean = true,
+    val eqEnabled: Boolean = false,
+    val eqPreset: AudioEqPreset = AudioEqPreset.FLAT,
+    val eqBands: List<Float> = AudioEqPreset.FLAT.bands,
+    val bassBoost: Float = 0f,
+    val lyrics: TrackLyrics? = null,
+    val lyricsLoading: Boolean = false,
     val streamingFromCloud: Boolean = false,
     val artworkUrl: String? = null,
     val accentColorHex: Long = 0xFF1E3A5F,

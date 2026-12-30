@@ -1,6 +1,10 @@
 package com.teletube.app.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +22,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -47,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,8 +62,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.teletube.app.model.DeleteScope
 import com.teletube.app.model.DownloadJob
+import com.teletube.app.model.DownloadJobSource
 import com.teletube.app.model.DownloadJobStatus
 import com.teletube.app.model.LibraryEntry
+import com.teletube.app.model.TransferPhase
+import com.teletube.app.model.TransferTelemetry
 import com.teletube.app.ui.components.ArtworkThumb
 import com.teletube.app.ui.components.DeleteMediaDialog
 import com.teletube.app.ui.components.formatEtaSec
@@ -65,11 +76,13 @@ import com.teletube.app.ui.components.formatSpeedBps
 @Composable
 fun DownloadsScreen(
     jobs: List<DownloadJob>,
+    telemetry: TransferTelemetry,
     libraryItems: List<LibraryEntry.MediaFile>,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onCancel: (String) -> Unit,
     onRetry: (String) -> Unit,
+    onRetryAllFailed: () -> Unit,
     onRemove: (String) -> Unit,
     onDeleteItemWithScope: (LibraryEntry.MediaFile, DeleteScope) -> Unit,
     onClearCompleted: () -> Unit,
@@ -95,6 +108,7 @@ fun DownloadsScreen(
             it.status == DownloadJobStatus.FAILED ||
             it.status == DownloadJobStatus.CANCELLED
     }
+    val failedCount = historyJobs.count { it.status == DownloadJobStatus.FAILED }
 
     Column(
         modifier = Modifier
@@ -118,9 +132,11 @@ fun DownloadsScreen(
                     letterSpacing = (-0.5).sp
                 )
                 Text(
-                    text = "Saved to Downloads/TeleTube",
+                    text = "Saved to Downloads/TeleTube/Artist/Album",
                     style = MaterialTheme.typography.labelSmall,
-                    color = muted
+                    color = muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (historyJobs.isNotEmpty()) {
@@ -130,21 +146,43 @@ fun DownloadsScreen(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-
-        OutlinedButton(
-            onClick = onOpenFolder,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Open Downloads Folder", fontWeight = FontWeight.Medium)
+        // Real-Time Dual-Lane Transfer Strip
+        if (activeJobs.isNotEmpty() || telemetry.autoBoostActive) {
+            Spacer(Modifier.height(10.dp))
+            LiveTransferTelemetryStrip(telemetry = telemetry)
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onOpenFolder,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(7.dp))
+                Text("Open Folder", fontWeight = FontWeight.Medium, maxLines = 1)
+            }
+            if (failedCount > 0) {
+                OutlinedButton(
+                    onClick = onRetryAllFailed,
+                    modifier = Modifier.height(42.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Retry $failedCount", maxLines = 1)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
 
         if (jobs.isEmpty()) {
             Box(
@@ -160,14 +198,14 @@ fun DownloadsScreen(
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "No downloads yet",
+                        text = "No transfers yet",
                         style = MaterialTheme.typography.titleSmall,
                         color = onBg,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Live progress, speed, and direct storage file links will appear here.",
+                        text = "Parallel download & Telegram cloud upload lanes with live MB/s will appear here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = muted
                     )
@@ -179,13 +217,15 @@ fun DownloadsScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (activeJobs.isNotEmpty()) {
                 item {
+                    val dlActive = activeJobs.count { it.source != DownloadJobSource.TELEGRAM_UPLOAD }
+                    val upActive = activeJobs.count { it.source == DownloadJobSource.TELEGRAM_UPLOAD }
                     Text(
-                        text = "Active (${activeJobs.size})",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "Active (${activeJobs.size}) · $dlActive down · $upActive cloud up",
+                        style = MaterialTheme.typography.labelMedium.merge(TextStyle(fontFeatureSettings = "tnum")),
                         color = muted,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -257,6 +297,59 @@ fun DownloadsScreen(
 }
 
 @Composable
+private fun LiveTransferTelemetryStrip(telemetry: TransferTelemetry) {
+    val accent = MaterialTheme.colorScheme.secondary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val downloadTint = Color(0xFF10B981)
+    val tnum = MaterialTheme.typography.labelMedium.merge(TextStyle(fontFeatureSettings = "tnum"))
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.ArrowDownward, contentDescription = null, tint = downloadTint, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = formatSpeedBps(telemetry.downloadBytesPerSec).ifBlank { "0 KB/s" },
+                    style = tnum,
+                    color = onSurface,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.ArrowUpward, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = formatSpeedBps(telemetry.uploadBytesPerSec).ifBlank { "0 KB/s" },
+                    style = tnum,
+                    color = onSurface,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Bolt, contentDescription = null, tint = if (telemetry.autoBoostActive) accent else muted, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = if (telemetry.autoBoostActive) "Auto-Boost" else "Idle",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (telemetry.autoBoostActive) accent else muted,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
 private fun ActiveDownloadCard(
     job: DownloadJob,
     onPause: () -> Unit,
@@ -266,7 +359,37 @@ private fun ActiveDownloadCard(
     val surface = MaterialTheme.colorScheme.surface
     val onSurface = MaterialTheme.colorScheme.onSurface
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val accent = MaterialTheme.colorScheme.secondary
+    val isUpload = job.source == DownloadJobSource.TELEGRAM_UPLOAD
+    val downloadColor = Color(0xFF10B981)
+    val uploadColor = MaterialTheme.colorScheme.secondary
+    val verifyColor = Color(0xFFF59E0B)
+    val activeColor = when {
+        job.phase == TransferPhase.VERIFYING || job.phase == TransferPhase.COPYING -> verifyColor
+        isUpload -> uploadColor
+        else -> downloadColor
+    }
+
+    val badgeLabel = when {
+        job.status == DownloadJobStatus.PAUSED -> "PAUSED"
+        job.status == DownloadJobStatus.QUEUED -> if (isUpload) "UPLOAD QUEUED" else "QUEUED"
+        job.phase == TransferPhase.MATCHING -> "MATCHING"
+        job.phase == TransferPhase.COPYING -> "SAVING"
+        job.phase == TransferPhase.VERIFYING -> "VERIFYING"
+        isUpload -> "UPLOADING"
+        else -> "DOWNLOADING"
+    }
+
+    val targetProgress = (job.progressPercent / 100f).coerceIn(0f, 1f)
+    val smoothProgress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        label = "job_progress_${job.id}"
+    )
+
+    val breadcrumb = listOfNotNull(
+        job.artistName?.takeIf { it.isNotBlank() },
+        job.albumName?.takeIf { it.isNotBlank() }
+    ).joinToString(" / ")
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -284,6 +407,33 @@ private fun ActiveDownloadCard(
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(activeColor.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = badgeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
+                                color = if (job.status == DownloadJobStatus.PAUSED) muted else activeColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (breadcrumb.isNotBlank()) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = breadcrumb,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = job.title,
                         style = MaterialTheme.typography.bodyMedium,
@@ -293,7 +443,7 @@ private fun ActiveDownloadCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${job.source.label} · ${job.statusLine}",
+                        text = job.statusLine,
                         style = MaterialTheme.typography.labelSmall,
                         color = muted,
                         maxLines = 1,
@@ -301,39 +451,40 @@ private fun ActiveDownloadCard(
                     )
                 }
                 if (job.status == DownloadJobStatus.PAUSED) {
-                    IconButton(onClick = onResume) {
+                    IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Outlined.PlayArrow, "Resume", tint = onSurface)
                     }
                 } else {
-                    IconButton(onClick = onPause) {
+                    IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Outlined.Pause, "Pause", tint = onSurface)
                     }
                 }
-                IconButton(onClick = onCancel) {
+                IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Outlined.Close, "Cancel", tint = muted)
                 }
             }
 
             Spacer(Modifier.height(10.dp))
             val isConnecting = (job.status == DownloadJobStatus.RUNNING || job.status == DownloadJobStatus.VERIFYING) &&
-                job.progressPercent <= 0.5f && job.bytesDownloaded == 0L
+                job.progressPercent <= 0.5f && job.bytesDownloaded == 0L &&
+                job.phase in setOf(TransferPhase.CONNECTING, TransferPhase.MATCHING)
             if (isConnecting) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(6.dp)
                         .clip(RoundedCornerShape(3.dp)),
-                    color = accent,
+                    color = activeColor,
                     trackColor = onSurface.copy(alpha = 0.08f)
                 )
             } else {
                 LinearProgressIndicator(
-                    progress = { (job.progressPercent / 100f).coerceIn(0f, 1f) },
+                    progress = { smoothProgress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(6.dp)
                         .clip(RoundedCornerShape(3.dp)),
-                    color = if (job.status == DownloadJobStatus.PAUSED) muted else accent,
+                    color = if (job.status == DownloadJobStatus.PAUSED) muted else activeColor,
                     trackColor = onSurface.copy(alpha = 0.08f)
                 )
             }
@@ -342,7 +493,7 @@ private fun ActiveDownloadCard(
             val sizeText = when {
                 job.totalBytes > 0L -> "${formatFileBytes(job.bytesDownloaded)} / ${formatFileBytes(job.totalBytes)}"
                 job.bytesDownloaded > 0L -> formatFileBytes(job.bytesDownloaded)
-                isConnecting -> "Connecting…"
+                isConnecting -> if (job.phase == TransferPhase.MATCHING) "Finding best audio…" else "Connecting…"
                 else -> "${job.progressPercent.toInt()}%"
             }
             val speedText = formatSpeedBps(job.bytesPerSec)
@@ -352,14 +503,15 @@ private fun ActiveDownloadCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(metaLine, style = tnumStyle, color = muted)
+                Text(metaLine, style = tnumStyle, color = if (speedText.isNotBlank()) onSurface else muted)
                 Text(
-                    text = if (isConnecting) "—" else "${job.progressPercent.toInt()}%",
+                    text = if (isConnecting) "—" else "${(smoothProgress * 100f).toInt()}%",
                     style = tnumStyle,
-                    color = onSurface,
-                    fontWeight = FontWeight.SemiBold
+                    color = activeColor,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
@@ -415,15 +567,18 @@ private fun HistoryDownloadCard(
                     Text(
                         text = listOfNotNull(
                             job.status.label,
-                            job.totalBytes.takeIf { it > 0L }?.let { formatFileBytes(it) },
-                            job.source.label
+                            job.artistName,
+                            job.albumName,
+                            job.totalBytes.takeIf { it > 0L }?.let { formatFileBytes(it) }
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                         color = when {
                             isDone -> accent
                             isFailed -> MaterialTheme.colorScheme.error
                             else -> muted
-                        }
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (isFailed || job.status == DownloadJobStatus.CANCELLED) {

@@ -9,6 +9,8 @@ import com.teletube.app.model.DownloadJobSource
 import com.teletube.app.model.DownloadJobStatus
 import com.teletube.app.model.LocalRetentionPolicy
 import com.teletube.app.model.TelegramAuthState
+import com.teletube.app.model.TransferPhase
+import com.teletube.app.model.TransferTelemetry
 import com.teletube.app.storage.MediaStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,18 +25,24 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Shared in-process queue backing DownloadForegroundService and the dedicated Downloads tab:
- * - Persists completed, failed, and paused download history across app restarts.
- * - Tracks real byte progress, transfer speed (bytes/sec), and ETA.
- * - Captures real MediaStore content:// URIs and Downloads/TeleTube display paths for instant file links.
+ * Dual-lane high-speed transfer engine backing DownloadForegroundService and DownloadsScreen:
+ * - Separate parallel download lane (up to 4 Wi-Fi / 2 cellular) and Telegram upload lane
+ *   (up to 3 Wi-Fi / 2 cellular) so uploads never stall waiting behind downloads.
+ * - Immediate upload dispatch as soon as any track finishes saving.
+ * - Automatic priority boosting: lowers background streaming prefetch priority during bulk transfers.
+ * - Real-time ~100ms progress emission with responsive EMA MB/s and honest phase labels.
  */
 object DownloadQueueManager {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val runningJobs = ConcurrentHashMap<String, Job>()
+    private val runningDownloads = ConcurrentHashMap<String, Job>()
+    private val runningUploads = ConcurrentHashMap<String, Job>()
 
     private val _jobs = MutableStateFlow<List<DownloadJob>>(emptyList())
     val jobs: StateFlow<List<DownloadJob>> = _jobs.asStateFlow()
+
+    private val _telemetry = MutableStateFlow(TransferTelemetry())
+    val telemetry: StateFlow<TransferTelemetry> = _telemetry.asStateFlow()
 
     private val _events = MutableStateFlow<String?>(null)
     val lastEvent: StateFlow<String?> = _events.asStateFlow()
@@ -57,6 +65,7 @@ object DownloadQueueManager {
                 val saved = TeleTubePreferences(ctx).getDownloadHistory()
                 if (saved.isNotEmpty() && _jobs.value.isEmpty()) {
                     _jobs.value = saved
+                    refreshTelemetry()
                 }
             }
         }
@@ -69,6 +78,36 @@ object DownloadQueueManager {
             kotlinx.coroutines.delay(250L)
             TeleTubePreferences(ctx).saveDownloadHistory(_jobs.value)
         }
+    }
+
+    private fun refreshTelemetry() {
+        val current = _jobs.value
+        var dlCount = 0
+        var upCount = 0
+        var dlSpeed = 0L
+        var upSpeed = 0L
+
+        current.forEach { j ->
+            val isActive = j.status == DownloadJobStatus.RUNNING || j.status == DownloadJobStatus.VERIFYING
+            if (!isActive) return@forEach
+            if (j.source == DownloadJobSource.TELEGRAM_UPLOAD) {
+                upCount++
+                upSpeed += j.bytesPerSec.coerceAtLeast(0L)
+            } else {
+                dlCount++
+                dlSpeed += j.bytesPerSec.coerceAtLeast(0L)
+            }
+        }
+
+        val boost = (dlCount + upCount) > 0
+        TdLibManager.setBackgroundPrefetchPriority(boost)
+        _telemetry.value = TransferTelemetry(
+            activeDownloadCount = dlCount,
+            activeUploadCount = upCount,
+            downloadBytesPerSec = dlSpeed,
+            uploadBytesPerSec = upSpeed,
+            autoBoostActive = boost
+        )
     }
 
     fun updateItemRenameInHistory(oldFileName: String, newFileName: String, newDisplayPath: String) {
@@ -91,6 +130,7 @@ object DownloadQueueManager {
     fun enqueue(context: Context, job: DownloadJob) {
         ensureContext(context)
         _jobs.update { listOf(job) + it }
+        refreshTelemetry()
         persistHistory(context)
         DownloadForegroundService.startOrRefresh(context)
         pumpQueue(context)
@@ -99,7 +139,9 @@ object DownloadQueueManager {
     fun enqueueAll(context: Context, newJobs: List<DownloadJob>) {
         if (newJobs.isEmpty()) return
         ensureContext(context)
-        _jobs.update { newJobs + it }
+        // Preserve queue order so Track 01 starts before Track 02
+        _jobs.update { newJobs.reversed() + it }
+        refreshTelemetry()
         persistHistory(context)
         DownloadForegroundService.startOrRefresh(context)
         pumpQueue(context)
@@ -107,19 +149,32 @@ object DownloadQueueManager {
 
     fun pause(jobId: String) {
         val job = _jobs.value.firstOrNull { it.id == jobId } ?: return
-        runningJobs.remove(jobId)?.cancel()
+        runningDownloads.remove(jobId)?.cancel()
+        runningUploads.remove(jobId)?.cancel()
         when (job.source) {
             DownloadJobSource.YOUTUBE_LINK -> DownloadEngine.cancel(jobId)
             DownloadJobSource.TELEGRAM_MEDIA -> job.telegramFileId?.let { TdLibManager.cancelDownload(it) }
-            DownloadJobSource.TELEGRAM_UPLOAD -> Unit
+            DownloadJobSource.TELEGRAM_UPLOAD -> TdLibManager.cancelActiveUpload(jobId)
         }
-        updateJob(jobId, persist = true) { it.copy(status = DownloadJobStatus.PAUSED, bytesPerSec = 0L, statusLine = "Paused") }
+        updateJob(jobId, persist = true) {
+            it.copy(
+                status = DownloadJobStatus.PAUSED,
+                phase = TransferPhase.QUEUED,
+                bytesPerSec = 0L,
+                statusLine = "Paused"
+            )
+        }
     }
 
     fun resume(context: Context, jobId: String) {
         ensureContext(context)
         updateJob(jobId, persist = true) {
-            it.copy(status = DownloadJobStatus.QUEUED, statusLine = "Waiting in queue...", errorMessage = null)
+            it.copy(
+                status = DownloadJobStatus.QUEUED,
+                phase = TransferPhase.QUEUED,
+                statusLine = "Waiting in queue...",
+                errorMessage = null
+            )
         }
         DownloadForegroundService.startOrRefresh(context)
         pumpQueue(context)
@@ -127,13 +182,21 @@ object DownloadQueueManager {
 
     fun cancel(jobId: String) {
         val job = _jobs.value.firstOrNull { it.id == jobId } ?: return
-        runningJobs.remove(jobId)?.cancel()
+        runningDownloads.remove(jobId)?.cancel()
+        runningUploads.remove(jobId)?.cancel()
         when (job.source) {
             DownloadJobSource.YOUTUBE_LINK -> DownloadEngine.cancel(jobId)
             DownloadJobSource.TELEGRAM_MEDIA -> job.telegramFileId?.let { TdLibManager.cancelDownload(it) }
-            DownloadJobSource.TELEGRAM_UPLOAD -> Unit
+            DownloadJobSource.TELEGRAM_UPLOAD -> TdLibManager.cancelActiveUpload(jobId)
         }
-        updateJob(jobId, persist = true) { it.copy(status = DownloadJobStatus.CANCELLED, bytesPerSec = 0L, statusLine = "Cancelled") }
+        updateJob(jobId, persist = true) {
+            it.copy(
+                status = DownloadJobStatus.CANCELLED,
+                phase = TransferPhase.FAILED,
+                bytesPerSec = 0L,
+                statusLine = "Cancelled"
+            )
+        }
     }
 
     fun retry(context: Context, jobId: String) {
@@ -141,6 +204,7 @@ object DownloadQueueManager {
         updateJob(jobId, persist = true) {
             it.copy(
                 status = DownloadJobStatus.QUEUED,
+                phase = TransferPhase.QUEUED,
                 progressPercent = 0f,
                 bytesDownloaded = 0L,
                 bytesPerSec = 0L,
@@ -153,9 +217,39 @@ object DownloadQueueManager {
         pumpQueue(context)
     }
 
+    fun retryAllFailed(context: Context) {
+        ensureContext(context)
+        var changed = false
+        _jobs.update { list ->
+            list.map { job ->
+                if (job.status == DownloadJobStatus.FAILED) {
+                    changed = true
+                    job.copy(
+                        status = DownloadJobStatus.QUEUED,
+                        phase = TransferPhase.QUEUED,
+                        progressPercent = 0f,
+                        bytesDownloaded = 0L,
+                        bytesPerSec = 0L,
+                        etaSeconds = -1L,
+                        errorMessage = null,
+                        statusLine = "Queued for retry..."
+                    )
+                } else job
+            }
+        }
+        if (changed) {
+            refreshTelemetry()
+            persistHistory(context)
+            DownloadForegroundService.startOrRefresh(context)
+            pumpQueue(context)
+        }
+    }
+
     fun removeJob(jobId: String) {
-        runningJobs.remove(jobId)?.cancel()
+        runningDownloads.remove(jobId)?.cancel()
+        runningUploads.remove(jobId)?.cancel()
         _jobs.update { list -> list.filterNot { it.id == jobId } }
+        refreshTelemetry()
         persistHistory()
     }
 
@@ -168,6 +262,7 @@ object DownloadQueueManager {
                     it.status == DownloadJobStatus.PAUSED
             }
         }
+        refreshTelemetry()
         persistHistory()
     }
 
@@ -177,11 +272,13 @@ object DownloadQueueManager {
             it.status == DownloadJobStatus.VERIFYING
     }
 
+    @Synchronized
     private fun pumpQueue(context: Context) {
         val prefs = TeleTubePreferences(context)
-        val configuredMax = prefs.getMaxConcurrentDownloads()
+        val configuredMax = prefs.getMaxConcurrentDownloads().coerceIn(1, 4)
         val onWifi = isOnWifi(context)
-        val maxConcurrent = if (onWifi) configuredMax else configuredMax.coerceAtMost(2)
+        val maxDownloads = if (onWifi) configuredMax else configuredMax.coerceAtMost(2)
+        val maxUploads = if (onWifi) 3 else 2
 
         if (prefs.getWifiOnlyDownloads() && !onWifi) {
             _jobs.value
@@ -192,30 +289,55 @@ object DownloadQueueManager {
             return
         }
 
-        val activeCount = runningJobs.size
-        val slots = (maxConcurrent - activeCount).coerceAtLeast(0)
-        if (slots == 0) return
+        val queuedJobs = _jobs.value.filter { it.status == DownloadJobStatus.QUEUED }
 
-        val toStart = _jobs.value
-            .filter { it.status == DownloadJobStatus.QUEUED && !runningJobs.containsKey(it.id) }
-            .takeLast(slots)
-
-        toStart.forEach { job ->
-            val coroutine = scope.launch {
-                try {
-                    when (job.source) {
-                        DownloadJobSource.YOUTUBE_LINK -> executeYoutubeJob(context, prefs, job)
-                        DownloadJobSource.TELEGRAM_MEDIA -> executeTelegramDownloadJob(context, prefs, job)
-                        DownloadJobSource.TELEGRAM_UPLOAD -> executeTelegramUploadJob(context, prefs, job)
+        // Lane 1: Downloads (YouTube / Catalog / Telegram media)
+        val dlSlots = (maxDownloads - runningDownloads.size).coerceAtLeast(0)
+        if (dlSlots > 0) {
+            queuedJobs
+                .filter { it.source != DownloadJobSource.TELEGRAM_UPLOAD && !runningDownloads.containsKey(it.id) }
+                .takeLast(dlSlots)
+                .forEach { job ->
+                    val coroutine = scope.launch {
+                        try {
+                            when (job.source) {
+                                DownloadJobSource.YOUTUBE_LINK -> executeYoutubeJob(context, prefs, job)
+                                DownloadJobSource.TELEGRAM_MEDIA -> executeTelegramDownloadJob(context, prefs, job)
+                                DownloadJobSource.TELEGRAM_UPLOAD -> Unit
+                            }
+                        } finally {
+                            runningDownloads.remove(job.id)
+                            refreshTelemetry()
+                            DownloadForegroundService.startOrRefresh(context)
+                            pumpQueue(context)
+                        }
                     }
-                } finally {
-                    runningJobs.remove(job.id)
-                    DownloadForegroundService.startOrRefresh(context)
-                    pumpQueue(context)
+                    runningDownloads[job.id] = coroutine
                 }
-            }
-            runningJobs[job.id] = coroutine
         }
+
+        // Lane 2: Independent Telegram Cloud uploads (never stalled behind downloads!)
+        val upSlots = (maxUploads - runningUploads.size).coerceAtLeast(0)
+        if (upSlots > 0) {
+            queuedJobs
+                .filter { it.source == DownloadJobSource.TELEGRAM_UPLOAD && !runningUploads.containsKey(it.id) }
+                .takeLast(upSlots)
+                .forEach { job ->
+                    val coroutine = scope.launch {
+                        try {
+                            executeTelegramUploadJob(context, prefs, job)
+                        } finally {
+                            runningUploads.remove(job.id)
+                            refreshTelemetry()
+                            DownloadForegroundService.startOrRefresh(context)
+                            pumpQueue(context)
+                        }
+                    }
+                    runningUploads[job.id] = coroutine
+                }
+        }
+
+        refreshTelemetry()
     }
 
     private suspend fun executeYoutubeJob(
@@ -223,51 +345,128 @@ object DownloadQueueManager {
         prefs: TeleTubePreferences,
         job: DownloadJob
     ) {
-        updateJob(job.id) { it.copy(status = DownloadJobStatus.RUNNING, statusLine = "Connecting…") }
+        var resolvedTargetUrl: String? = null
+        val catalogTrack = job.spotifyTrack
+
+        // For catalog / album / discography tracks, check Telegram Cloud first, then pick exact duration-matched official YouTube audio
+        if (catalogTrack != null && (!job.urlOrRef.startsWith("http") || job.urlOrRef.contains("open.spotify.com", true))) {
+            updateJob(job.id) {
+                it.copy(
+                    status = DownloadJobStatus.RUNNING,
+                    phase = TransferPhase.MATCHING,
+                    statusLine = "Matching cleanest source…"
+                )
+            }
+            val targetDurationSec = catalogTrack.durationMs?.takeIf { it > 0L }?.let { it / 1000L }
+
+            if (!job.isVideo && TdLibManager.authState.value is TelegramAuthState.Ready) {
+                val tgHit = TdLibManager.findBestTelegramMatch(catalogTrack.artist, catalogTrack.title, targetDurationSec)
+                if (tgHit != null) {
+                    val numberPrefix = job.playlistIndex?.takeIf { it > 0 }?.let { idx ->
+                        val pad = if ((job.playlistTotal ?: 0) >= 100) 3 else 2
+                        "${idx.toString().padStart(pad, '0')} - "
+                    }.orEmpty()
+                    val safeTrackName = catalogTrack.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(100)
+                    val tgMappedJob = job.copy(
+                        source = DownloadJobSource.TELEGRAM_MEDIA,
+                        telegramChatId = tgHit.chatId,
+                        telegramMessageId = tgHit.messageId,
+                        telegramFileId = tgHit.fileId,
+                        fileName = "$numberPrefix$safeTrackName.${tgHit.extension.ifBlank { "mp3" }}",
+                        totalBytes = tgHit.sizeBytes,
+                        mimeType = tgHit.mimeType,
+                        statusLine = "Matched in Telegram · Connecting…"
+                    )
+                    executeTelegramDownloadJob(context, prefs, tgMappedJob)
+                    return
+                }
+            }
+
+            resolvedTargetUrl = DownloadEngine.resolveBestYoutubeMatch(catalogTrack, job.isVideo)
+                .getOrNull()?.url
+        }
+
+        updateJob(job.id) {
+            it.copy(
+                status = DownloadJobStatus.RUNNING,
+                phase = TransferPhase.CONNECTING,
+                statusLine = "Connecting…"
+            )
+        }
         val stagingDir = MediaStorage.createStagingDir(context)
         var lastPct = 0f
         var lastEta = -1L
         var lastBytes = 0L
         var lastTotal = job.totalBytes
         var lastSpeed = 0L
-        var lastPhase = "Connecting…"
+        var lastPhaseLine = "Connecting…"
+        var lastPhase = TransferPhase.CONNECTING
         var lastSampleTime = System.currentTimeMillis()
+        var lastSampleBytes = 0L
         try {
-            val request = DownloadEngine.buildJobRequest(job, stagingDir)
+            val request = DownloadEngine.buildJobRequest(job, stagingDir, overrideTargetUrl = resolvedTargetUrl)
             DownloadEngine.executeRequest(context, request, job.id) { progress, etaSeconds, line ->
-                val snap = DownloadEngine.parseProgressLine(line, progress.coerceAtLeast(lastPct), if (etaSeconds >= 0L) etaSeconds else lastEta)
+                val snap = DownloadEngine.parseProgressLine(
+                    line,
+                    progress.coerceAtLeast(lastPct),
+                    if (etaSeconds >= 0L) etaSeconds else lastEta
+                )
                 val now = System.currentTimeMillis()
                 if (snap != null) {
                     lastPct = snap.percent
                     if (snap.bytesDownloaded > 0L) lastBytes = snap.bytesDownloaded
                     if (snap.totalBytes > 0L) lastTotal = snap.totalBytes
                     if (snap.bytesPerSec > 0L) {
-                        lastSpeed = snap.bytesPerSec
-                    } else if (lastBytes > 0L && now - lastSampleTime >= 500L) {
+                        lastSpeed = if (lastSpeed == 0L) snap.bytesPerSec
+                        else ((lastSpeed * 55 + snap.bytesPerSec * 45) / 100)
                         lastSampleTime = now
+                        lastSampleBytes = lastBytes
+                    } else if (lastBytes > lastSampleBytes && now - lastSampleTime >= 180L) {
+                        val dt = (now - lastSampleTime).coerceAtLeast(1L)
+                        val instant = ((lastBytes - lastSampleBytes) * 1000L / dt).coerceAtLeast(0L)
+                        lastSpeed = if (lastSpeed == 0L) instant else ((lastSpeed * 55 + instant * 45) / 100)
+                        lastSampleTime = now
+                        lastSampleBytes = lastBytes
                     }
                     if (snap.etaSeconds >= 0L) lastEta = snap.etaSeconds
-                    lastPhase = snap.phaseLine
+                    lastPhaseLine = snap.phaseLine
+                    lastPhase = when {
+                        lastPhaseLine.startsWith("Converting") || lastPhaseLine.startsWith("Merging") || lastPhaseLine.startsWith("Tagging") -> TransferPhase.COPYING
+                        lastBytes > 0L || lastPct > 0.2f -> TransferPhase.TRANSFERRING
+                        else -> TransferPhase.CONNECTING
+                    }
                 } else if (progress > 0f) {
                     lastPct = progress.coerceIn(0f, 100f)
                     if (etaSeconds >= 0L) lastEta = etaSeconds
-                    lastPhase = "Downloading · ${lastPct.toInt()}%"
+                    lastPhaseLine = "Downloading · ${lastPct.toInt()}%"
+                    lastPhase = TransferPhase.TRANSFERRING
                 }
-                val isCritical = lastPct >= 99f || lastPhase.startsWith("Converting") || lastPhase.startsWith("Merging") || lastPhase.startsWith("Tagging")
+                val isCritical = lastPct >= 99f || lastPhase == TransferPhase.COPYING
                 if (shouldEmitProgress(job.id, now, force = isCritical)) {
                     updateJob(job.id) {
                         it.copy(
                             status = DownloadJobStatus.RUNNING,
+                            phase = lastPhase,
                             progressPercent = lastPct,
                             bytesDownloaded = lastBytes,
                             totalBytes = lastTotal,
                             bytesPerSec = lastSpeed,
                             etaSeconds = lastEta,
-                            statusLine = lastPhase
+                            statusLine = lastPhaseLine
                         )
                     }
                     DownloadForegroundService.updateNotification(context, force = isCritical)
                 }
+            }
+
+            updateJob(job.id) {
+                it.copy(
+                    status = DownloadJobStatus.RUNNING,
+                    phase = TransferPhase.COPYING,
+                    progressPercent = 99f,
+                    bytesPerSec = 0L,
+                    statusLine = "Saving to library…"
+                )
             }
 
             val exportedFiles = MediaStorage.exportStagingFiles(context, stagingDir, job.subfolderName)
@@ -276,6 +475,7 @@ object DownloadQueueManager {
             }
 
             val primary = exportedFiles.first()
+            val queuedUploads = mutableListOf<DownloadJob>()
             exportedFiles.forEach { exported ->
                 val itemId = "local_${exported.fileName}"
                 if (!job.targetFolderId.isNullOrBlank()) {
@@ -298,30 +498,44 @@ object DownloadQueueManager {
                 if (prefs.getAutoUploadToSavedMessages() && TdLibManager.authState.value is TelegramAuthState.Ready) {
                     val tempUploadFile = MediaStorage.materializeToTempFile(context, exported)
                     if (tempUploadFile != null) {
-                        val uploadJob = DownloadJob(
+                        queuedUploads += DownloadJob(
                             id = "up_${System.currentTimeMillis()}_${exported.fileName.hashCode()}",
                             source = DownloadJobSource.TELEGRAM_UPLOAD,
                             title = exported.fileName.substringBeforeLast('.'),
                             urlOrRef = exported.displayPath,
                             isVideo = exported.fileName.endsWith(".mp4", true),
                             targetFolderId = job.targetFolderId,
+                            subfolderName = job.subfolderName,
+                            artistName = job.artistName,
+                            albumName = job.albumName,
+                            releaseYear = job.releaseYear,
+                            batchId = job.batchId,
+                            batchTitle = job.batchTitle,
                             cloudChannelTitle = prefs.getCloudChannelTitle(),
                             localFilePath = tempUploadFile.absolutePath,
                             contentUri = exported.contentUri.toString(),
                             displayPath = exported.displayPath,
                             mimeType = exported.mimeType,
                             fileName = exported.fileName,
+                            thumbnailUrl = job.thumbnailUrl,
                             totalBytes = exported.sizeBytes,
+                            phase = TransferPhase.QUEUED,
                             statusLine = "Queued for ${prefs.getCloudChannelTitle()}..."
                         )
-                        _jobs.update { listOf(uploadJob) + it }
                     }
                 }
+            }
+
+            if (queuedUploads.isNotEmpty()) {
+                _jobs.update { queuedUploads + it }
+                // Dispatch upload lane immediately without waiting for download coroutine teardown!
+                pumpQueue(context)
             }
 
             updateJob(job.id, persist = true) {
                 it.copy(
                     status = DownloadJobStatus.COMPLETED,
+                    phase = TransferPhase.DONE,
                     progressPercent = 100f,
                     totalBytes = primary.sizeBytes,
                     bytesDownloaded = primary.sizeBytes,
@@ -336,13 +550,14 @@ object DownloadQueueManager {
                     statusLine = "Saved to ${primary.displayPath}"
                 )
             }
-            _events.value = "Saved ${primary.fileName} · Open in Downloads"
+            _events.value = "Saved ${primary.fileName}"
         } catch (t: Throwable) {
             if (_jobs.value.firstOrNull { it.id == job.id }?.status in setOf(DownloadJobStatus.CANCELLED, DownloadJobStatus.PAUSED)) return
             val info = DownloadEngine.classifyError(t)
             updateJob(job.id, persist = true) {
                 it.copy(
                     status = DownloadJobStatus.FAILED,
+                    phase = TransferPhase.FAILED,
                     bytesPerSec = 0L,
                     errorMessage = if (info.likelyOutdated) {
                         "Extraction engine looks outdated — open Search or Settings and tap Update Engine, then retry."
@@ -364,42 +579,71 @@ object DownloadQueueManager {
     ) {
         val fileId = job.telegramFileId ?: run {
             updateJob(job.id, persist = true) {
-                it.copy(status = DownloadJobStatus.FAILED, errorMessage = "Missing Telegram file ID.")
+                it.copy(
+                    status = DownloadJobStatus.FAILED,
+                    phase = TransferPhase.FAILED,
+                    errorMessage = "Missing Telegram file ID."
+                )
             }
             return
         }
-        updateJob(job.id) { it.copy(status = DownloadJobStatus.RUNNING, statusLine = "Connecting to Telegram...") }
+        updateJob(job.id) {
+            it.copy(
+                status = DownloadJobStatus.RUNNING,
+                phase = TransferPhase.CONNECTING,
+                statusLine = "Connecting to Telegram..."
+            )
+        }
 
         val stagingDir = MediaStorage.createStagingDir(context)
-        val ext = if (job.isVideo) "mp4" else "mp3"
-        val safeName = job.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(90).ifBlank { "telegram_media" }
+        val ext = job.fileName?.substringAfterLast('.', "")?.takeIf { it.isNotBlank() }
+            ?: if (job.isVideo) "mp4" else "mp3"
+        val baseTitle = job.fileName?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: job.title
+        val safeName = baseTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(100).ifBlank { "telegram_media" }
         val target = File(stagingDir, "$safeName.$ext")
         var lastTimestamp = System.currentTimeMillis()
         var lastBytes = 0L
         var smoothedSpeed = 0L
 
-        val result = TdLibManager.downloadFileToPath(fileId, target) { downloaded, total ->
+        val result = TdLibManager.downloadFileToPath(
+            fileId = fileId,
+            destinationFile = target,
+            onCopying = { copied, total ->
+                val pct = if (total > 0L) (95f + (copied * 5f / total)).coerceIn(95f, 100f) else 98f
+                updateJob(job.id) {
+                    it.copy(
+                        status = DownloadJobStatus.RUNNING,
+                        phase = TransferPhase.COPYING,
+                        progressPercent = pct,
+                        bytesPerSec = 0L,
+                        etaSeconds = 0L,
+                        statusLine = "Saving file…"
+                    )
+                }
+            }
+        ) { downloaded, total ->
             val now = System.currentTimeMillis()
             val dtMs = now - lastTimestamp
-            if (dtMs >= 350L && downloaded > lastBytes) {
+            if (dtMs >= 180L && downloaded > lastBytes) {
                 val instantSpeed = ((downloaded - lastBytes) * 1000L / dtMs.coerceAtLeast(1L)).coerceAtLeast(0L)
-                smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 6 + instantSpeed * 4) / 10)
+                smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 55 + instantSpeed * 45) / 100)
                 lastTimestamp = now
                 lastBytes = downloaded
             }
-            val pct = if (total > 0L) (downloaded * 100f / total).coerceIn(0f, 100f) else 0f
+            val pct = if (total > 0L) (downloaded * 95f / total).coerceIn(0f, 95f) else 0f
             val eta = if (smoothedSpeed > 0L && total > downloaded) (total - downloaded) / smoothedSpeed else -1L
             val isComplete = total > 0L && downloaded >= total
             if (shouldEmitProgress(job.id, now, force = isComplete)) {
                 updateJob(job.id) {
                     it.copy(
                         status = DownloadJobStatus.RUNNING,
+                        phase = if (downloaded > 0L) TransferPhase.TRANSFERRING else TransferPhase.CONNECTING,
                         progressPercent = pct,
                         bytesDownloaded = downloaded,
                         totalBytes = total,
                         bytesPerSec = smoothedSpeed,
                         etaSeconds = eta,
-                        statusLine = if (pct > 0f) "Telegram · ${pct.toInt()}%" else "Connecting to Telegram…"
+                        statusLine = if (downloaded > 0L) "Telegram · ${(downloaded * 100L / total.coerceAtLeast(1L)).coerceIn(0, 100)}%" else "Connecting to Telegram…"
                     )
                 }
                 DownloadForegroundService.updateNotification(context, force = isComplete)
@@ -414,6 +658,9 @@ object DownloadQueueManager {
             val itemId = "local_$fileName"
             if (!job.targetFolderId.isNullOrBlank()) {
                 prefs.setItemFolder(itemId, job.targetFolderId)
+            }
+            if (!job.albumName.isNullOrBlank()) {
+                prefs.setItemAlbum(itemId, job.albumName)
             }
             if (!job.targetPlaylistId.isNullOrBlank()) {
                 val playlists = prefs.getPlaylists().map { p ->
@@ -435,6 +682,12 @@ object DownloadQueueManager {
                     urlOrRef = displayPath,
                     isVideo = job.isVideo,
                     targetFolderId = job.targetFolderId,
+                    subfolderName = job.subfolderName,
+                    artistName = job.artistName,
+                    albumName = job.albumName,
+                    releaseYear = job.releaseYear,
+                    batchId = job.batchId,
+                    batchTitle = job.batchTitle,
                     telegramChatId = job.telegramChatId,
                     telegramMessageId = job.telegramMessageId,
                     cloudChannelTitle = prefs.getCloudChannelTitle(),
@@ -443,14 +696,19 @@ object DownloadQueueManager {
                     displayPath = displayPath,
                     mimeType = primary?.mimeType ?: MediaStorage.mimeTypeFor(ext),
                     fileName = fileName,
+                    thumbnailUrl = job.thumbnailUrl,
                     totalBytes = size,
+                    phase = TransferPhase.QUEUED,
                     statusLine = "Syncing to ${prefs.getCloudChannelTitle()}..."
                 )
                 _jobs.update { listOf(uploadJob) + it }
+                // Dispatch upload lane immediately!
+                pumpQueue(context)
             }
             updateJob(job.id, persist = true) {
                 it.copy(
                     status = DownloadJobStatus.COMPLETED,
+                    phase = TransferPhase.DONE,
                     progressPercent = 100f,
                     bytesDownloaded = size,
                     totalBytes = size,
@@ -465,12 +723,13 @@ object DownloadQueueManager {
                     statusLine = "Saved to $displayPath"
                 )
             }
-            _events.value = "Saved $fileName · Syncing to ${prefs.getCloudChannelTitle()}"
+            _events.value = "Saved $fileName"
         }.onFailure { err ->
             if (_jobs.value.firstOrNull { it.id == job.id }?.status in setOf(DownloadJobStatus.CANCELLED, DownloadJobStatus.PAUSED)) return
             updateJob(job.id, persist = true) {
                 it.copy(
                     status = DownloadJobStatus.FAILED,
+                    phase = TransferPhase.FAILED,
                     bytesPerSec = 0L,
                     errorMessage = err.message ?: "Telegram download failed.",
                     statusLine = "Failed"
@@ -491,12 +750,25 @@ object DownloadQueueManager {
 
         if (localFile == null && (job.telegramChatId == null || job.telegramMessageId == null)) {
             updateJob(job.id, persist = true) {
-                it.copy(status = DownloadJobStatus.FAILED, errorMessage = "Local file not found for cloud sync.")
+                it.copy(
+                    status = DownloadJobStatus.FAILED,
+                    phase = TransferPhase.FAILED,
+                    errorMessage = "Local file not found for cloud sync."
+                )
             }
             return
         }
 
-        updateJob(job.id) { it.copy(status = DownloadJobStatus.RUNNING, statusLine = "Syncing to $targetLabel...") }
+        updateJob(job.id) {
+            it.copy(
+                status = DownloadJobStatus.RUNNING,
+                phase = TransferPhase.CONNECTING,
+                statusLine = "Boosted upload to $targetLabel…"
+            )
+        }
+        var lastSampleTime = System.currentTimeMillis()
+        var lastBytes = 0L
+        var smoothedSpeed = 0L
         val result = TdLibManager.copyOrUploadToCloudChannel(
             localFile = localFile,
             fileName = fileName,
@@ -504,19 +776,39 @@ object DownloadQueueManager {
             sizeBytes = job.totalBytes.takeIf { it > 0L } ?: localFile?.length() ?: 0L,
             sourceChatId = job.telegramChatId,
             sourceMessageId = job.telegramMessageId,
-            folderId = job.targetFolderId
+            folderId = job.targetFolderId,
+            trackingKey = job.id
         ) { uploaded, total ->
-            val pct = if (total > 0L) (uploaded * 100f / total).coerceIn(0f, 100f) else 0f
-            updateJob(job.id) {
-                it.copy(
-                    status = if (pct >= 99f) DownloadJobStatus.VERIFYING else DownloadJobStatus.RUNNING,
-                    progressPercent = pct,
-                    bytesDownloaded = uploaded,
-                    totalBytes = total,
-                    statusLine = if (pct >= 99f) "Verifying in $targetLabel..." else "Uploading · ${pct.toInt()}%"
-                )
+            val now = System.currentTimeMillis()
+            val dtMs = now - lastSampleTime
+            if (dtMs >= 180L && uploaded > lastBytes) {
+                val instantSpeed = ((uploaded - lastBytes) * 1000L / dtMs.coerceAtLeast(1L)).coerceAtLeast(0L)
+                smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 55 + instantSpeed * 45) / 100)
+                lastSampleTime = now
+                lastBytes = uploaded
             }
-            DownloadForegroundService.updateNotification(context)
+            val pct = if (total > 0L) (uploaded * 100f / total).coerceIn(0f, 100f) else 0f
+            val eta = if (smoothedSpeed > 0L && total > uploaded) (total - uploaded) / smoothedSpeed else -1L
+            val isVerifying = total > 0L && uploaded >= total
+            if (shouldEmitProgress(job.id, now, force = isVerifying)) {
+                updateJob(job.id) {
+                    it.copy(
+                        status = if (isVerifying) DownloadJobStatus.VERIFYING else DownloadJobStatus.RUNNING,
+                        phase = when {
+                            isVerifying -> TransferPhase.VERIFYING
+                            uploaded > 0L -> TransferPhase.TRANSFERRING
+                            else -> TransferPhase.CONNECTING
+                        },
+                        progressPercent = pct,
+                        bytesDownloaded = uploaded,
+                        totalBytes = total,
+                        bytesPerSec = smoothedSpeed,
+                        etaSeconds = eta,
+                        statusLine = if (isVerifying) "Verifying in $targetLabel…" else "Uploading · ${pct.toInt()}%"
+                    )
+                }
+                DownloadForegroundService.updateNotification(context, force = isVerifying)
+            }
         }
 
         result.onSuccess { (record, channelInfo) ->
@@ -525,12 +817,14 @@ object DownloadQueueManager {
             val statusText = if (shouldDelete) {
                 val removed = MediaStorage.deleteLocalCopy(context, job.contentUri, job.localFilePath)
                 if (removed) "Saved to ${channelInfo.title} · local copy deleted"
-                else "Saved to ${channelInfo.title} · local copy kept"
+                else "Saved to ${channelInfo.title} · couldn't delete local copy"
+            } else if (!record.verified && prefs.getRetentionPolicy() == LocalRetentionPolicy.AUTO_DELETE_AFTER_VERIFIED_UPLOAD) {
+                "Saved to ${channelInfo.title} · kept local (unverified size)"
             } else {
                 "Saved to ${channelInfo.title}"
             }
             if (localFile != null && localFile.absolutePath.contains("UploadStaging")) {
-                localFile.delete()
+                runCatching { localFile.delete() }
             }
             // Attach Telegram post link back to matching completed download history item too
             _jobs.update { list ->
@@ -551,8 +845,11 @@ object DownloadQueueManager {
             updateJob(job.id, persist = true) {
                 it.copy(
                     status = DownloadJobStatus.COMPLETED,
+                    phase = TransferPhase.DONE,
                     progressPercent = 100f,
+                    bytesDownloaded = it.totalBytes.coerceAtLeast(record.sizeBytes),
                     bytesPerSec = 0L,
+                    etaSeconds = 0L,
                     telegramChatId = record.chatId,
                     telegramMessageId = record.messageId,
                     cloudChannelTitle = channelInfo.title,
@@ -563,12 +860,15 @@ object DownloadQueueManager {
             _events.value = statusText
         }.onFailure { err ->
             if (localFile != null && localFile.absolutePath.contains("UploadStaging")) {
-                localFile.delete()
+                runCatching { localFile.delete() }
             }
+            if (_jobs.value.firstOrNull { it.id == job.id }?.status in setOf(DownloadJobStatus.CANCELLED, DownloadJobStatus.PAUSED)) return
             updateJob(job.id, persist = true) {
                 it.copy(
                     status = DownloadJobStatus.FAILED,
+                    phase = TransferPhase.FAILED,
                     bytesPerSec = 0L,
+                    etaSeconds = -1L,
                     errorMessage = err.message ?: "$targetLabel sync failed.",
                     statusLine = "Cloud sync failed (local copy kept)"
                 )
@@ -582,7 +882,7 @@ object DownloadQueueManager {
             return true
         }
         val prev = lastEmitMs[jobId] ?: 0L
-        return if (nowMs - prev >= 180L) {
+        return if (nowMs - prev >= 100L) {
             lastEmitMs[jobId] = nowMs
             true
         } else false
@@ -590,6 +890,7 @@ object DownloadQueueManager {
 
     private fun updateJob(id: String, persist: Boolean = false, transform: (DownloadJob) -> DownloadJob) {
         _jobs.update { list -> list.map { if (it.id == id) transform(it) else it } }
+        refreshTelemetry()
         if (persist) {
             lastEmitMs.remove(id)
             persistHistory()
