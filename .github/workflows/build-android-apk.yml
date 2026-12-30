@@ -29,9 +29,14 @@ on:
         required: false
         default: "Automatic TeleTube Cloud channel sync, in-app APK updater, and release builds."
 
+concurrency:
+  group: build-android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
