@@ -19,11 +19,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -62,6 +64,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -127,7 +131,7 @@ fun LibraryScreen(
             .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(14.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -141,9 +145,9 @@ fun LibraryScreen(
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.5).sp
             )
-            Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 IconButton(onClick = { showSearch = !showSearch }) {
-                    Icon(Icons.Outlined.Search, contentDescription = "Filter library", tint = muted)
+                    Icon(Icons.Outlined.Search, contentDescription = "Filter library", tint = if (showSearch) accent else muted)
                 }
                 IconButton(onClick = { showCreateDialog = true }) {
                     Icon(
@@ -161,13 +165,25 @@ fun LibraryScreen(
                 value = uiState.librarySearchQuery,
                 onValueChange = onSearchChanged,
                 placeholder = { Text("Filter folders, playlists, files") },
+                trailingIcon = {
+                    if (uiState.librarySearchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchChanged("") }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear filter", tint = muted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Search
+                ),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             )
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             LibraryViewMode.entries.forEach { mode ->

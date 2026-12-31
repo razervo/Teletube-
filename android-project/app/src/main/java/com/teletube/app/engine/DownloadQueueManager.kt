@@ -444,7 +444,19 @@ object DownloadQueueManager {
                 }.getOrThrow()
             } else {
                 val request = DownloadEngine.buildJobRequest(job, stagingDir, overrideTargetUrl = resolvedTargetUrl)
-                DownloadEngine.executeRequest(context, request, job.id) { progress, etaSeconds, line ->
+                DownloadEngine.executeRequest(
+                    context = context,
+                    request = request,
+                    processId = job.id,
+                    fallbackRequestProvider = {
+                        DownloadEngine.buildJobRequest(
+                            job = job,
+                            outputDir = stagingDir,
+                            overrideTargetUrl = resolvedTargetUrl,
+                            useFallbackProfile = true
+                        )
+                    }
+                ) { progress, etaSeconds, line ->
                     val snap = DownloadEngine.parseProgressLine(
                         line,
                         progress.coerceAtLeast(lastPct),
@@ -604,7 +616,7 @@ object DownloadQueueManager {
                     phase = TransferPhase.FAILED,
                     bytesPerSec = 0L,
                     errorMessage = if (info.likelyOutdated) {
-                        "Extraction engine looks outdated — open Search or Settings and tap Update Engine, then retry."
+                        "YouTube player changed — tap Update Engine in Settings and retry."
                     } else {
                         info.message
                     },

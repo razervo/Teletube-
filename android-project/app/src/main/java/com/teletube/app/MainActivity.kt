@@ -8,14 +8,31 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.LibraryMusic
@@ -24,11 +41,9 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -39,15 +54,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -128,6 +145,18 @@ class MainActivity : ComponentActivity() {
             }
 
             val showGate = telegramAuth !is TelegramAuthState.Ready || isAddingAccount
+            val hostView = LocalView.current
+
+            // Disable Android OS Autofill popups across Search/Library while preserving phone/OTP autofill on login
+            LaunchedEffect(showGate) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    hostView.importantForAutofill = if (showGate) {
+                        View.IMPORTANT_FOR_AUTOFILL_AUTO
+                    } else {
+                        View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                    }
+                }
+            }
 
             TeleTubeTheme(preference = uiState.themePreference) {
                 if (showGate) {
@@ -150,7 +179,11 @@ class MainActivity : ComponentActivity() {
                         containerColor = MaterialTheme.colorScheme.background,
                         bottomBar = {
                             if (!hideChrome) {
-                                Column {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surface)
+                                ) {
                                     if (currentTab != AppDestination.PLAYER && playbackState.currentItem != null) {
                                         MiniPlayerBar(
                                             state = playbackState,
@@ -159,9 +192,15 @@ class MainActivity : ComponentActivity() {
                                             onOpenPlayer = { currentTab = AppDestination.PLAYER }
                                         )
                                     }
-                                    NavigationBar(
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        tonalElevation = 2.dp
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .navigationBarsPadding()
+                                            .height(60.dp)
+                                            .padding(horizontal = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceAround,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         AppDestination.entries.forEach { dest ->
                                             val selected = currentTab == dest
@@ -172,48 +211,66 @@ class MainActivity : ComponentActivity() {
                                                 AppDestination.PLAYER -> Icons.Outlined.PlayCircle
                                                 AppDestination.SETTINGS -> Icons.Outlined.Settings
                                             }
-                                            NavigationBarItem(
-                                                selected = selected,
-                                                onClick = {
-                                                    if (currentTab != dest) {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        currentTab = dest
-                                                    }
-                                                },
-                                                icon = {
-                                                    if (dest == AppDestination.DOWNLOADS && activeDownloadCount > 0) {
-                                                        BadgedBox(
-                                                            badge = {
-                                                                Badge(
-                                                                    containerColor = MaterialTheme.colorScheme.secondary,
-                                                                    contentColor = MaterialTheme.colorScheme.onSecondary
-                                                                ) {
-                                                                    Text("$activeDownloadCount")
-                                                                }
-                                                            }
-                                                        ) {
-                                                            Icon(icon, contentDescription = dest.label)
+                                            val itemColor = if (selected) {
+                                                MaterialTheme.colorScheme.onBackground
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null
+                                                    ) {
+                                                        if (currentTab != dest) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            currentTab = dest
                                                         }
-                                                    } else {
-                                                        Icon(icon, contentDescription = dest.label)
                                                     }
-                                                },
-                                                label = {
-                                                    Text(
-                                                        dest.label,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                },
-                                                colors = NavigationBarItemDefaults.colors(
-                                                    selectedIconColor = MaterialTheme.colorScheme.onBackground,
-                                                    selectedTextColor = MaterialTheme.colorScheme.onBackground,
-                                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    indicatorColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+                                                    .padding(vertical = 6.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center
+                                            ) {
+                                                if (dest == AppDestination.DOWNLOADS && activeDownloadCount > 0) {
+                                                    BadgedBox(
+                                                        badge = {
+                                                            Badge(
+                                                                containerColor = MaterialTheme.colorScheme.secondary,
+                                                                contentColor = MaterialTheme.colorScheme.onSecondary
+                                                            ) {
+                                                                Text("$activeDownloadCount", fontSize = 9.sp)
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Icon(icon, contentDescription = dest.label, tint = itemColor, modifier = Modifier.size(21.dp))
+                                                    }
+                                                } else {
+                                                    Icon(icon, contentDescription = dest.label, tint = itemColor, modifier = Modifier.size(21.dp))
+                                                }
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(
+                                                    text = dest.label,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = itemColor,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
-                                            )
+                                                Spacer(Modifier.height(2.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(16.dp)
+                                                        .height(2.dp)
+                                                        .clip(RoundedCornerShape(1.dp))
+                                                        .background(
+                                                            if (selected) MaterialTheme.colorScheme.secondary
+                                                            else Color.Transparent
+                                                        )
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -1,7 +1,10 @@
 package com.teletube.app.player
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -42,10 +45,18 @@ object TeleTubePlayerHolder {
                 /* bufferForPlaybackAfterRebufferMs = */ 1_800
             )
             .build()
+        val hasWakeLockPermission = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.WAKE_LOCK
+        ) == PackageManager.PERMISSION_GRANTED
         return ExoPlayer.Builder(appContext)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .apply {
+                if (hasWakeLockPermission) {
+                    setWakeMode(C.WAKE_MODE_NETWORK)
+                }
+            }
             .setLoadControl(fastLoadControl)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory { TeleTubeRoutingDataSource(appContext) }

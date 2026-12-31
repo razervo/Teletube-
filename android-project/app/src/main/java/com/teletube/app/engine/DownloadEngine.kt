@@ -79,6 +79,11 @@ object DownloadEngine {
     @Volatile
     private var aria2cReady: Boolean = false
 
+    @Volatile
+    private var lastAutoRepairAtMs: Long = 0L
+
+    private const val AUTO_REPAIR_COOLDOWN_MS = 10 * 60 * 1000L
+
     fun registerContext(context: Context) {
         if (appContext == null) {
             appContext = context.applicationContext
@@ -135,6 +140,19 @@ object DownloadEngine {
         }
     }
 
+    fun isCancelledOrDestroyedError(t: Throwable?): Boolean {
+        if (t is kotlinx.coroutines.CancellationException) return true
+        val msg = generateSequence(t) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase()
+        return msg.contains("cancel") ||
+            msg.contains("destroyed") ||
+            msg.contains("interrupted") ||
+            msg.contains("sigkill") ||
+            msg.contains("exit code 137")
+    }
+
     fun isNotInitializedError(t: Throwable?): Boolean {
         val msg = generateSequence(t) { it.cause }
             .mapNotNull { it.message }
@@ -151,39 +169,58 @@ object DownloadEngine {
             .mapNotNull { it.message }
             .joinToString(" ")
             .lowercase()
+        return msg.contains("nsig") ||
+            msg.contains("signature extraction") ||
+            msg.contains("js player") ||
+            msg.contains("update your yt-dlp") ||
+            msg.contains("please update yt-dlp")
+    }
+
+    fun isRetryableExtractorError(t: Throwable?): Boolean {
+        if (isOutdatedExtractorError(t)) return true
+        val msg = generateSequence(t) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase()
         return msg.contains("http error 403") ||
             msg.contains("403: forbidden") ||
             msg.contains("sign in to confirm") ||
-            msg.contains("nsig") ||
-            msg.contains("signature extraction") ||
-            msg.contains("unable to extract") ||
             msg.contains("player response") ||
             msg.contains("requested format is not available") ||
-            msg.contains("unsupported url") ||
-            msg.contains("uploader id") ||
-            msg.contains("js player") ||
-            msg.contains("outdated") ||
-            msg.contains("update your yt-dlp") ||
-            msg.contains("please update")
+            msg.contains("unable to extract")
     }
 
     fun classifyError(t: Throwable?): EngineErrorInfo {
         if (isNotInitializedError(t)) {
             return EngineErrorInfo(
-                message = "The extraction engine is still starting up. Tap retry or Update Engine if this continues.",
-                likelyOutdated = true,
+                message = "The extraction engine is still starting up. Wait a moment and retry.",
+                likelyOutdated = false,
                 initFailed = true
             )
         }
         if (isOutdatedExtractorError(t)) {
             return EngineErrorInfo(
-                message = "Extraction engine looks outdated — tap Update Engine to refresh and try again.",
+                message = "YouTube player changed — tap Update Engine to install the latest extractor fix.",
                 likelyOutdated = true,
                 initFailed = false
             )
         }
+        val raw = t?.message?.trim().orEmpty()
+        val lower = raw.lowercase()
+        val friendly = when {
+            lower.contains("http error 403") || lower.contains("403: forbidden") ->
+                "YouTube blocked that stream format (403). Try another preset or retry."
+            lower.contains("sign in to confirm") ->
+                "YouTube requested bot verification for this video. Try another result or update engine."
+            lower.contains("requested format is not available") ->
+                "Requested quality isn't available for this video. Try 720p, M4A, or MP3."
+            lower.contains("private video") || lower.contains("video unavailable") ->
+                "This video is private or unavailable."
+            raw.isNotBlank() -> raw.take(180)
+            else -> "Unable to process this media right now."
+        }
         return EngineErrorInfo(
-            message = t?.message?.takeIf { it.isNotBlank() } ?: "Unable to process this media right now.",
+            message = friendly,
             likelyOutdated = false,
             initFailed = false
         )
@@ -213,6 +250,15 @@ object DownloadEngine {
         }
     }
 
+    private suspend fun tryAutoRepairEngineOnce(context: Context? = appContext): Boolean {
+        val ctx = (context ?: appContext)?.applicationContext ?: return false
+        val now = System.currentTimeMillis()
+        if (now - lastAutoRepairAtMs < AUTO_REPAIR_COOLDOWN_MS) return false
+        lastAutoRepairAtMs = now
+        val (status, _) = updateEngine(ctx)
+        return status == EngineUpdateState.UPDATED
+    }
+
     suspend fun initialize(context: Context): EngineState = withContext(Dispatchers.IO) {
         registerContext(context)
         val result = ensureInitialized(context.applicationContext, forceRetry = false)
@@ -234,10 +280,27 @@ object DownloadEngine {
             try {
                 val ctx = context.applicationContext
                 ensureInitialized(ctx, forceRetry = !initialized).getOrThrow()
-                val status = YoutubeDL.getInstance().updateYoutubeDL(
-                    ctx,
-                    YoutubeDL.UpdateChannel.STABLE
-                )
+                // Clear cached URLs/streams immediately so updated extractor rules take effect cleanly
+                searchCache.clear()
+                previewCache.clear()
+                streamUrlCache.clear()
+
+                var status = runCatching {
+                    YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE)
+                }.getOrNull()
+
+                // If STABLE says ALREADY_UP_TO_DATE or errored, try NIGHTLY where daily YouTube fixes ship
+                if (status == null || status == YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE) {
+                    val nightlyStatus = runCatching {
+                        YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.NIGHTLY)
+                    }.getOrNull()
+                    if (nightlyStatus == YoutubeDL.UpdateStatus.DONE) {
+                        status = nightlyStatus
+                    } else if (status == null && nightlyStatus != null) {
+                        status = nightlyStatus
+                    }
+                }
+
                 val version = runCatching {
                     YoutubeDL.getInstance().versionName(ctx) ?: YoutubeDL.getInstance().version(ctx)
                 }.getOrNull() ?: "Latest"
@@ -247,9 +310,9 @@ object DownloadEngine {
                     YoutubeDL.UpdateStatus.DONE ->
                         EngineUpdateState.UPDATED to "Extraction engine updated to $version."
                     YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE ->
-                        EngineUpdateState.ALREADY_UP_TO_DATE to "Extraction engine is already up to date ($version)."
+                        EngineUpdateState.ALREADY_UP_TO_DATE to "Extraction engine is up to date ($version)."
                     else ->
-                        EngineUpdateState.FAILED to "Engine update returned unexpected status."
+                        EngineUpdateState.FAILED to "Unable to reach engine update server. Check your connection."
                 }
             } catch (t: Throwable) {
                 EngineUpdateState.FAILED to (t.message ?: "Unable to update extraction engine.")
@@ -260,11 +323,29 @@ object DownloadEngine {
         context: Context,
         request: YoutubeDLRequest,
         processId: String,
+        fallbackRequestProvider: (() -> YoutubeDLRequest)? = null,
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ) = withContext(Dispatchers.IO) {
         registerContext(context)
-        executeWithInitRetry(context) {
-            YoutubeDL.getInstance().execute(request, processId, onProgress)
+        try {
+            executeWithInitRetry(context) {
+                YoutubeDL.getInstance().execute(request, processId, onProgress)
+            }
+        } catch (primaryErr: Throwable) {
+            if (isCancelledOrDestroyedError(primaryErr)) throw primaryErr
+            if (fallbackRequestProvider != null && isRetryableExtractorError(primaryErr)) {
+                tryAutoRepairEngineOnce(context)
+                val fallbackReq = fallbackRequestProvider()
+                executeWithInitRetry(context) {
+                    YoutubeDL.getInstance().execute(fallbackReq, processId, onProgress)
+                }
+            } else if (isOutdatedExtractorError(primaryErr) && tryAutoRepairEngineOnce(context)) {
+                executeWithInitRetry(context) {
+                    YoutubeDL.getInstance().execute(request, processId, onProgress)
+                }
+            } else {
+                throw primaryErr
+            }
         }
     }
 
@@ -290,17 +371,28 @@ object DownloadEngine {
             }
         }
 
+        fun buildAnalyzeRequest(fallbackClient: Boolean): YoutubeDLRequest = YoutubeDLRequest(trimmed).apply {
+            addOption("--dump-single-json")
+            addOption("--no-warnings")
+            addOption("--no-check-certificates")
+            addOption("--no-check-formats")
+            addOption(
+                "--extractor-args",
+                if (fallbackClient) "youtube:player_client=tv,web_embedded,mweb"
+                else "youtube:player_client=android_vr,mweb,web_safari"
+            )
+            addOption("--socket-timeout", "10")
+            addOption("--flat-playlist")
+        }
+
         runCatching {
-            val request = YoutubeDLRequest(trimmed).apply {
-                addOption("--dump-single-json")
-                addOption("--no-warnings")
-                addOption("--no-check-certificates")
-                addOption("--no-check-formats")
-                addOption("--extractor-args", "youtube:player_client=android,web_safari")
-                addOption("--socket-timeout", "10")
-                addOption("--flat-playlist")
+            val response = try {
+                executeWithInitRetry { YoutubeDL.getInstance().execute(buildAnalyzeRequest(false)) }
+            } catch (primaryErr: Throwable) {
+                if (!isRetryableExtractorError(primaryErr)) throw primaryErr
+                tryAutoRepairEngineOnce()
+                executeWithInitRetry { YoutubeDL.getInstance().execute(buildAnalyzeRequest(true)) }
             }
-            val response = executeWithInitRetry { YoutubeDL.getInstance().execute(request) }
             val raw = response.out.trim()
             val jsonStart = raw.indexOf('{')
             require(jsonStart >= 0) { "No metadata returned for this URL." }
@@ -384,19 +476,35 @@ object DownloadEngine {
                     return@withContext Result.success(direct)
                 }
             }
-            runCatching {
-                val selector = if (audioOnly) "bestaudio[ext=m4a]/bestaudio" else "best[ext=mp4][height<=720]/best[height<=720]/best"
-                val request = YoutubeDLRequest(trimmed).apply {
+            fun buildStreamRequest(fallbackClient: Boolean): YoutubeDLRequest {
+                val selector = if (audioOnly) {
+                    if (fallbackClient) "bestaudio/best" else "bestaudio[ext=m4a]/bestaudio/best"
+                } else {
+                    if (fallbackClient) "best[height<=720]/best" else "best[ext=mp4][height<=720]/best[height<=720]/best"
+                }
+                return YoutubeDLRequest(trimmed).apply {
                     addOption("-g")
                     addOption("-f", selector)
                     addOption("--no-playlist")
                     addOption("--no-warnings")
                     addOption("--no-check-certificates")
                     addOption("--no-check-formats")
-                    addOption("--extractor-args", "youtube:player_client=android,web_safari")
+                    addOption(
+                        "--extractor-args",
+                        if (fallbackClient) "youtube:player_client=tv,web_embedded,mweb"
+                        else "youtube:player_client=android_vr,mweb,web_safari"
+                    )
                     addOption("--socket-timeout", "10")
                 }
-                val out = executeWithInitRetry { YoutubeDL.getInstance().execute(request) }.out.trim()
+            }
+            runCatching {
+                val out = try {
+                    executeWithInitRetry { YoutubeDL.getInstance().execute(buildStreamRequest(false)) }.out.trim()
+                } catch (primaryErr: Throwable) {
+                    if (!isRetryableExtractorError(primaryErr)) throw primaryErr
+                    tryAutoRepairEngineOnce()
+                    executeWithInitRetry { YoutubeDL.getInstance().execute(buildStreamRequest(true)) }.out.trim()
+                }
                 val firstLine = out.lineSequence().firstOrNull { it.startsWith("http") }
                 require(!firstLine.isNullOrBlank()) { "Unable to open online preview stream." }
                 if (streamUrlCache.size > 36) streamUrlCache.clear()
@@ -499,6 +607,124 @@ object DownloadEngine {
         }
     }
 
+    private fun searchYoutubeHttpFast(query: String, limit: Int): List<SearchResult> {
+        return runCatching {
+            val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+            val url = "https://www.youtube.com/results?search_query=$encoded&sp=EgIQAQ%253D%253D"
+            val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 7_000
+                readTimeout = 8_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            }
+            val html = try {
+                if (conn.responseCode !in 200..299) return emptyList()
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+            val marker = "ytInitialData = "
+            val start = html.indexOf(marker).takeIf { it >= 0 }
+                ?: html.indexOf("ytInitialData=").takeIf { it >= 0 }
+                ?: return emptyList()
+            val jsonOffset = html.indexOf('{', start)
+            if (jsonOffset < 0) return emptyList()
+
+            // Balanced brace scan to extract ytInitialData JSON safely
+            var depth = 0
+            var inStr = false
+            var escaped = false
+            var endIdx = -1
+            val maxScan = (jsonOffset + 2_500_000).coerceAtMost(html.length)
+            for (i in jsonOffset until maxScan) {
+                val c = html[i]
+                if (escaped) {
+                    escaped = false
+                    continue
+                }
+                if (inStr) {
+                    if (c == '\\') escaped = true
+                    else if (c == '"') inStr = false
+                } else {
+                    if (c == '"') inStr = true
+                    else if (c == '{') depth++
+                    else if (c == '}') {
+                        depth--
+                        if (depth == 0) {
+                            endIdx = i + 1
+                            break
+                        }
+                    }
+                }
+            }
+            if (endIdx <= jsonOffset) return emptyList()
+            val root = JSONObject(html.substring(jsonOffset, endIdx))
+            val out = mutableListOf<SearchResult>()
+            collectVideoRenderers(root, out, limit)
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun collectVideoRenderers(node: Any?, out: MutableList<SearchResult>, limit: Int) {
+        if (out.size >= limit || node == null) return
+        when (node) {
+            is JSONObject -> {
+                val vr = node.optJSONObject("videoRenderer")
+                    ?: node.optJSONObject("videoWithContextRenderer")
+                if (vr != null) {
+                    val id = vr.optString("videoId")
+                    if (id.length >= 6) {
+                        val title = extractRunsText(vr.optJSONObject("title"))
+                            .ifBlank { extractRunsText(vr.optJSONObject("headline")) }
+                        val channel = extractRunsText(vr.optJSONObject("ownerText"))
+                            .ifBlank { extractRunsText(vr.optJSONObject("shortBylineText")) }
+                            .ifBlank { extractRunsText(vr.optJSONObject("longBylineText")) }
+                            .ifBlank { "YouTube" }
+                        val durText = extractRunsText(vr.optJSONObject("lengthText"))
+                        val durSec = parseEtaClock(durText).takeIf { it > 0L }
+                        val thumb = vr.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                            ?.let { arr -> if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null }
+                            ?.takeIf { it.startsWith("http") }
+                            ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                        if (title.isNotBlank()) {
+                            out += SearchResult(
+                                id = id,
+                                title = title,
+                                channel = channel,
+                                durationSeconds = durSec,
+                                thumbnailUrl = thumb,
+                                url = "https://www.youtube.com/watch?v=$id"
+                            )
+                        }
+                    }
+                    if (out.size >= limit) return
+                }
+                val keys = node.keys()
+                while (keys.hasNext() && out.size < limit) {
+                    collectVideoRenderers(node.opt(keys.next()), out, limit)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    if (out.size >= limit) break
+                    collectVideoRenderers(node.opt(i), out, limit)
+                }
+            }
+        }
+    }
+
+    private fun extractRunsText(obj: JSONObject?): String {
+        if (obj == null) return ""
+        obj.optString("simpleText").takeIf { it.isNotBlank() }?.let { return it }
+        val runs = obj.optJSONArray("runs") ?: return ""
+        return buildString {
+            for (i in 0 until runs.length()) {
+                append(runs.optJSONObject(i)?.optString("text").orEmpty())
+            }
+        }.trim()
+    }
+
     suspend fun searchMedia(
         query: String,
         limit: Int = 20,
@@ -516,13 +742,26 @@ object DownloadEngine {
                 cancelActiveSearch()
             }
 
+            // Fast HTTP path first (~350ms, no Python process needed & immune to yt-dlp search breaks)
+            val httpFast = searchYoutubeHttpFast(trimmed, limit)
+            if (httpFast.isNotEmpty()) {
+                val ranked = if (applySmartRanking) {
+                    httpFast.distinctBy { it.id }.sortedByDescending { scoreYoutubeCandidate(trimmed, it) }
+                } else {
+                    httpFast.distinctBy { it.id }
+                }
+                if (searchCache.size > 32) searchCache.clear()
+                searchCache[cacheKey] = CacheEntry(ranked, System.currentTimeMillis() + SEARCH_CACHE_TTL_MS)
+                return@withContext Result.success(ranked)
+            }
+
             runCatching {
                 val request = YoutubeDLRequest("ytsearch$limit:$trimmed").apply {
                     addOption("--dump-single-json")
                     addOption("--flat-playlist")
                     addOption("--no-warnings")
                     addOption("--no-check-certificates")
-                    addOption("--socket-timeout", "10")
+                    addOption("--socket-timeout", "8")
                 }
                 val response = executeWithInitRetry {
                     if (applySmartRanking) {
@@ -580,7 +819,12 @@ object DownloadEngine {
             }
         }
 
-    fun buildJobRequest(job: DownloadJob, outputDir: File, overrideTargetUrl: String? = null): YoutubeDLRequest {
+    fun buildJobRequest(
+        job: DownloadJob,
+        outputDir: File,
+        overrideTargetUrl: String? = null,
+        useFallbackProfile: Boolean = false
+    ): YoutubeDLRequest {
         val numberPrefix = job.playlistIndex?.takeIf { it > 0 }?.let { idx ->
             val padWidth = if ((job.playlistTotal ?: 0) >= 100) 3 else 2
             "${idx.toString().padStart(padWidth, '0')} - "
@@ -608,17 +852,32 @@ object DownloadEngine {
             addOption("--no-quiet")
             addOption("--progress-delta", "0.15")
             addOption("--progress-template", "download:TTPROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress._percent_str)s")
-            addOption("--concurrent-fragments", "6")
+            addOption("--concurrent-fragments", if (useFallbackProfile) "4" else "6")
             addOption("--http-chunk-size", "2M")
             addOption("--buffer-size", "32K")
             addOption("--socket-timeout", "15")
             addOption("--no-check-certificates")
-            addOption("--extractor-args", "youtube:player_client=android,web_safari")
+            addOption(
+                "--extractor-args",
+                if (useFallbackProfile) "youtube:player_client=tv,web_embedded,mweb"
+                else "youtube:player_client=android_vr,mweb,web_safari"
+            )
             addOption("--retries", "3")
             addOption("--fragment-retries", "3")
             addOption("-o", outputTemplate)
 
-            if (!job.customFormatId.isNullOrBlank()) {
+            if (useFallbackProfile) {
+                if (job.isVideo || job.preset.category == MediaCategory.VIDEO) {
+                    addOption("-f", "best[ext=mp4]/best")
+                    addOption("--merge-output-format", "mp4")
+                } else {
+                    addOption("-x")
+                    addOption("--audio-format", job.preset.audioFormat ?: "mp3")
+                    addOption("--audio-quality", job.preset.audioQuality ?: "320K")
+                    addOption("--embed-thumbnail")
+                    addOption("--add-metadata")
+                }
+            } else if (!job.customFormatId.isNullOrBlank()) {
                 if (job.isVideo) {
                     addOption("-f", "${job.customFormatId}+bestaudio/best")
                     addOption("--merge-output-format", "mp4")

@@ -31,12 +31,15 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -537,6 +540,7 @@ private fun HistoryDownloadCard(
     val isFailed = job.status == DownloadJobStatus.FAILED
     val hasFileLink = isDone && (!job.contentUri.isNullOrBlank() || !job.localFilePath.isNullOrBlank())
     val hasTelegramLink = isDone && job.telegramChatId != null && job.telegramMessageId != null
+    var menuOpen by remember { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -632,41 +636,67 @@ private fun HistoryDownloadCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 HorizontalDivider(color = onSurface.copy(alpha = 0.06f))
+                Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (hasFileLink) {
-                            TextButton(onClick = onPlay, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(3.dp))
-                                Text("Play", style = MaterialTheme.typography.labelMedium)
-                            }
-                            TextButton(onClick = onOpenFile, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                Icon(Icons.Outlined.OpenInNew, null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(3.dp))
-                                Text("Open File", style = MaterialTheme.typography.labelMedium)
-                            }
+                    if (hasFileLink) {
+                        TextButton(onClick = onPlay, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Play", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         }
-                        if (hasTelegramLink) {
-                            TextButton(onClick = onOpenInTelegram, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                Icon(Icons.Outlined.Send, null, tint = accent, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Open in Telegram", color = accent, style = MaterialTheme.typography.labelMedium)
-                            }
+                    } else {
+                        TextButton(onClick = onOpenInTelegram, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Icon(Icons.Outlined.Send, null, tint = accent, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Open in Telegram", color = accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    if (hasFileLink) {
-                        Row {
-                            IconButton(onClick = onCopyPath, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Outlined.ContentCopy, "Copy path", tint = muted, modifier = Modifier.size(16.dp))
+                    Box {
+                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Outlined.MoreVert, "More actions", tint = muted, modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (hasFileLink) {
+                                DropdownMenuItem(
+                                    text = { Text("Open File") },
+                                    leadingIcon = { Icon(Icons.Outlined.OpenInNew, null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onOpenFile()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Copy Path") },
+                                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onCopyPath()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onShare()
+                                    }
+                                )
                             }
-                            IconButton(onClick = onShare, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Outlined.Share, "Share", tint = muted, modifier = Modifier.size(16.dp))
+                            if (hasTelegramLink) {
+                                DropdownMenuItem(
+                                    text = { Text("Open in Telegram") },
+                                    leadingIcon = { Icon(Icons.Outlined.Send, null, tint = accent) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onOpenInTelegram()
+                                    }
+                                )
                             }
                         }
                     }

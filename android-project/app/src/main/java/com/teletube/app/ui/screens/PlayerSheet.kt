@@ -39,8 +39,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowDownward
-import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.BrightnessMedium
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -310,6 +308,7 @@ fun PlayerTabScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var showSpeedMenu by remember { mutableStateOf(false) }
     var showSleepMenu by remember { mutableStateOf(false) }
 
     // Dedicated Picture-in-Picture minimal surface (no controls/chrome)
@@ -934,53 +933,75 @@ fun PlayerTabScreen(
                     }
                 }
 
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { speed ->
-                        val active = state.playbackSpeed == speed
-                        TextButton(
-                            onClick = { onSetSpeed(speed) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                "${speed}x",
-                                style = MaterialTheme.typography.labelMedium.merge(
-                                    TextStyle(fontFeatureSettings = "tnum")
-                                ),
-                                color = if (active) MaterialTheme.colorScheme.secondary else muted,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
-                    }
+                    val canManageFile = !state.isOnlinePreview
                     Box {
-                        TextButton(
-                            onClick = { showSleepMenu = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Icon(
-                                Icons.Outlined.Timer,
-                                contentDescription = "Sleep timer",
-                                tint = if (state.sleepTimerMinutes != null) MaterialTheme.colorScheme.secondary else muted,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            if (state.sleepTimerMinutes != null) {
-                                Spacer(Modifier.width(3.dp))
+                        PlayerActionChip(
+                            icon = {
                                 Text(
-                                    "${state.sleepTimerMinutes}m",
-                                    style = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum")),
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "${state.playbackSpeed}x",
+                                    style = MaterialTheme.typography.labelMedium.merge(
+                                        TextStyle(fontFeatureSettings = "tnum")
+                                    ),
+                                    color = if (state.playbackSpeed != 1.0f) MaterialTheme.colorScheme.secondary else onBg,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            label = "Speed",
+                            enabled = true,
+                            onClick = { showSpeedMenu = true }
+                        )
+                        DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                            listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { speed ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "${speed}x",
+                                            fontWeight = if (state.playbackSpeed == speed) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (state.playbackSpeed == speed) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        showSpeedMenu = false
+                                        onSetSpeed(speed)
+                                    }
                                 )
                             }
                         }
+                    }
+
+                    Box {
+                        PlayerActionChip(
+                            icon = {
+                                Icon(
+                                    Icons.Outlined.Timer,
+                                    contentDescription = "Sleep timer",
+                                    tint = if (state.sleepTimerMinutes != null) MaterialTheme.colorScheme.secondary else onBg,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            label = state.sleepTimerMinutes?.let { "${it}m" } ?: "Timer",
+                            enabled = true,
+                            onClick = { showSleepMenu = true }
+                        )
                         DropdownMenu(expanded = showSleepMenu, onDismissRequest = { showSleepMenu = false }) {
                             listOf<Int?>(null, 15, 30, 45, 60).forEach { mins ->
                                 DropdownMenuItem(
-                                    text = { Text(if (mins == null) "Timer off" else "$mins minutes") },
+                                    text = {
+                                        Text(
+                                            if (mins == null) "Timer off" else "$mins minutes",
+                                            fontWeight = if (state.sleepTimerMinutes == mins) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
                                     onClick = {
                                         showSleepMenu = false
                                         onSetSleepTimer(mins)
@@ -989,55 +1010,66 @@ fun PlayerTabScreen(
                             }
                         }
                     }
-                }
 
-                // Quick actions row: + Playlist, Rename, Share, Delete, More
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f))
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val canManageFile = !state.isOnlinePreview
                     PlayerActionChip(
-                        icon = { Icon(Icons.Outlined.PlaylistAdd, null, tint = if (canManageFile) onBg else muted.copy(alpha = 0.4f), modifier = Modifier.size(18.dp)) },
+                        icon = {
+                            Icon(
+                                Icons.Outlined.PlaylistAdd,
+                                contentDescription = "Add to playlist",
+                                tint = if (canManageFile) onBg else muted.copy(alpha = 0.4f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
                         label = "Playlist",
                         enabled = canManageFile,
                         onClick = { showPlaylistSheet = true }
                     )
-                    PlayerActionChip(
-                        icon = { Icon(Icons.Outlined.Edit, null, tint = if (canManageFile) onBg else muted.copy(alpha = 0.4f), modifier = Modifier.size(18.dp)) },
-                        label = "Rename",
-                        enabled = canManageFile,
-                        onClick = { showRenameDialog = true }
-                    )
-                    PlayerActionChip(
-                        icon = { Icon(Icons.Outlined.Share, null, tint = if (canManageFile) onBg else muted.copy(alpha = 0.4f), modifier = Modifier.size(18.dp)) },
-                        label = "Share",
-                        enabled = canManageFile,
-                        onClick = { onShareItem(item) }
-                    )
-                    PlayerActionChip(
-                        icon = { Icon(Icons.Outlined.DeleteOutline, null, tint = if (canManageFile) MaterialTheme.colorScheme.error else muted.copy(alpha = 0.4f), modifier = Modifier.size(18.dp)) },
-                        label = "Delete",
-                        enabled = canManageFile,
-                        onClick = { showDeleteDialog = true }
-                    )
+
                     Box {
-                        IconButton(onClick = { showMoreMenu = true }, enabled = canManageFile) {
-                            Icon(Icons.Outlined.MoreVert, "More actions", tint = if (canManageFile) muted else muted.copy(alpha = 0.4f))
-                        }
+                        PlayerActionChip(
+                            icon = {
+                                Icon(
+                                    Icons.Outlined.MoreVert,
+                                    contentDescription = "More actions",
+                                    tint = if (canManageFile) onBg else muted.copy(alpha = 0.4f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            label = "More",
+                            enabled = canManageFile,
+                            onClick = { showMoreMenu = true }
+                        )
                         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Rename File…") },
+                                leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showRenameDialog = true
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Move to Folder…") },
                                 leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) },
                                 onClick = {
                                     showMoreMenu = false
                                     showMoveSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share") },
+                                leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onShareItem(item)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showDeleteDialog = true
                                 }
                             )
                         }
@@ -1142,28 +1174,6 @@ fun PlayerTabScreen(
                             modifier = Modifier.size(30.dp)
                         ) {
                             Icon(Icons.Outlined.QueuePlayNext, "Play next", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.secondary)
-                        }
-                    }
-                    if (idx > 0) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onReorderQueue(idx, idx - 1)
-                            },
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Icon(Icons.Outlined.ArrowUpward, "Move up", modifier = Modifier.size(15.dp), tint = muted)
-                        }
-                    }
-                    if (idx < state.queue.lastIndex) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onReorderQueue(idx, idx + 1)
-                            },
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Icon(Icons.Outlined.ArrowDownward, "Move down", modifier = Modifier.size(15.dp), tint = muted)
                         }
                     }
                     if (!isCurrent) {

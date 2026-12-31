@@ -9,15 +9,16 @@ import androidx.compose.ui.graphics.Color
 import com.teletube.app.model.ThemePreference
 import kotlin.math.abs
 
-// TeleTube v2 Spotify-inspired rich neutral palette with complete Light + Dark parity
-val ObsidianCanvas = Color(0xFF0B0B0F)
-val ObsidianSurface = Color(0xFF15151B)
-val ObsidianElevated = Color(0xFF1E1E26)
-val ObsidianOutline = Color(0xFF282834)
+// TeleTube sleek dark obsidian palette with complete Light + Dark parity
+val ObsidianCanvas = Color(0xFF09090D)
+val ObsidianSurface = Color(0xFF121218)
+val ObsidianElevated = Color(0xFF1A1A23)
+val ObsidianOutline = Color(0xFF242430)
 val AlabasterPrimary = Color(0xFFF5F5F7)
 val PlatinumMuted = Color(0xFF9898A6)
 
 // Functional semantic accents
+val TeleTubeCrimson = Color(0xFFFF1A40)
 val SignalGreen = Color(0xFF1DB954)
 val SignalAmber = Color(0xFFF59E0B)
 val SubtleSignalRose = Color(0xFFF43F5E)

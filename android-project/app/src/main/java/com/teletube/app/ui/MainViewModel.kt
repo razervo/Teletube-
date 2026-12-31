@@ -409,12 +409,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             cur.copy(
                                 webResults = list,
                                 rankedResults = buildRankedFeed(mediaKeywordQuery, cur.catalogResult, cur.savedResults, cur.telegramResults, list),
-                                engineOutdatedPrompt = null
+                                engineOutdatedPrompt = null,
+                                errorMessage = null
                             )
                         }
                     }
                 }
                 .onFailure { err ->
+                    if (DownloadEngine.isCancelledOrDestroyedError(err)) return@onFailure
+                    if (!_uiState.value.query.trim().equals(trimmedQuery, ignoreCase = true)) return@onFailure
                     val info = DownloadEngine.classifyError(err)
                     if (info.likelyOutdated) {
                         pendingEngineRetry = {
@@ -426,8 +429,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 errorMessage = null
                             )
                         }
-                    } else if (!err.message.orEmpty().contains("cancel", ignoreCase = true)) {
-                        _uiState.update { it.copy(errorMessage = info.message) }
+                    } else {
+                        // Only show error banner if NO other search lane found matches
+                        val cur = _uiState.value
+                        val hasOtherResults = cur.savedResults.isNotEmpty() ||
+                            cur.telegramResults.isNotEmpty() ||
+                            cur.catalogResult.artists.isNotEmpty() ||
+                            cur.catalogResult.albums.isNotEmpty() ||
+                            cur.catalogResult.tracks.isNotEmpty()
+                        if (!hasOtherResults) {
+                            _uiState.update { it.copy(errorMessage = info.message) }
+                        }
                     }
                 }
         }
@@ -436,7 +448,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tgDeferred.join()
         webDeferred.join()
         if (_uiState.value.query.trim().equals(trimmedQuery, ignoreCase = true)) {
-            _uiState.update { it.copy(isSearching = false, isCatalogLoading = false) }
+            _uiState.update { cur ->
+                val hasAny = cur.rankedResults.isNotEmpty() ||
+                    cur.catalogResult.artists.isNotEmpty() ||
+                    cur.catalogResult.albums.isNotEmpty() ||
+                    cur.catalogResult.tracks.isNotEmpty()
+                cur.copy(
+                    isSearching = false,
+                    isCatalogLoading = false,
+                    errorMessage = if (hasAny) null else cur.errorMessage
+                )
+            }
         }
     }
 
