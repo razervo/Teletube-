@@ -72,6 +72,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.teletube.app.engine.AppUpdateChecker
 import com.teletube.app.engine.AppUpdateNotifier
 import com.teletube.app.model.DownloadJobStatus
+import com.teletube.app.model.SearchSegment
 import com.teletube.app.model.TelegramAuthState
 import com.teletube.app.ui.MainViewModel
 import com.teletube.app.ui.components.MandatoryUpdateDialog
@@ -87,7 +88,6 @@ import com.teletube.app.ui.theme.TeleTubeTheme
 private enum class AppDestination(val label: String) {
     SEARCH("Search"),
     LIBRARY("Library"),
-    DOWNLOADS("Downloads"),
     PLAYER("Player"),
     SETTINGS("Settings")
 }
@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
             val playbackState by viewModel.playbackState.collectAsState()
 
             var currentTab by remember { mutableStateOf(AppDestination.SEARCH) }
+            var searchSegment by remember { mutableStateOf(SearchSegment.DISCOVER) }
             val snackbarHostState = remember { SnackbarHostState() }
             val haptic = LocalHapticFeedback.current
 
@@ -208,7 +209,6 @@ class MainActivity : ComponentActivity() {
                                             val icon = when (dest) {
                                                 AppDestination.SEARCH -> Icons.Outlined.Search
                                                 AppDestination.LIBRARY -> Icons.Outlined.LibraryMusic
-                                                AppDestination.DOWNLOADS -> Icons.Outlined.Download
                                                 AppDestination.PLAYER -> Icons.Outlined.PlayCircle
                                                 AppDestination.SETTINGS -> Icons.Outlined.Settings
                                             }
@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.Center
                                             ) {
-                                                if (dest == AppDestination.DOWNLOADS && activeDownloadCount > 0) {
+                                                if (dest == AppDestination.SEARCH && activeDownloadCount > 0) {
                                                     BadgedBox(
                                                         badge = {
                                                             Badge(
@@ -245,10 +245,10 @@ class MainActivity : ComponentActivity() {
                                                             }
                                                         }
                                                     ) {
-                                                        Icon(icon, contentDescription = dest.label, tint = itemColor, modifier = Modifier.size(21.dp))
+                                                        Icon(icon, contentDescription = dest.label, tint = itemColor, modifier = Modifier.size(22.dp))
                                                     }
                                                 } else {
-                                                    Icon(icon, contentDescription = dest.label, tint = itemColor, modifier = Modifier.size(21.dp))
+                                                    Icon(icon, contentDescription = dest.label, tint = itemColor, modifier = Modifier.size(22.dp))
                                                 }
                                                 Spacer(Modifier.height(3.dp))
                                                 Text(
@@ -289,62 +289,133 @@ class MainActivity : ComponentActivity() {
                                 label = "main_tab_transition"
                             ) { activeTab ->
                             when (activeTab) {
-                                AppDestination.SEARCH -> ConverterScreen(
-                                    uiState = uiState,
-                                    downloadJobs = downloadJobs,
-                                    transferTelemetry = transferTelemetry,
-                                    onQueryChanged = viewModel::onQueryChanged,
-                                    onSearchFilterSelected = viewModel::onSearchFilterSelected,
-                                    onSubmitOmnibox = viewModel::submitOmnibox,
-                                    onRetryTelegramSearch = viewModel::retryTelegramSearch,
-                                    onLoadMoreTelegram = viewModel::loadMoreTelegramSearch,
-                                    onUpdateEngine = viewModel::updateExtractorEngineAndRetry,
-                                    onPlaySavedItem = { item -> viewModel.playerController.playItem(item, uiState.allItems) },
-                                    onStreamTelegram = viewModel::streamTelegramResult,
-                                    onToggleTelegramSelection = viewModel::toggleTelegramSelection,
-                                    onDownloadTelegramBatch = { viewModel.downloadTelegramResults(it) },
-                                    onOpenArtistDiscography = { artist -> viewModel.openArtistDiscography(artist) },
-                                    onOpenAlbumDiscography = viewModel::openAlbumInDiscography,
-                                    onDownloadCatalogTrack = { track ->
-                                        viewModel.enqueueSingleCatalogTrack(track)
-                                        currentTab = AppDestination.DOWNLOADS
-                                    },
-                                    onPreviewCatalogTrack = { track ->
-                                        viewModel.previewCatalogTrackOnline(track)
-                                    },
-                                    onRetryArtistDiscography = viewModel::retryArtistDiscography,
-                                    onDismissArtistDiscography = viewModel::dismissArtistDiscography,
-                                    onLoadReleaseTracks = viewModel::loadReleaseTracks,
-                                    onDownloadReleaseTracks = { artistName, release, tracks, preset ->
-                                        viewModel.enqueueReleaseTracks(artistName, release, tracks, preset)
-                                        currentTab = AppDestination.DOWNLOADS
-                                    },
-                                    onDownloadMultipleReleases = { artistName, selections, preset ->
-                                        viewModel.enqueueMultipleReleases(artistName, selections, preset)
-                                        currentTab = AppDestination.DOWNLOADS
-                                    },
-                                    onToggleYoutubeSelection = viewModel::toggleYoutubeSelection,
-                                    onDownloadYoutubeBatch = { preset ->
-                                        viewModel.downloadSelectedYoutube(preset)
-                                        currentTab = AppDestination.DOWNLOADS
-                                    },
-                                    onOpenFormatPreview = { url, title, uploader, thumb, dur ->
-                                        viewModel.openFormatPreview(url, title, uploader, thumb, dur)
-                                    },
-                                    onPreviewYoutubeOnline = viewModel::previewOnlineYoutube,
-                                    onDismissPreview = viewModel::dismissPreview,
-                                    onSelectFormat = viewModel::selectFormat,
-                                    onTogglePlaylistEntry = viewModel::togglePlaylistEntrySelection,
-                                    onSelectAllPlaylistEntries = viewModel::selectAllPlaylistEntries,
-                                    onCreateFolderQuick = { name -> viewModel.createFolder(name, uiState.currentFolderId) },
-                                    onCreatePlaylistQuick = { name -> viewModel.createPlaylist(name) },
-                                    onEnqueueFromPreview = { fId, pId ->
-                                        viewModel.enqueueFromPreview(fId, pId)
-                                        currentTab = AppDestination.DOWNLOADS
-                                    },
-                                    onOpenDownloadsTab = { currentTab = AppDestination.DOWNLOADS },
-                                    onNavigateToPlayer = { currentTab = AppDestination.PLAYER }
-                                )
+                                AppDestination.SEARCH -> Column(modifier = Modifier.fillMaxSize()) {
+                                    // Clean Discover | Downloads segmented switch with live badge
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.background)
+                                            .padding(horizontal = 20.dp, vertical = 8.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .padding(3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        SearchSegment.entries.forEach { seg ->
+                                            val active = searchSegment == seg
+                                            val badge = if (seg == SearchSegment.DOWNLOADS && activeDownloadCount > 0) " ($activeDownloadCount)" else ""
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(
+                                                        if (active) MaterialTheme.colorScheme.secondary
+                                                        else Color.Transparent
+                                                    )
+                                                    .clickable { searchSegment = seg }
+                                                    .padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "${seg.label}$badge",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    color = if (active) MaterialTheme.colorScheme.onSecondary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        if (searchSegment == SearchSegment.DISCOVER) {
+                                            ConverterScreen(
+                                                uiState = uiState,
+                                                downloadJobs = downloadJobs,
+                                                transferTelemetry = transferTelemetry,
+                                                onQueryChanged = viewModel::onQueryChanged,
+                                                onSearchFilterSelected = viewModel::onSearchFilterSelected,
+                                                onSubmitOmnibox = viewModel::submitOmnibox,
+                                                onRetryTelegramSearch = viewModel::retryTelegramSearch,
+                                                onLoadMoreTelegram = viewModel::loadMoreTelegramSearch,
+                                                onUpdateEngine = viewModel::updateExtractorEngineAndRetry,
+                                                onPlaySavedItem = { item -> viewModel.playerController.playItem(item, uiState.allItems) },
+                                                onStreamTelegram = viewModel::streamTelegramResult,
+                                                onToggleTelegramSelection = viewModel::toggleTelegramSelection,
+                                                onDownloadTelegramBatch = {
+                                                    viewModel.downloadTelegramResults(it)
+                                                    searchSegment = SearchSegment.DOWNLOADS
+                                                },
+                                                onOpenArtistDiscography = { artist -> viewModel.openArtistDiscography(artist) },
+                                                onOpenAlbumDiscography = viewModel::openAlbumInDiscography,
+                                                onDownloadCatalogTrack = { track ->
+                                                    viewModel.enqueueSingleCatalogTrack(track)
+                                                    searchSegment = SearchSegment.DOWNLOADS
+                                                },
+                                                onPreviewCatalogTrack = { track ->
+                                                    viewModel.previewCatalogTrackOnline(track)
+                                                },
+                                                onRetryArtistDiscography = viewModel::retryArtistDiscography,
+                                                onDismissArtistDiscography = viewModel::dismissArtistDiscography,
+                                                onLoadReleaseTracks = viewModel::loadReleaseTracks,
+                                                onDownloadReleaseTracks = { artistName, release, tracks, preset ->
+                                                    viewModel.enqueueReleaseTracks(artistName, release, tracks, preset)
+                                                    searchSegment = SearchSegment.DOWNLOADS
+                                                },
+                                                onDownloadMultipleReleases = { artistName, selections, preset ->
+                                                    viewModel.enqueueMultipleReleases(artistName, selections, preset)
+                                                    searchSegment = SearchSegment.DOWNLOADS
+                                                },
+                                                onToggleYoutubeSelection = viewModel::toggleYoutubeSelection,
+                                                onDownloadYoutubeBatch = { preset ->
+                                                    viewModel.downloadSelectedYoutube(preset)
+                                                    searchSegment = SearchSegment.DOWNLOADS
+                                                },
+                                                onOpenFormatPreview = { url, title, uploader, thumb, dur ->
+                                                    viewModel.openFormatPreview(url, title, uploader, thumb, dur)
+                                                },
+                                                onPreviewYoutubeOnline = viewModel::previewOnlineYoutube,
+                                                onDismissPreview = viewModel::dismissPreview,
+                                                onSelectFormat = viewModel::selectFormat,
+                                                onTogglePlaylistEntry = viewModel::togglePlaylistEntrySelection,
+                                                onSelectAllPlaylistEntries = viewModel::selectAllPlaylistEntries,
+                                                onCreateFolderQuick = { name -> viewModel.createFolder(name, uiState.currentFolderId) },
+                                                onCreatePlaylistQuick = { name -> viewModel.createPlaylist(name) },
+                                                onEnqueueFromPreview = { fId, pId ->
+                                                    viewModel.enqueueFromPreview(fId, pId)
+                                                    searchSegment = SearchSegment.DOWNLOADS
+                                                },
+                                                onOpenDownloadsTab = { searchSegment = SearchSegment.DOWNLOADS },
+                                                onNavigateToPlayer = { currentTab = AppDestination.PLAYER }
+                                            )
+                                        } else {
+                                            DownloadsScreen(
+                                                jobs = downloadJobs,
+                                                telemetry = transferTelemetry,
+                                                libraryItems = uiState.allItems,
+                                                onPause = viewModel::pauseJob,
+                                                onResume = viewModel::resumeJob,
+                                                onCancel = viewModel::cancelJob,
+                                                onRetry = viewModel::retryJob,
+                                                onRetryAllFailed = viewModel::retryAllFailedJobs,
+                                                onRemove = viewModel::removeDownloadJob,
+                                                onDeleteItemWithScope = viewModel::deleteMediaItemWithScope,
+                                                onClearCompleted = viewModel::clearCompletedJobs,
+                                                onPlayJob = { job ->
+                                                    viewModel.playDownloadedJob(job)
+                                                    currentTab = AppDestination.PLAYER
+                                                },
+                                                onOpenFile = viewModel::openDownloadedFile,
+                                                onOpenFolder = viewModel::openDownloadsFolder,
+                                                onCopyPath = viewModel::copyJobPath,
+                                                onShareJob = viewModel::shareDownloadedFile,
+                                                onOpenInTelegram = viewModel::openJobInTelegram
+                                            )
+                                        }
+                                    }
+                                }
                                 AppDestination.LIBRARY -> LibraryScreen(
                                     uiState = uiState,
                                     onViewModeChange = viewModel::setLibraryViewMode,
@@ -369,29 +440,8 @@ class MainActivity : ComponentActivity() {
                                     onShareItem = viewModel::shareMediaItem,
                                     onRenameItem = viewModel::renameMediaItem,
                                     onDeleteItemWithScope = viewModel::deleteMediaItemWithScope,
-                                    onNavigateToPlayer = { currentTab = AppDestination.PLAYER }
-                                )
-                                AppDestination.DOWNLOADS -> DownloadsScreen(
-                                    jobs = downloadJobs,
-                                    telemetry = transferTelemetry,
-                                    libraryItems = uiState.allItems,
-                                    onPause = viewModel::pauseJob,
-                                    onResume = viewModel::resumeJob,
-                                    onCancel = viewModel::cancelJob,
-                                    onRetry = viewModel::retryJob,
-                                    onRetryAllFailed = viewModel::retryAllFailedJobs,
-                                    onRemove = viewModel::removeDownloadJob,
-                                    onDeleteItemWithScope = viewModel::deleteMediaItemWithScope,
-                                    onClearCompleted = viewModel::clearCompletedJobs,
-                                    onPlayJob = { job ->
-                                        viewModel.playDownloadedJob(job)
-                                        currentTab = AppDestination.PLAYER
-                                    },
-                                    onOpenFile = viewModel::openDownloadedFile,
-                                    onOpenFolder = viewModel::openDownloadsFolder,
-                                    onCopyPath = viewModel::copyJobPath,
-                                    onShareJob = viewModel::shareDownloadedFile,
-                                    onOpenInTelegram = viewModel::openJobInTelegram
+                                    onNavigateToPlayer = { currentTab = AppDestination.PLAYER },
+                                    onSyncLibrary = viewModel::syncLibraryAndCloud
                                 )
                                 AppDestination.PLAYER -> PlayerTabScreen(
                                     player = viewModel.playerController.player,
@@ -456,7 +506,9 @@ class MainActivity : ComponentActivity() {
                                     onCheckAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
                                     onDownloadAndInstallUpdate = viewModel::downloadAndInstallAppUpdate,
                                     onInstallReadyApk = viewModel::installPendingApk,
-                                    onUpdateExtractor = viewModel::updateExtractorEngine
+                                    onUpdateExtractor = viewModel::updateExtractorEngine,
+                                    onAskBeforeDownloadChanged = viewModel::setAskBeforeDownload,
+                                    onAutoUpdateEnginesChanged = viewModel::setAutoUpdateEnginesOnWifi
                                 )
                             }
                             }

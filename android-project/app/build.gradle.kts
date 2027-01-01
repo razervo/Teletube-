@@ -18,8 +18,8 @@ fun propOrEnv(name: String, defaultValue: String): String {
 
 val appDisplayName = propOrEnv("APP_NAME", "TeleTube")
 val appId = propOrEnv("APP_ID", "com.teletube.app")
-val baseVersionCode = propOrEnv("VERSION_CODE", "1").toIntOrNull()?.coerceAtLeast(1) ?: 1
-val appVersionName = propOrEnv("VERSION_NAME", "1.0.0")
+val baseVersionCode = propOrEnv("VERSION_CODE", "30").toIntOrNull()?.coerceAtLeast(1) ?: 30
+val appVersionName = propOrEnv("VERSION_NAME", "3.0.0")
 val updateManifestUrl = propOrEnv("UPDATE_MANIFEST_URL", "")
 val distributionBaseUrl = propOrEnv("DISTRIBUTION_BASE_URL", "")
 val telegramApiId = propOrEnv("TELEGRAM_API_ID", "0").toIntOrNull()?.coerceAtLeast(0) ?: 0

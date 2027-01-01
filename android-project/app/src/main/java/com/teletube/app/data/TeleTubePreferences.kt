@@ -768,6 +768,34 @@ class TeleTubePreferences(context: Context) {
         prefs.edit().putBoolean(KEY_SPONSORBLOCK, enabled).apply()
     }
 
+    fun getAskBeforeDownload(): Boolean =
+        prefs.getBoolean(KEY_ASK_BEFORE_DOWNLOAD, false)
+
+    fun setAskBeforeDownload(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ASK_BEFORE_DOWNLOAD, enabled).apply()
+    }
+
+    fun getAutoUpdateEnginesOnWifi(): Boolean =
+        prefs.getBoolean(KEY_AUTO_UPDATE_ENGINES_WIFI, true)
+
+    fun setAutoUpdateEnginesOnWifi(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_UPDATE_ENGINES_WIFI, enabled).apply()
+    }
+
+    fun getLastEngineCheckAt(): Long =
+        prefs.getLong(KEY_LAST_ENGINE_CHECK_AT, 0L)
+
+    fun setLastEngineCheckAt(ts: Long) {
+        prefs.edit().putLong(KEY_LAST_ENGINE_CHECK_AT, ts).apply()
+    }
+
+    fun getLastEngineVersion(): String =
+        prefs.getString(KEY_LAST_ENGINE_VERSION, "2026.12.latest").orEmpty()
+
+    fun setLastEngineVersion(version: String) {
+        prefs.edit().putString(KEY_LAST_ENGINE_VERSION, version).apply()
+    }
+
     fun getEmbedLyricsEnabled(): Boolean =
         prefs.getBoolean(KEY_EMBED_LYRICS, true)
 
@@ -1091,6 +1119,10 @@ class TeleTubePreferences(context: Context) {
         private const val KEY_EQ_BANDS = "eq_bands"
         private const val KEY_BASS_BOOST = "eq_bass_boost"
         private const val KEY_SPONSORBLOCK = "sponsorblock_enabled"
+        private const val KEY_ASK_BEFORE_DOWNLOAD = "ask_before_download_popup"
+        private const val KEY_AUTO_UPDATE_ENGINES_WIFI = "auto_update_engines_wifi"
+        private const val KEY_LAST_ENGINE_CHECK_AT = "last_engine_check_at"
+        private const val KEY_LAST_ENGINE_VERSION = "last_engine_version"
         private const val KEY_EMBED_LYRICS = "embed_lyrics_enabled"
         private const val KEY_YT_PO_TOKEN = "youtube_po_token"
         private const val KEY_AUTO_SPLIT = "auto_split_2gb_enabled"

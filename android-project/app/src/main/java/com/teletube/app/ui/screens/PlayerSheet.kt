@@ -40,6 +40,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.BrightnessMedium
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -50,6 +51,9 @@ import androidx.compose.material.icons.outlined.Forward10
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
@@ -67,6 +71,7 @@ import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -111,6 +116,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.teletube.app.model.AudioEqPreset
@@ -120,6 +126,7 @@ import com.teletube.app.model.LibraryEntry
 import com.teletube.app.model.MediaFolder
 import com.teletube.app.model.PlaybackUiState
 import com.teletube.app.model.RepeatModeState
+import com.teletube.app.model.VideoAspectMode
 import com.teletube.app.ui.components.AddToPlaylistSheet
 import com.teletube.app.ui.components.ArtworkThumb
 import com.teletube.app.ui.components.DeleteMediaDialog
@@ -337,6 +344,9 @@ fun PlayerTabScreen(
     val accent = accentColorForHex(state.accentColorHex)
 
     var audioStageTab by remember { mutableStateOf(AudioStageTab.ARTWORK) }
+    var videoAspectMode by remember { mutableStateOf(VideoAspectMode.FIT) }
+    var isVideoTouchLocked by remember { mutableStateOf(false) }
+    var audioOnlyMode by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
     var showMoveSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -344,6 +354,25 @@ fun PlayerTabScreen(
     var showMoreMenu by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showSleepMenu by remember { mutableStateOf(false) }
+
+    val cycleVideoAspect: () -> Unit = {
+        val all = VideoAspectMode.entries
+        videoAspectMode = all[(all.indexOf(videoAspectMode) + 1) % all.size]
+    }
+    val resolveResizeMode: (VideoAspectMode) -> Int = { mode ->
+        when (mode) {
+            VideoAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            VideoAspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            VideoAspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        }
+    }
+
+    LaunchedEffect(item?.id) {
+        if (item == null || !item.isVideo) {
+            audioOnlyMode = false
+            isVideoTouchLocked = false
+        }
+    }
 
     // Dedicated Picture-in-Picture minimal surface (no controls/chrome)
     if (state.inPipMode && item != null && item.isVideo) {
@@ -372,7 +401,7 @@ fun PlayerTabScreen(
         return
     }
 
-    // Fullscreen Video Mode with tap-to-toggle transport overlay
+    // Fullscreen Video Mode with tap-to-toggle transport overlay & touch lock
     if (state.isFullscreenVideo && item != null && item.isVideo) {
         var controlsVisible by remember { mutableStateOf(true) }
         val maxDur = state.durationMs.coerceAtLeast(1L).toFloat()
@@ -381,6 +410,7 @@ fun PlayerTabScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black),
+            gesturesEnabled = !isVideoTouchLocked,
             onSingleTap = { controlsVisible = !controlsVisible },
             onSkipBy = { delta ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -392,6 +422,7 @@ fun PlayerTabScreen(
                     PlayerView(ctx).apply {
                         useController = false
                         keepScreenOn = true
+                        resizeMode = resolveResizeMode(videoAspectMode)
                         this.player = player
                     }
                 },
@@ -399,6 +430,7 @@ fun PlayerTabScreen(
                     if (view.player !== player) {
                         view.player = player
                     }
+                    view.resizeMode = resolveResizeMode(videoAspectMode)
                 },
                 onRelease = { view ->
                     if (view.player === player) {
@@ -408,83 +440,137 @@ fun PlayerTabScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            AnimatedVisibility(
-                visible = controlsVisible,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxSize()
-            ) {
+            if (isVideoTouchLocked) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .padding(18.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { }
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            isVideoTouchLocked = false
+                            controlsVisible = true
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 24.dp)
                     ) {
-                        Text(
-                            text = item.name.substringBeforeLast('.'),
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = onEnterPip) {
-                            Icon(Icons.Outlined.PictureInPictureAlt, "Picture-in-Picture", tint = Color.White)
-                        }
-                        IconButton(onClick = onToggleFullscreen) {
-                            Icon(Icons.Outlined.FullscreenExit, "Exit fullscreen", tint = Color.White)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(24.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = { onSkipBy(-10_000L) }) {
-                            Icon(Icons.Outlined.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(34.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                                .clickable { onTogglePlay() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                if (state.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                "Play or pause",
-                                tint = Color.Black,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
-                        IconButton(onClick = { onSkipBy(10_000L) }) {
-                            Icon(Icons.Outlined.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(34.dp))
-                        }
-                    }
-
-                    Column(modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
-                        Slider(
-                            value = state.positionMs.toFloat().coerceIn(0f, maxDur),
-                            onValueChange = { onSeek(it.toLong()) },
-                            valueRange = 0f..maxDur,
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = Color.White,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                            )
-                        )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(formatClockMs(state.positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
-                            Text(formatClockMs(state.durationMs), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall)
+                            Icon(Icons.Outlined.LockOpen, "Unlock controls", tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text("Locked · Tap to unlock", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else {
+                AnimatedVisibility(
+                    visible = controlsVisible,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .padding(18.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = item.name.substringBeforeLast('.'),
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                cycleVideoAspect()
+                            }) {
+                                Icon(Icons.Outlined.AspectRatio, "Aspect ratio", tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(videoAspectMode.label, color = Color.White, style = MaterialTheme.typography.labelSmall)
+                            }
+                            IconButton(onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                isVideoTouchLocked = true
+                            }) {
+                                Icon(Icons.Outlined.Lock, "Lock controls", tint = Color.White)
+                            }
+                            IconButton(onClick = {
+                                audioOnlyMode = true
+                                onToggleFullscreen()
+                            }) {
+                                Icon(Icons.Outlined.Headphones, "Audio only", tint = Color.White)
+                            }
+                            IconButton(onClick = onEnterPip) {
+                                Icon(Icons.Outlined.PictureInPictureAlt, "Picture-in-Picture", tint = Color.White)
+                            }
+                            IconButton(onClick = onToggleFullscreen) {
+                                Icon(Icons.Outlined.FullscreenExit, "Exit fullscreen", tint = Color.White)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { onSkipBy(-10_000L) }) {
+                                Icon(Icons.Outlined.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(34.dp))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                                    .clickable { onTogglePlay() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    if (state.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                    "Play or pause",
+                                    tint = Color.Black,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                            }
+                            IconButton(onClick = { onSkipBy(10_000L) }) {
+                                Icon(Icons.Outlined.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(34.dp))
+                            }
+                        }
+
+                        Column(modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
+                            Slider(
+                                value = state.positionMs.toFloat().coerceIn(0f, maxDur),
+                                onValueChange = { onSeek(it.toLong()) },
+                                valueRange = 0f..maxDur,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color.White,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                                )
+                            )
+                            val clockStyle = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum"))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(formatClockMs(state.positionMs), color = Color.White, style = clockStyle)
+                                Text(formatClockMs(state.durationMs), color = Color.White.copy(alpha = 0.8f), style = clockStyle)
+                            }
                         }
                     }
                 }
@@ -637,13 +723,14 @@ fun PlayerTabScreen(
 
             // Artwork / Lyrics / EQ or Gesture-enabled Video viewport
             item {
-                if (item.isVideo) {
+                if (item.isVideo && !audioOnlyMode) {
                     VideoGestureSurface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
                             .clip(RoundedCornerShape(18.dp))
                             .background(Color.Black),
+                        gesturesEnabled = !isVideoTouchLocked,
                         onSingleTap = { onTogglePlay() },
                         onSkipBy = { delta ->
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -655,6 +742,7 @@ fun PlayerTabScreen(
                                 PlayerView(ctx).apply {
                                     useController = false
                                     keepScreenOn = true
+                                    resizeMode = resolveResizeMode(videoAspectMode)
                                     this.player = player
                                 }
                             },
@@ -662,6 +750,7 @@ fun PlayerTabScreen(
                                 if (view.player !== player) {
                                     view.player = player
                                 }
+                                view.resizeMode = resolveResizeMode(videoAspectMode)
                             },
                             onRelease = { view ->
                                 if (view.player === player) {
@@ -670,30 +759,110 @@ fun PlayerTabScreen(
                             },
                             modifier = Modifier.fillMaxSize()
                         )
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black.copy(alpha = 0.55f))
-                        ) {
-                            IconButton(onClick = onEnterPip, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Outlined.PictureInPictureAlt, "PiP", tint = Color.White, modifier = Modifier.size(18.dp))
+                        if (isVideoTouchLocked) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { }
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        isVideoTouchLocked = false
+                                    },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = Color.Black.copy(alpha = 0.72f),
+                                    modifier = Modifier.align(Alignment.Center)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.LockOpen, "Unlock", tint = Color.White, modifier = Modifier.size(16.dp))
+                                        Text("Unlock", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
-                            IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Outlined.Fullscreen, "Fullscreen", tint = Color.White, modifier = Modifier.size(20.dp))
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black.copy(alpha = 0.58f)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        cycleVideoAspect()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text(videoAspectMode.label, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        isVideoTouchLocked = true
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Lock, "Lock", tint = Color.White, modifier = Modifier.size(17.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        audioOnlyMode = true
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Headphones, "Audio only", tint = Color.White, modifier = Modifier.size(17.dp))
+                                }
+                                IconButton(onClick = onEnterPip, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Outlined.PictureInPictureAlt, "PiP", tint = Color.White, modifier = Modifier.size(17.dp))
+                                }
+                                IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Outlined.Fullscreen, "Fullscreen", tint = Color.White, modifier = Modifier.size(19.dp))
+                                }
                             }
                         }
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Swipe left side for brightness · right side for volume · double-tap to seek ±10s",
+                        text = "Swipe left: brightness · right: volume · double-tap: ±10s",
                         style = MaterialTheme.typography.labelSmall,
                         color = muted.copy(alpha = 0.78f),
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
                     )
                 } else {
+                    if (item.isVideo && audioOnlyMode) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f))
+                                .clickable { audioOnlyMode = false }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Outlined.Videocam, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Audio-only active · Tap to restore video",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -750,6 +919,7 @@ fun PlayerTabScreen(
                         when (stage) {
                             AudioStageTab.ARTWORK -> {
                                 val artUrl = state.artworkUrl ?: item.thumbnailUrl
+                                var artSwipeX by remember(item.id) { mutableFloatStateOf(0f) }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -757,6 +927,23 @@ fun PlayerTabScreen(
                                         .aspectRatio(1f)
                                         .shadow(18.dp, RoundedCornerShape(22.dp))
                                         .clip(RoundedCornerShape(22.dp))
+                                        .pointerInput(item.id) {
+                                            detectHorizontalDragGestures(
+                                                onDragStart = { artSwipeX = 0f },
+                                                onHorizontalDrag = { _, dragAmount -> artSwipeX += dragAmount },
+                                                onDragEnd = {
+                                                    if (artSwipeX < -95f) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onNext()
+                                                    } else if (artSwipeX > 95f) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onPrev()
+                                                    }
+                                                    artSwipeX = 0f
+                                                },
+                                                onDragCancel = { artSwipeX = 0f }
+                                            )
+                                        }
                                         .background(
                                             Brush.linearGradient(
                                                 colors = listOf(
@@ -1314,6 +1501,7 @@ private fun PlayerActionChip(
 @Composable
 private fun VideoGestureSurface(
     modifier: Modifier,
+    gesturesEnabled: Boolean = true,
     onSingleTap: () -> Unit,
     onSkipBy: (Long) -> Unit,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
@@ -1332,7 +1520,8 @@ private fun VideoGestureSurface(
 
     Box(
         modifier = modifier
-            .pointerInput(Unit) {
+            .pointerInput(gesturesEnabled) {
+                if (!gesturesEnabled) return@pointerInput
                 detectTapGestures(
                     onTap = { onSingleTap() },
                     onDoubleTap = { offset ->
@@ -1346,7 +1535,8 @@ private fun VideoGestureSurface(
                     }
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(gesturesEnabled) {
+                if (!gesturesEnabled) return@pointerInput
                 var adjustingBrightness = true
                 var currentLevel = 0.5f
                 detectVerticalDragGestures(

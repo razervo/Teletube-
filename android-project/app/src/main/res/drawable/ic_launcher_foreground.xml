@@ -3,25 +3,26 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Right-pointing YouTube-red Telegram paper airplane forming a Play button silhouette -->
-    <!-- Upper bright crimson wing -->
+    <!-- Subtle grounded shadow beneath paper airplane -->
     <path
-        android:pathData="M31.5,31.2 C29.2,29.9 26.8,32.1 27.6,34.6 L35.2,52.8 L79.8,54.0 L31.5,31.2 Z"
-        android:fillColor="#FF0033" />
+        android:pathData="M26.5,56.5 L77.5,35.8 C79.8,34.9 81.8,36.7 81.0,39.2 L72.2,74.8 C71.6,77.2 69.2,78.4 67.1,76.8 L53.4,66.6 L46.2,73.2 C45.0,74.3 43.2,73.8 42.8,72.1 L40.5,60.4 L26.9,57.5 C25.0,57.1 24.9,57.0 26.5,56.5 Z"
+        android:fillColor="#0D4E78"
+        android:fillAlpha="0.30" />
+    <!-- Primary vivid red Telegram paper airplane -->
+    <path
+        android:pathData="M26.2,54.0 L77.5,33.5 C79.9,32.6 81.9,34.4 81.2,37.0 L72.2,72.6 C71.6,75.1 69.1,76.2 67.0,74.6 L53.2,64.4 L46.0,71.1 C44.8,72.2 42.9,71.6 42.5,69.9 L40.2,58.2 L26.6,55.2 C24.6,54.7 24.6,54.6 26.2,54.0 Z"
+        android:fillColor="#FF1A40" />
     <!-- Deeper crimson origami center fold -->
     <path
-        android:pathData="M35.2,52.8 L79.8,54.0 L42.5,58.8 L39.2,71.8 Z"
-        android:fillColor="#B80022" />
-    <!-- Folded under-wing shadow crease -->
+        android:pathData="M40.2,58.2 L74.2,38.0 L47.8,61.6 L45.7,70.9 C45.0,71.6 43.5,71.5 42.9,70.2 Z"
+        android:fillColor="#B50522" />
+    <!-- Under-wing shadow crease -->
     <path
-        android:pathData="M42.5,58.8 L48.4,62.8 L39.2,71.8 Z"
-        android:fillColor="#8C0019" />
-    <!-- Lower vivid crimson-red wing closing the Play triangle -->
+        android:pathData="M47.8,61.6 L53.2,64.4 L46.0,71.1 C45.5,71.5 45.2,71.3 45.7,70.9 Z"
+        android:fillColor="#820317" />
+    <!-- Crisp upper wing highlight -->
     <path
-        android:pathData="M42.5,58.8 L79.8,54.0 L32.2,76.8 C29.8,77.9 27.4,75.8 28.2,73.3 L39.2,71.8 L48.4,62.8 Z"
-        android:fillColor="#E1062C" />
-    <!-- Crisp specular top-ridge highlight for depth -->
-    <path
-        android:pathData="M35.2,52.8 L79.8,54.0 L42.5,58.8 L34.2,54.1 Z"
-        android:fillColor="#FF4D6D" />
+        android:pathData="M26.2,54.0 L77.5,33.5 C79.0,32.9 80.3,33.5 80.9,34.6 L40.2,58.2 L26.6,55.2 C25.0,54.8 24.8,54.5 26.2,54.0 Z"
+        android:fillColor="#FF5C77"
+        android:fillAlpha="0.52" />
 </vector>

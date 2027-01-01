@@ -3,14 +3,13 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Clean bright canvas for adaptive icon masking -->
+    <!-- Full-bleed Telegram-blue adaptive icon background -->
     <path
         android:pathData="M0,0h108v108h-108z"
-        android:fillColor="#F4F4F6" />
-    <!-- Crisp white rounded-square YouTube-style card -->
+        android:fillColor="#229ED9" />
+    <!-- Subtle inner rounded square sheen -->
     <path
-        android:pathData="M30,16h48c7.73,0 14,6.27 14,14v48c0,7.73 -6.27,14 -14,14h-48c-7.73,0 -14,-6.27 -14,-14v-48c0,-7.73 6.27,-14 14,-14z"
-        android:fillColor="#FFFFFF"
-        android:strokeColor="#E2E2E8"
-        android:strokeWidth="1.5" />
+        android:pathData="M26,12h56c7.73,0 14,6.27 14,14v56c0,7.73 -6.27,14 -14,14h-56c-7.73,0 -14,-6.27 -14,-14v-56c0,-7.73 6.27,-14 14,-14z"
+        android:fillColor="#2AABEE"
+        android:fillAlpha="0.28" />
 </vector>

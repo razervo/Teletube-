@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Share
@@ -110,7 +111,8 @@ fun LibraryScreen(
     onShareItem: (LibraryEntry.MediaFile) -> Unit,
     onRenameItem: (LibraryEntry.MediaFile, String) -> Unit,
     onDeleteItemWithScope: (LibraryEntry.MediaFile, DeleteScope) -> Unit,
-    onNavigateToPlayer: () -> Unit
+    onNavigateToPlayer: () -> Unit,
+    onSyncLibrary: () -> Unit = {}
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var newNameText by remember { mutableStateOf("") }
@@ -146,6 +148,9 @@ fun LibraryScreen(
                 letterSpacing = (-0.5).sp
             )
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(onClick = onSyncLibrary) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Sync Device and Cloud", tint = if (uiState.isLibrarySyncing) accent else muted)
+                }
                 IconButton(onClick = { showSearch = !showSearch }) {
                     Icon(Icons.Outlined.Search, contentDescription = "Filter library", tint = if (showSearch) accent else muted)
                 }
@@ -158,6 +163,19 @@ fun LibraryScreen(
                 }
             }
         }
+
+        val deviceCount = uiState.allItems.count { !it.isCloudOnly }
+        val cloudCount = uiState.allItems.count { it.telegramRecord != null }
+        Text(
+            text = if (uiState.isLibrarySyncing) {
+                "Syncing TeleTube, Music, Video & Telegram Cloud…"
+            } else {
+                "$deviceCount on device · $cloudCount in Telegram Cloud"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = muted,
+            modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+        )
 
         if (showSearch) {
             Spacer(Modifier.height(8.dp))

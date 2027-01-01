@@ -27,7 +27,7 @@ import java.io.File
 object MediaStorage {
 
     const val PUBLIC_FOLDER_NAME = "TeleTube"
-    private val SUPPORTED_EXTENSIONS = setOf("mp3", "m4a", "mp4")
+    private val SUPPORTED_EXTENSIONS = setOf("mp3", "m4a", "flac", "opus", "ogg", "wav", "mp4", "mkv", "webm")
 
     data class ExportedMedia(
         val fileName: String,
@@ -304,6 +304,42 @@ object MediaStorage {
                 }
         }
 
+        // 2b. Device Music & Video folders via MediaStore so Library mirrors local drive + Telegram Cloud
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            queryDeviceAudioAndVideoItems(context).forEach { ms ->
+                val nameKey = ms.name.lowercase()
+                if (seenKeys.any { it.endsWith("/$nameKey") }) return@forEach
+                val dedupeKey = "device/${ms.subfolder.orEmpty().lowercase()}/$nameKey"
+                if (!seenKeys.add(dedupeKey)) return@forEach
+                val id = "device_${ms.name}"
+                val cloud = cloudByName[nameKey]
+                if (cloud != null) matchedCloudIds += cloud.id
+                val dispPath = if (!ms.subfolder.isNullOrBlank()) {
+                    "${ms.subfolder}/${ms.name}"
+                } else {
+                    ms.name
+                }
+                result += LibraryEntry.MediaFile(
+                    id = id,
+                    name = ms.name,
+                    lastModified = ms.lastModified,
+                    extension = ms.name.substringAfterLast('.', "mp3").lowercase(),
+                    sizeBytes = ms.sizeBytes,
+                    mimeType = ms.mimeType,
+                    file = null,
+                    contentUri = ms.uri,
+                    durationSeconds = cloud?.durationSeconds,
+                    tags = tagsMap[id].orEmpty().ifEmpty { cloud?.tags.orEmpty() },
+                    folderId = folderMap[id] ?: cloud?.folderId,
+                    telegramRecord = cloud,
+                    albumName = albumMap[id] ?: ms.subfolder?.substringAfterLast('/'),
+                    displayPath = dispPath,
+                    isCloudOnly = false,
+                    isCachedLocally = true
+                )
+            }
+        }
+
         // 3. Telegram Saved Messages / Cloud-only entries
         cloudRecords
             .filterNot { it.id in matchedCloudIds }
@@ -402,6 +438,68 @@ object MediaStorage {
                         lastModified = cursor.getLong(modCol) * 1000L,
                         subfolder = sub
                     )
+                }
+            }
+        }
+        return rows
+    }
+
+    private fun queryDeviceAudioAndVideoItems(context: Context): List<MediaStoreRow> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
+        val rows = mutableListOf<MediaStoreRow>()
+        val queries = listOf(
+            Triple(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Audio.Media.RELATIVE_PATH,
+                "Music"
+            ),
+            Triple(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Video.Media.RELATIVE_PATH,
+                "Movies"
+            )
+        )
+        queries.forEach { (contentUri, relColName, fallbackDir) ->
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                relColName
+            )
+            runCatching {
+                context.contentResolver.query(
+                    contentUri,
+                    projection,
+                    null,
+                    null,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                    val modCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val relCol = cursor.getColumnIndexOrThrow(relColName)
+                    var count = 0
+                    while (cursor.moveToNext() && count < 250) {
+                        val name = cursor.getString(nameCol) ?: continue
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (ext !in SUPPORTED_EXTENSIONS) continue
+                        val id = cursor.getLong(idCol)
+                        val rel = cursor.getString(relCol).orEmpty().trim('/')
+                        val uri = ContentUris.withAppendedId(contentUri, id)
+                        rows += MediaStoreRow(
+                            uri = uri,
+                            name = name,
+                            mimeType = cursor.getString(mimeCol) ?: mimeTypeFor(ext),
+                            sizeBytes = cursor.getLong(sizeCol),
+                            lastModified = cursor.getLong(modCol) * 1000L,
+                            subfolder = rel.ifBlank { fallbackDir }
+                        )
+                        count++
+                    }
                 }
             }
         }
@@ -617,7 +715,12 @@ object MediaStorage {
     fun mimeTypeFor(extension: String): String = when (extension.lowercase()) {
         "mp3" -> "audio/mpeg"
         "m4a" -> "audio/mp4"
+        "flac" -> "audio/flac"
+        "opus", "ogg" -> "audio/ogg"
+        "wav" -> "audio/wav"
         "mp4" -> "video/mp4"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
         else -> "application/octet-stream"
     }
 

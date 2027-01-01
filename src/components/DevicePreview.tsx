@@ -21,11 +21,13 @@ import {
   FolderPlus,
   GripVertical,
   HardDrive,
+  Headphones,
   Library,
   ListMusic,
   Loader2,
   ListEnd,
   Lock,
+  LockOpen,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -107,9 +109,27 @@ import {
   UnifiedSearchFilter,
 } from '../data/sampleMedia';
 
-type BottomTab = 'search' | 'library' | 'downloads' | 'player' | 'settings';
+type BottomTab = 'search' | 'library' | 'player' | 'settings';
+type SearchSegment = 'discover' | 'downloads';
+type VideoAspectMode = 'Fit' | 'Fill' | 'Zoom';
 type AuthPhase = 'phone' | 'otp' | 'ready';
 type AudioStageTab = 'art' | 'lyrics' | 'eq';
+
+interface EngineComponentRow {
+  id: string;
+  name: string;
+  version: string;
+  detail: string;
+  status: 'Up to date' | 'Checking…' | 'Updating…' | 'Updated';
+}
+
+const DEFAULT_ENGINE_COMPONENTS: EngineComponentRow[] = [
+  { id: 'ytdlp', name: 'yt-dlp Extractor', version: '0.18.1 runtime', detail: 'Multi-client + SponsorBlock', status: 'Up to date' },
+  { id: 'ffmpeg', name: 'FFmpeg & FFprobe', version: '0.18.1 bundle', detail: 'FLAC / Opus / ID3 muxing', status: 'Up to date' },
+  { id: 'aria2c', name: 'aria2c Accelerator', version: '0.18.1 bundle', detail: 'Multi-stream parallel fetch', status: 'Up to date' },
+  { id: 'tdlib', name: 'TDLib Cloud', version: '0.1.7', detail: 'Telegram Drive & sync index', status: 'Up to date' },
+  { id: 'media3', name: 'Media3 ExoPlayer', version: '1.5.1', detail: 'Gapless, DSP & PiP playback', status: 'Up to date' },
+];
 
 const EQ_PRESETS: Record<string, { label: string; bands: number[]; bass: number }> = {
   FLAT: { label: 'Flat', bands: [0, 0, 0, 0, 0], bass: 0 },
@@ -149,8 +169,9 @@ export function DevicePreview() {
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 5-tab navigation
+  // 4-tab navigation (merged Search & Downloads hub)
   const [activeTab, setActiveTab] = useState<BottomTab>('search');
+  const [searchSegment, setSearchSegment] = useState<SearchSegment>('discover');
   const [themePref, setThemePref] = useState<ThemePreference>('DARK');
 
   // Unified Search state (Saved + Telegram joined/public channels + Web)
@@ -250,10 +271,14 @@ export function DevicePreview() {
   const [videoHud, setVideoHud] = useState<{ label: string; pct: number } | null>(null);
   const [videoBrightness, setVideoBrightness] = useState(85);
   const [videoVolume, setVideoVolume] = useState(70);
+  const [videoAspectMode, setVideoAspectMode] = useState<VideoAspectMode>('Fit');
+  const [videoTouchLocked, setVideoTouchLocked] = useState(false);
+  const [audioOnlyMode, setAudioOnlyMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
   const [queueDragIdx, setQueueDragIdx] = useState<number | null>(null);
   const miniSwipeStartX = useRef<number | null>(null);
+  const artSwipeStartX = useRef<number | null>(null);
   const queueSwipeStartX = useRef<Record<string, number>>({});
 
   // Settings
@@ -264,6 +289,9 @@ export function DevicePreview() {
   const [cacheUsedMb, setCacheUsedMb] = useState(142);
   const [artLyricsCacheMb, setArtLyricsCacheMb] = useState(28);
   const [stagingTempMb, setStagingTempMb] = useState(14);
+  const [askBeforeDownload, setAskBeforeDownload] = useState(false);
+  const [autoUpdateEnginesOnWifi, setAutoUpdateEnginesOnWifi] = useState(true);
+  const [engineComponents, setEngineComponents] = useState<EngineComponentRow[]>(DEFAULT_ENGINE_COMPONENTS);
   const [wifiOnly, setWifiOnly] = useState(false);
   const [maxConcurrent, setMaxConcurrent] = useState(3);
   const [defaultPresetId, setDefaultPresetId] = useState('audio_mp3_320');
@@ -872,13 +900,71 @@ export function DevicePreview() {
     };
   }, [items, cacheUsedMb, artLyricsCacheMb, stagingTempMb]);
 
+  // Keep Downloads tab genuinely synced with real Library & Cloud files only
+  useEffect(() => {
+    setJobs((prev) => {
+      let changed = false;
+      const next: DownloadJob[] = [];
+      for (const job of prev) {
+        if (job.status !== 'COMPLETED' || !job.linkedItemId) {
+          next.push(job);
+          continue;
+        }
+        const match = items.find((it) => it.id === job.linkedItemId);
+        if (!match) {
+          changed = true;
+          continue;
+        }
+        const syncLabel =
+          match.inSavedMessages && !match.isCloudOnly
+            ? 'Synced · Device + Cloud'
+            : match.isCloudOnly
+            ? 'Cloud Only'
+            : 'Device Only';
+        if (job.statusLine !== syncLabel) {
+          changed = true;
+          next.push({ ...job, statusLine: syncLabel });
+        } else {
+          next.push(job);
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [items]);
+
+  const handleSmartEngineRepair = () => {
+    if (engineUpdating) return;
+    setEngineUpdating(true);
+    setUpdateMsg('Checking & repairing yt-dlp, FFmpeg & aria2c…');
+    setEngineComponents((prev) =>
+      prev.map((c) => (c.id === 'ytdlp' ? { ...c, status: 'Checking…' } : c))
+    );
+    window.setTimeout(() => {
+      setEngineComponents((prev) =>
+        prev.map((c) => (c.id === 'ytdlp' ? { ...c, status: 'Updating…' } : c))
+      );
+      window.setTimeout(() => {
+        setEngineComponents((prev) =>
+          prev.map((c) =>
+            c.id === 'ytdlp' ? { ...c, status: 'Updated', version: '0.18.1 runtime (latest)' } : c
+          )
+        );
+        setEngineUpdating(false);
+        setUpdateMsg('All extraction & media engines verified up to date.');
+        showToast('Engines updated & verified');
+      }, 650);
+    }, 450);
+  };
+
   const triggerCloudSync = () => {
     if (isCloudSyncing) return;
     setIsCloudSyncing(true);
     window.setTimeout(() => {
       setIsCloudSyncing(false);
       setCloudLastSyncAt(Date.now());
-      showToast(`Cloud Index synced · ${items.filter((i) => i.inSavedMessages || i.isCloudOnly).length} items indexed`);
+      const devCount = items.filter((i) => !i.isCloudOnly).length;
+      const cldCount = items.filter((i) => i.inSavedMessages || i.isCloudOnly).length;
+      showToast(`Synced · ${devCount} device · ${cldCount} Telegram Cloud`);
     }, 650);
   };
 
@@ -1001,8 +1087,44 @@ export function DevicePreview() {
     }));
     setJobs((prev) => [...newJobs, ...prev]);
     setSelectedYtIds([]);
-    setActiveTab('downloads');
+    setActiveTab('search');
+    setSearchSegment('downloads');
     showToast(`Queued ${chosen.length} ${ext.toUpperCase()} download${chosen.length === 1 ? '' : 's'}`);
+  };
+
+  const handleQuickOrPopupDownload = (res: SearchResultItem) => {
+    if (askBeforeDownload || res.isPlaylist) {
+      openPreview(res);
+      return;
+    }
+    const preset = OUTPUT_PRESETS.find((p) => p.id === defaultPresetId) || OUTPUT_PRESETS[2];
+    const isVideo = preset.category === 'VIDEO';
+    const d = Math.max(30, res.durationSeconds || 210);
+    const approxBytes = d * (isVideo ? 210_000 : preset.extension === 'flac' ? 115_000 : preset.extension === 'opus' ? 20_000 : 40_000);
+    const newJob: DownloadJob = {
+      id: `ytq_${Date.now()}`,
+      source: 'YOUTUBE_LINK',
+      title: res.title.replace(/\s*\(.+\)$/, ''),
+      isVideo,
+      extension: preset.extension,
+      sizeBytes: approxBytes,
+      bytesDownloaded: 0,
+      bytesPerSec: 0,
+      etaSeconds: 4,
+      progress: 4,
+      status: 'RUNNING',
+      statusLine: sponsorBlockEnabled ? `One-tap ${preset.label} · SponsorBlock` : `One-tap ${preset.label}`,
+      thumbnail: res.thumbnail,
+      targetFolderId: currentFolderId,
+      targetPlaylistId: null,
+      sponsorBlockEnabled,
+      embedLyricsEnabled,
+      isEncrypted: encryptCloudDefault,
+    };
+    setJobs((prev) => [newJob, ...prev]);
+    setActiveTab('search');
+    setSearchSegment('downloads');
+    showToast(`Queued ${preset.label} (fixed preset)`);
   };
 
   const submitOmnibox = () => {
@@ -1123,7 +1245,8 @@ export function DevicePreview() {
 
     setJobs((prev) => [...newJobs, ...prev]);
     setPreviewTarget(null);
-    setActiveTab('downloads');
+    setActiveTab('search');
+    setSearchSegment('downloads');
     showToast(
       isCollection
         ? `Queued ${newJobs.length} tracks → folder "${sanitizedAlbum}"`
@@ -1281,7 +1404,8 @@ export function DevicePreview() {
     setJobs((prev) => [...newJobs, ...prev]);
     setSelectedArtist(null);
     setSelectedCatalogTrackIds([]);
-    setActiveTab('downloads');
+    setActiveTab('search');
+    setSearchSegment('downloads');
     showToast(`Queued ${tracks.length} track${tracks.length === 1 ? '' : 's'} → ${relSubpath}`);
   };
 
@@ -1317,7 +1441,8 @@ export function DevicePreview() {
     }));
     setJobs((prev) => [...newJobs, ...prev]);
     setSelectedTgIds([]);
-    setActiveTab('downloads');
+    setActiveTab('search');
+    setSearchSegment('downloads');
     showToast(list.length === 1 ? 'Downloading from Telegram' : `Queued ${list.length} Telegram files`);
   };
 
@@ -1461,9 +1586,7 @@ export function DevicePreview() {
                   : 'linear-gradient(180deg, rgba(21,128,61,0.10) 0%, #F7F7FA 48%)',
               }}
             >
-              <div className="flex h-[72px] w-[72px] items-center justify-center rounded-[20px] border border-[#E2E2E8] bg-white shadow-xl">
-                <TeleTubeLogo size={62} />
-              </div>
+              <TeleTubeLogo size={72} className="shadow-2xl rounded-[18px]" />
               <h1 className="mt-3.5 font-display text-2xl font-bold tracking-[-0.03em]">
                 {isAddingAccount ? 'Add Telegram Account' : 'TeleTube'}
               </h1>
@@ -1582,15 +1705,15 @@ export function DevicePreview() {
             <>
               {/* Main Tab Viewport */}
               <div className="studio-scroll relative flex-1 overflow-y-auto">
-                {/* TAB 1: UNIFIED SEARCH */}
-                {activeTab === 'search' && (
+                {/* TAB 1: COMBINED SEARCH & DOWNLOADS HUB */}
+                {activeTab === 'search' && searchSegment === 'discover' && (
                   <div className="px-4 pb-6 pt-2">
                     <div className="flex items-center justify-between">
                       <h1 className="font-display text-2xl font-bold tracking-[-0.03em]">Search</h1>
                       {activeCount > 0 && (
                         <button
                           type="button"
-                          onClick={() => setActiveTab('downloads')}
+                          onClick={() => setSearchSegment('downloads')}
                           className={`text-[11px] font-semibold tabular-nums cursor-pointer ${accentText}`}
                         >
                           {transferTelemetry.downloadBytesPerSec > 0 || transferTelemetry.uploadBytesPerSec > 0
@@ -1611,9 +1734,36 @@ export function DevicePreview() {
                       )}
                     </div>
 
+                    {/* Segmented Discover | Downloads Switch */}
+                    <div className={`mt-2.5 grid grid-cols-2 gap-1 rounded-xl ${isDark ? 'bg-white/[0.06]' : 'bg-black/[0.05]'} p-1`}>
+                      <button
+                        type="button"
+                        onClick={() => setSearchSegment('discover')}
+                        className={`flex h-9 items-center justify-center rounded-lg text-[11.5px] font-semibold cursor-pointer ${
+                          searchSegment === 'discover'
+                            ? `${surface} shadow-sm`
+                            : mutedText
+                        }`}
+                      >
+                        Discover
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSearchSegment('downloads')}
+                        className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-[11.5px] font-semibold cursor-pointer ${mutedText}`}
+                      >
+                        <span>Downloads</span>
+                        {activeCount > 0 && (
+                          <span className={`flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9px] font-bold text-black tabular-nums ${accentBg}`}>
+                            {activeCount}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+
                     {activeCount > 0 && (
                       <div
-                        onClick={() => setActiveTab('downloads')}
+                        onClick={() => setSearchSegment('downloads')}
                         className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/10 cursor-pointer"
                       >
                         <div
@@ -1705,119 +1855,9 @@ export function DevicePreview() {
                       </div>
                     )}
 
-                    {/* Unified Home Discovery Canvas when idle */}
+                    {/* Clean Idle Discovery Canvas: Recently Saved only (no Browse Sources or Explore banner) */}
                     {!query.trim() ? (
-                      <div className="mt-3.5 space-y-4">
-                        <div
-                          className={`flex items-center gap-3 rounded-2xl border ${borderCol} p-3.5`}
-                          style={{
-                            background: isDark
-                              ? 'linear-gradient(135deg, rgba(255,26,64,0.12) 0%, #121218 55%, rgba(29,185,84,0.10) 100%)'
-                              : 'linear-gradient(135deg, rgba(255,26,64,0.08) 0%, #FFFFFF 55%, rgba(21,128,61,0.08) 100%)',
-                          }}
-                        >
-                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E2E2E8] bg-white shadow-sm">
-                            <TeleTubeLogo size={36} />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p className="text-[13px] font-bold leading-tight">
-                              Global Media &amp; Discography
-                            </p>
-                            <p className={`mt-0.5 truncate text-[10px] leading-snug ${mutedText}`}>
-                              YouTube · Telegram t.me/ · Deezer · Apple · Jamendo
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSearchFilter('ARTISTS');
-                              searchInputRef.current?.focus();
-                            }}
-                            className={`shrink-0 rounded-xl px-3 py-2 text-[11px] font-semibold cursor-pointer ${primaryBtn}`}
-                          >
-                            Explore
-                          </button>
-                        </div>
-
-                        <div>
-                          <p className={`mb-2 text-[11px] font-semibold ${mutedText}`}>
-                            Browse Sources
-                          </p>
-                          <div className={`divide-y ${dividerCol} overflow-hidden rounded-2xl border ${borderCol} ${surface}`}>
-                            {[
-                              {
-                                title: 'Telegram Channels',
-                                sub: 'Search t.me/ links, public & joined chats',
-                                f: 'TELEGRAM' as UnifiedSearchFilter,
-                                icon: Send,
-                                tint: 'bg-[#FF1A40]/15 text-[#FF1A40]',
-                              },
-                              {
-                                title: 'Artist Discographies',
-                                sub: 'Albums, EPs & singles from Deezer + Apple',
-                                f: 'ARTISTS' as UnifiedSearchFilter,
-                                icon: Music2,
-                                tint: 'bg-sky-500/15 text-sky-400',
-                              },
-                              {
-                                title: 'Open Music Archives',
-                                sub: 'Jamendo & Archive.org direct audio',
-                                f: 'TRACKS' as UnifiedSearchFilter,
-                                icon: Radio,
-                                tint: isDark ? 'bg-[#1DB954]/15 text-[#1DB954]' : 'bg-[#15803D]/15 text-[#15803D]',
-                              },
-                              {
-                                title: 'YouTube & Playlists',
-                                sub: 'Batch download in FLAC, Opus, MP3 & MP4',
-                                f: 'YOUTUBE' as UnifiedSearchFilter,
-                                icon: PlayCircle,
-                                tint: 'bg-rose-500/15 text-rose-400',
-                              },
-                            ].map((row) => {
-                              const RowIcon = row.icon;
-                              return (
-                                <button
-                                  key={row.title}
-                                  type="button"
-                                  onClick={() => {
-                                    setSearchFilter(row.f);
-                                    setQuery('');
-                                    searchInputRef.current?.focus();
-                                  }}
-                                  className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-white/[0.03] cursor-pointer"
-                                >
-                                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${row.tint}`}>
-                                    <RowIcon className="h-4 w-4" />
-                                  </span>
-                                  <div className="min-w-0 flex-1">
-                                    <p className="truncate text-[12px] font-semibold">{row.title}</p>
-                                    <p className={`truncate text-[10px] ${mutedText}`}>{row.sub}</p>
-                                  </div>
-                                  <ChevronRight className={`h-4 w-4 shrink-0 ${mutedText}`} />
-                                </button>
-                              );
-                            })}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const shared = buildYoutubeSearchResults('https://youtube.com/watch?v=demo_share');
-                                openPreview(shared[0]);
-                                showToast('Received shared link · choose codec');
-                              }}
-                              className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-white/[0.03] cursor-pointer"
-                            >
-                              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
-                                <Share2 className="h-4 w-4" />
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-[12px] font-semibold">Simulate Share-to-TeleTube</p>
-                                <p className={`truncate text-[10px] ${mutedText}`}>Instant sheet with FLAC, Opus & SponsorBlock</p>
-                              </div>
-                              <ChevronRight className={`h-4 w-4 shrink-0 ${mutedText}`} />
-                            </button>
-                          </div>
-                        </div>
-
+                      <div className="mt-4">
                         <div>
                           <p className={`mb-2 text-[11px] font-semibold ${mutedText}`}>Recently Saved</p>
                           <div className="flex gap-2.5 overflow-x-auto pb-1">
@@ -2206,7 +2246,7 @@ export function DevicePreview() {
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => openPreview(res)}
+                                      onClick={() => handleQuickOrPopupDownload(res)}
                                       className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                                     >
                                       <img
@@ -2220,7 +2260,14 @@ export function DevicePreview() {
                                           {isTop ? 'Top match · ' : ''}YouTube · {res.channel} · {formatDuration(res.durationSeconds)}
                                         </p>
                                       </div>
-                                      <MoreHorizontal className={`h-4 w-4 shrink-0 ${mutedText}`} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openPreview(res)}
+                                      aria-label="Choose format options"
+                                      className={`flex h-9 w-8 shrink-0 items-center justify-center rounded-lg cursor-pointer ${mutedText}`}
+                                    >
+                                      <MoreHorizontal className="h-4 w-4" />
                                     </button>
                                   </div>
                                 );
@@ -2297,12 +2344,12 @@ export function DevicePreview() {
                       )}
                     </div>
 
-                    {/* Quiet Cloud Index Sync strip */}
+                    {/* Quiet Dual-Sync Library strip (Device Music/Video/TeleTube + Telegram Cloud) */}
                     <div className={`mt-2 flex items-center justify-between gap-2 rounded-xl border ${borderCol} ${surface} px-3 py-1.5`}>
                       <div className="flex min-w-0 items-center gap-2">
                         <Cloud className={`h-3.5 w-3.5 shrink-0 ${accentText}`} />
                         <p className={`truncate text-[10.5px] tabular-nums ${mutedText}`}>
-                          Cloud Index · {items.filter((i) => i.inSavedMessages || i.isCloudOnly).length} synced ·{' '}
+                          {items.filter((i) => !i.isCloudOnly).length} on device · {items.filter((i) => i.inSavedMessages || i.isCloudOnly).length} in Cloud ·{' '}
                           {Math.max(1, Math.round((Date.now() - cloudLastSyncAt) / 60000))}m ago
                         </p>
                       </div>
@@ -2878,13 +2925,13 @@ export function DevicePreview() {
                   </div>
                 )}
 
-                {/* TAB 3: DEDICATED DOWNLOADS TAB */}
-                {activeTab === 'downloads' && (
+                {/* TAB 1 (DOWNLOADS SEGMENT): GENUINE SYNCED DOWNLOADS */}
+                {activeTab === 'search' && searchSegment === 'downloads' && (
                   <div className="px-4 pb-6 pt-2 space-y-3">
                     <div className="flex items-center justify-between">
                       <div>
-                        <h1 className="font-display text-2xl font-bold tracking-[-0.03em]">Downloads</h1>
-                        <p className={`text-[10px] ${mutedText}`}>Saved to Downloads/TeleTube/Artist/Album</p>
+                        <h1 className="font-display text-2xl font-bold tracking-[-0.03em]">Search</h1>
+                        <p className={`text-[10px] ${mutedText}`}>Synced live with Library &amp; Telegram Cloud</p>
                       </div>
                       <div className="flex items-center gap-2.5">
                         {failedJobs.length > 0 && (
@@ -2916,6 +2963,29 @@ export function DevicePreview() {
                           </button>
                         )}
                       </div>
+                    </div>
+
+                    {/* Segmented Discover | Downloads Switch */}
+                    <div className={`grid grid-cols-2 gap-1 rounded-xl ${isDark ? 'bg-white/[0.06]' : 'bg-black/[0.05]'} p-1`}>
+                      <button
+                        type="button"
+                        onClick={() => setSearchSegment('discover')}
+                        className={`flex h-9 items-center justify-center rounded-lg text-[11.5px] font-semibold cursor-pointer ${mutedText}`}
+                      >
+                        Discover
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSearchSegment('downloads')}
+                        className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-[11.5px] font-semibold cursor-pointer ${surface} shadow-sm`}
+                      >
+                        <span>Downloads</span>
+                        {activeCount > 0 && (
+                          <span className={`flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9px] font-bold text-black tabular-nums ${accentBg}`}>
+                            {activeCount}
+                          </span>
+                        )}
+                      </button>
                     </div>
 
                     {/* Live Dual-Lane Telemetry Strip */}
@@ -3313,11 +3383,12 @@ export function DevicePreview() {
                     {currentItem ? (
                       <>
                         {/* Artwork / Lyrics / EQ or Gesture Video Viewport */}
-                        {currentItem.extension === 'mp4' ? (
+                        {currentItem.extension === 'mp4' && !audioOnlyMode ? (
                           <div className="mt-4 space-y-2">
                             <div
                               className="relative aspect-video w-full overflow-hidden rounded-2xl bg-black shadow-2xl"
                               onDoubleClick={(e) => {
+                                if (videoTouchLocked) return;
                                 const rect = e.currentTarget.getBoundingClientRect();
                                 const fwd = e.clientX - rect.left > rect.width / 2;
                                 setProgressSec((p) =>
@@ -3330,10 +3401,16 @@ export function DevicePreview() {
                               <img
                                 src={currentItem.thumbnail}
                                 alt=""
-                                className="h-full w-full object-cover transition-opacity"
+                                className={`h-full w-full transition-all ${
+                                  videoAspectMode === 'Fit'
+                                    ? 'object-contain'
+                                    : videoAspectMode === 'Fill'
+                                    ? 'object-fill'
+                                    : 'object-cover scale-110'
+                                }`}
                                 style={{ opacity: Math.max(0.25, videoBrightness / 100) }}
                               />
-                              {videoHud && (
+                              {videoHud && !videoTouchLocked && (
                                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                                   <div className="flex items-center gap-2 rounded-xl bg-black/75 px-3.5 py-2 text-xs font-semibold text-white tabular-nums">
                                     {videoHud.label === 'Brightness' && <Sun className="h-3.5 w-3.5" />}
@@ -3345,22 +3422,62 @@ export function DevicePreview() {
                                   </div>
                                 </div>
                               )}
-                              <div className="absolute bottom-2 right-2 flex items-center gap-1 rounded-lg bg-black/60 p-1 text-white">
-                                <button
-                                  type="button"
-                                  onClick={() => setIsPip(true)}
-                                  className="p-1 cursor-pointer"
-                                >
-                                  <PictureInPicture2 className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setIsFullscreen(true)}
-                                  className="p-1 cursor-pointer"
-                                >
-                                  <Maximize2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
+                              {videoTouchLocked ? (
+                                <div className="absolute inset-0 flex items-center justify-center bg-black/25">
+                                  <button
+                                    type="button"
+                                    onClick={() => setVideoTouchLocked(false)}
+                                    className="inline-flex items-center gap-1.5 rounded-full bg-black/75 px-4 py-2 text-[11px] font-semibold text-white cursor-pointer"
+                                  >
+                                    <LockOpen className="h-3.5 w-3.5" /> Unlock
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="absolute bottom-2 right-2 flex items-center gap-0.5 rounded-lg bg-black/65 px-1.5 py-1 text-white">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setVideoAspectMode((m) => (m === 'Fit' ? 'Fill' : m === 'Fill' ? 'Zoom' : 'Fit'))
+                                    }
+                                    className="px-1.5 text-[10px] font-semibold cursor-pointer"
+                                    aria-label="Cycle aspect ratio"
+                                  >
+                                    {videoAspectMode}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setVideoTouchLocked(true)}
+                                    className="p-1 cursor-pointer"
+                                    aria-label="Lock video controls"
+                                  >
+                                    <Lock className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setAudioOnlyMode(true)}
+                                    className="p-1 cursor-pointer"
+                                    aria-label="Audio only mode"
+                                  >
+                                    <Headphones className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsPip(true)}
+                                    className="p-1 cursor-pointer"
+                                    aria-label="Picture in Picture"
+                                  >
+                                    <PictureInPicture2 className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsFullscreen(true)}
+                                    className="p-1 cursor-pointer"
+                                    aria-label="Fullscreen"
+                                  >
+                                    <Maximize2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              )}
                             </div>
                             <div className={`grid grid-cols-2 gap-2 rounded-xl ${isDark ? 'bg-white/[0.06]' : 'bg-black/[0.05]'} px-2.5 py-1.5 text-[10px] ${mutedText}`}>
                               <label className="flex items-center gap-1.5 tabular-nums">
@@ -3427,12 +3544,47 @@ export function DevicePreview() {
                             </div>
 
                             {audioStageTab === 'art' && (
-                              <div className="mx-auto aspect-square w-[84%] overflow-hidden rounded-3xl shadow-[0_24px_50px_-14px_rgba(0,0,0,0.65)]">
-                                <img
-                                  src={currentItem.thumbnail}
-                                  alt=""
-                                  className="h-full w-full object-cover"
-                                />
+                              <div className="space-y-2">
+                                {currentItem.extension === 'mp4' && audioOnlyMode && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setAudioOnlyMode(false)}
+                                    className={`mx-auto flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-[10.5px] font-semibold cursor-pointer ${isDark ? 'bg-[#1DB954]/15 text-[#1DB954]' : 'bg-[#15803D]/15 text-[#15803D]'}`}
+                                  >
+                                    <PlayCircle className="h-3.5 w-3.5" /> Audio-only active · Restore video
+                                  </button>
+                                )}
+                                <div
+                                  className="mx-auto aspect-square w-[84%] overflow-hidden rounded-3xl shadow-[0_24px_50px_-14px_rgba(0,0,0,0.65)] select-none"
+                                  onTouchStart={(e) => {
+                                    artSwipeStartX.current = e.touches[0]?.clientX ?? null;
+                                  }}
+                                  onTouchEnd={(e) => {
+                                    const start = artSwipeStartX.current;
+                                    const end = e.changedTouches[0]?.clientX ?? null;
+                                    if (start !== null && end !== null && queue.length > 0) {
+                                      const dx = end - start;
+                                      if (dx < -45 || dx > 45) {
+                                        const idx = queue.findIndex((i) => i.id === currentItem.id);
+                                        const targetIdx =
+                                          dx < -45
+                                            ? (idx + 1) % queue.length
+                                            : idx <= 0
+                                            ? queue.length - 1
+                                            : idx - 1;
+                                        setCurrentItem(queue[targetIdx]);
+                                        setProgressSec(0);
+                                      }
+                                    }
+                                    artSwipeStartX.current = null;
+                                  }}
+                                >
+                                  <img
+                                    src={currentItem.thumbnail}
+                                    alt=""
+                                    className="h-full w-full object-cover"
+                                  />
+                                </div>
                               </div>
                             )}
 
@@ -4292,7 +4444,19 @@ export function DevicePreview() {
 
                     {/* Downloads */}
                     <div className="space-y-2">
-                      <p className={`text-[11px] font-semibold ${mutedText}`}>Downloads & Engine</p>
+                      <p className={`text-[11px] font-semibold ${mutedText}`}>Downloads</p>
+                      <label className="flex items-center justify-between text-xs cursor-pointer">
+                        <div>
+                          <span>Ask before downloading</span>
+                          <p className={`text-[9.5px] ${mutedText}`}>Off = instant one-tap using saved preset</p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={askBeforeDownload}
+                          onChange={(e) => setAskBeforeDownload(e.target.checked)}
+                          className="h-4 w-4 accent-[#1DB954]"
+                        />
+                      </label>
                       <label className="flex items-center justify-between text-xs cursor-pointer">
                         <span>SponsorBlock removal</span>
                         <input
@@ -4384,16 +4548,49 @@ export function DevicePreview() {
                           Ready for seamless over-the-top updates
                         </p>
                         <p className={`mt-1 text-[10px] tabular-nums ${mutedText}`}>
-                          Installed: v2.1.0 (build 12)
+                          Installed: v3.0.0 (build 30)
                         </p>
                       </div>
+
+                      {/* Smart Engines Auto-Update & Component Health */}
+                      <div className={`rounded-2xl border ${borderCol} ${surface} p-3 space-y-2`}>
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="text-[11px] font-semibold">Auto-update engines on Wi-Fi</p>
+                            <p className={`text-[9.5px] ${mutedText}`}>Check &amp; repair yt-dlp on launch</p>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={autoUpdateEnginesOnWifi}
+                            onChange={(e) => setAutoUpdateEnginesOnWifi(e.target.checked)}
+                            className="h-4 w-4 accent-[#1DB954]"
+                          />
+                        </div>
+                        <div className={`divide-y ${dividerCol} border-t ${borderCol} pt-1`}>
+                          {engineComponents.map((comp) => (
+                            <div key={comp.id} className="flex items-center justify-between py-1.5 text-[10px]">
+                              <div className="min-w-0 pr-2">
+                                <p className="truncate font-semibold">{comp.name}</p>
+                                <p className={`truncate text-[9.5px] tabular-nums ${mutedText}`}>
+                                  {comp.version} · {comp.detail}
+                                </p>
+                              </div>
+                              <span className={`shrink-0 font-semibold ${comp.status === 'Checking…' || comp.status === 'Updating…' ? 'text-amber-400' : accentText}`}>
+                                {comp.status}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
                       <div className="flex gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => setUpdateMsg('yt-dlp engine is up to date.')}
-                          className={`flex-1 rounded-xl border ${borderCol} ${surface} py-2 text-[11px] font-semibold cursor-pointer`}
+                          disabled={engineUpdating}
+                          onClick={handleSmartEngineRepair}
+                          className={`flex-1 rounded-xl border ${borderCol} ${surface} py-2 text-[11px] font-semibold cursor-pointer disabled:opacity-60`}
                         >
-                          Update Engine
+                          {engineUpdating ? 'Updating…' : 'Update & Repair'}
                         </button>
                         <button
                           type="button"
@@ -4701,15 +4898,14 @@ export function DevicePreview() {
                 </div>
               )}
 
-              {/* Sleek 5-Tab Bottom Navigation Bar */}
+              {/* Sleek 4-Tab Bottom Navigation Bar */}
               <nav
-                className={`grid h-[60px] shrink-0 grid-cols-5 items-center border-t ${borderCol} ${surface} px-1 pb-1`}
+                className={`grid h-[60px] shrink-0 grid-cols-4 items-center border-t ${borderCol} ${surface} px-1 pb-1`}
               >
                 {(
                   [
                     { id: 'search', label: 'Search', icon: Search },
                     { id: 'library', label: 'Library', icon: Library },
-                    { id: 'downloads', label: 'Downloads', icon: Download },
                     { id: 'player', label: 'Player', icon: PlayCircle },
                     { id: 'settings', label: 'Settings', icon: Settings },
                   ] as const
@@ -4727,7 +4923,7 @@ export function DevicePreview() {
                     >
                       <span className="relative flex items-center justify-center">
                         <Icon className={`h-[18px] w-[18px] ${active ? accentText : ''}`} />
-                        {tab.id === 'downloads' && activeCount > 0 && (
+                        {tab.id === 'search' && activeCount > 0 && (
                           <span
                             className={`absolute -right-2 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-1 text-[8px] font-bold text-black ${accentBg}`}
                           >
@@ -5777,7 +5973,7 @@ export function DevicePreview() {
                 >
                   <div className="flex justify-between">
                     <span className={mutedText}>Installed</span>
-                    <span className="font-medium">v2.1.0 (build 12)</span>
+                    <span className="font-medium">v3.0.0 (build 30)</span>
                   </div>
                   <div className="flex justify-between">
                     <span className={mutedText}>Package</span>
@@ -5935,7 +6131,7 @@ export function DevicePreview() {
 
       {/* Concise caption below phone */}
       <p className="text-center text-xs text-[#63636A] dark:text-[#8E8E93]">
-        Interactive TeleTube v2.1 preview · Demo OTP: <span className="font-mono font-semibold">12345</span> · Active account: <span className="font-medium">{activeAccount?.displayName}</span>
+        Interactive TeleTube v3.0.0 preview · Demo OTP: <span className="font-mono font-semibold">12345</span> · Active account: <span className="font-medium">{activeAccount?.displayName}</span>
       </p>
     </div>
   );

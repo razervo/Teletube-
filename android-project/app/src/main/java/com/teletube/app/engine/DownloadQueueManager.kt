@@ -130,6 +130,55 @@ object DownloadQueueManager {
         persistHistory()
     }
 
+    /**
+     * Keeps the Downloads tab genuinely synced with real local drive + Telegram Cloud files:
+     * - Automatically prunes completed jobs whose underlying file no longer exists on either drive.
+     * - Updates live sync labels (Device + Cloud, Device Only, Cloud Only) for matching items.
+     */
+    fun reconcileWithLibrary(existingItems: List<LibraryEntry.MediaFile>) {
+        val byName = existingItems.associateBy { it.name.lowercase() }
+        val byId = existingItems.associateBy { it.id }
+        var changed = false
+        _jobs.update { list ->
+            val next = list.mapNotNull { job ->
+                val isTerminalComplete = job.status == DownloadJobStatus.COMPLETED
+                if (!isTerminalComplete) return@mapNotNull job
+
+                val matched = job.fileName?.lowercase()?.let { byName[it] }
+                    ?: byId[job.id]
+                    ?: existingItems.firstOrNull {
+                        it.name.substringBeforeLast('.').equals(job.title, ignoreCase = true)
+                    }
+
+                if (matched == null) {
+                    changed = true
+                    return@mapNotNull null
+                }
+
+                val hasCloud = matched.telegramRecord != null
+                val hasLocal = !matched.isCloudOnly
+                val syncedLine = when {
+                    hasLocal && hasCloud -> "Synced · Device + Cloud"
+                    hasCloud -> "Cloud Only · TeleTube Cloud"
+                    else -> "Device Only · ${matched.displayPath ?: "Local"}"
+                }
+                if (job.statusLine != syncedLine || job.fileName != matched.name) {
+                    changed = true
+                    job.copy(
+                        fileName = matched.name,
+                        displayPath = matched.displayPath,
+                        sizeBytes = if (matched.sizeBytes > 0L) matched.sizeBytes else job.sizeBytes,
+                        statusLine = syncedLine
+                    )
+                } else job
+            }
+            next
+        }
+        if (changed) {
+            persistHistory()
+        }
+    }
+
     fun enqueue(context: Context, job: DownloadJob) {
         ensureContext(context)
         _jobs.update { listOf(job) + it }

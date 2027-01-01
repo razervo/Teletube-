@@ -793,3 +793,31 @@ data class AudioDspSettings(
     val bassBoost: Float = 0f
 )
 
+enum class SearchSegment(val label: String) {
+    DISCOVER("Discover"),
+    DOWNLOADS("Downloads")
+}
+
+enum class VideoAspectMode(val label: String) {
+    FIT("Fit"),
+    FILL("Fill"),
+    ZOOM("Zoom")
+}
+
+enum class EngineHealthStatus(val label: String) {
+    CURRENT("Up to date"),
+    CHECKING("Checking…"),
+    UPDATING("Updating…"),
+    UPDATED("Updated"),
+    REPAIRING("Repairing…"),
+    NEEDS_WIFI("Wi-Fi paused")
+}
+
+data class EngineComponentInfo(
+    val id: String,
+    val name: String,
+    val version: String,
+    val status: EngineHealthStatus = EngineHealthStatus.CURRENT,
+    val detail: String = ""
+)
+

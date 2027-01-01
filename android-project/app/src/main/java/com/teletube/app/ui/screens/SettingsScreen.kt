@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.teletube.app.BuildConfig
 import com.teletube.app.engine.AppUpdateChecker
 import com.teletube.app.model.AppUpdateState
+import com.teletube.app.model.EngineHealthStatus
 import com.teletube.app.model.EngineUpdateState
 import com.teletube.app.model.LocalRetentionPolicy
 import com.teletube.app.model.OutputPreset
@@ -96,7 +97,9 @@ fun SettingsScreen(
     onCheckAppUpdate: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
     onInstallReadyApk: () -> Unit,
-    onUpdateExtractor: () -> Unit
+    onUpdateExtractor: () -> Unit,
+    onAskBeforeDownloadChanged: (Boolean) -> Unit = {},
+    onAutoUpdateEnginesChanged: (Boolean) -> Unit = {}
 ) {
     val profile = (telegramAuth as? TelegramAuthState.Ready)?.profile
     val context = LocalContext.current
@@ -485,6 +488,27 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                Text("Ask before downloading", style = MaterialTheme.typography.bodyMedium, color = onBg)
+                Text("Off = instant one-tap using your saved preset", style = MaterialTheme.typography.bodySmall, color = muted)
+            }
+            Switch(
+                checked = uiState.askBeforeDownload,
+                onCheckedChange = onAskBeforeDownloadChanged,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = onPrimary,
+                    checkedTrackColor = primary
+                )
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text("Wi-Fi only", style = MaterialTheme.typography.bodyMedium, color = onBg)
                 Text("Pause queued background jobs on cellular", style = MaterialTheme.typography.bodySmall, color = muted)
             }
@@ -725,23 +749,127 @@ fun SettingsScreen(
             }
         }
 
+        Spacer(Modifier.height(14.dp))
+        SettingsSectionHeader("Smart Engines")
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = surface,
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-update engines on Wi-Fi",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = onBg,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "Check & repair yt-dlp on launch over Wi-Fi",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted
+                        )
+                    }
+                    Switch(
+                        checked = uiState.autoUpdateEnginesOnWifi,
+                        onCheckedChange = onAutoUpdateEnginesChanged,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = onPrimary,
+                            checkedTrackColor = primary
+                        )
+                    )
+                }
+
+                if (uiState.engineComponents.isNotEmpty()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = onBg.copy(alpha = 0.06f)
+                    )
+                    uiState.engineComponents.forEachIndexed { idx, comp ->
+                        val isBusy = comp.status == EngineHealthStatus.CHECKING ||
+                            comp.status == EngineHealthStatus.UPDATING ||
+                            comp.status == EngineHealthStatus.REPAIRING
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = comp.name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = onBg,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = listOfNotNull(
+                                        comp.version.takeIf { it.isNotBlank() },
+                                        comp.detail.takeIf { it.isNotBlank() }
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall.merge(
+                                        TextStyle(fontFeatureSettings = "tnum")
+                                    ),
+                                    color = muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = comp.status.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isBusy) primary else accent,
+                                maxLines = 1
+                            )
+                        }
+                        if (idx < uiState.engineComponents.lastIndex) {
+                            HorizontalDivider(color = onBg.copy(alpha = 0.04f))
+                        }
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
         val isUpdateBusy = uiState.appUpdateState is AppUpdateState.Checking ||
             uiState.appUpdateState is AppUpdateState.Downloading ||
             uiState.appUpdateState is AppUpdateState.Verifying
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = onUpdateExtractor, shape = RoundedCornerShape(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = onUpdateExtractor,
+                enabled = uiState.engineUpdateState != EngineUpdateState.UPDATING,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
                 Text(
-                    if (uiState.engineUpdateState == EngineUpdateState.UPDATING) "Updating…" else "Update Engine"
+                    text = if (uiState.engineUpdateState == EngineUpdateState.UPDATING) "Updating…" else "Update & Repair",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             OutlinedButton(
                 onClick = onCheckAppUpdate,
                 enabled = !isUpdateBusy,
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Text(if (uiState.appUpdateState is AppUpdateState.Checking) "Checking…" else "Check Update")
+                Text(
+                    text = if (uiState.appUpdateState is AppUpdateState.Checking) "Checking…" else "Check Update",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 

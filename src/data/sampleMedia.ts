@@ -244,12 +244,12 @@ export interface SampleUpdateInfo {
 }
 
 export const SAMPLE_UPDATE_INFO: SampleUpdateInfo = {
-  versionCode: 13,
-  versionName: '2.2.0',
+  versionCode: 31,
+  versionName: '3.0.1',
   abi: 'arm64-v8a',
-  sizeBytes: 38_400_000,
-  sha256Short: '9f4c2b81…e7d3',
-  changelog: 'Public update feed mirroring, mandatory release dialog with App Updates notifications, SHA-256 verification, and clearer error reporting.',
+  sizeBytes: 39_100_000,
+  sha256Short: 'c82a7f40…b31e',
+  changelog: 'Refined yt-dlp extraction fallbacks, faster Music/Video dual-sync reconciliation, and smoother Picture-in-Picture transitions.',
 };
 
 export const SAMPLE_DRONE_THUMB = '/src/assets/images/thumb_alpine_drone_1798225530215.jpg';

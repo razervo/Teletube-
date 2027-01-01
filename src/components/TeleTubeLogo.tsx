@@ -7,8 +7,8 @@ interface TeleTubeLogoProps {
 }
 
 /**
- * Unmistakable TeleTube hybrid emblem: crisp white rounded-square YouTube badge
- * centered with a right-pointing YouTube-red Telegram paper airplane shaped like a Play button.
+ * TeleTube v3.0.0 brand emblem: Telegram-blue rounded square
+ * centered with a crisp red paper airplane.
  */
 export function TeleTubeLogo({ size = 28, className = '' }: TeleTubeLogoProps) {
   return (
@@ -21,57 +21,62 @@ export function TeleTubeLogo({ size = 28, className = '' }: TeleTubeLogoProps) {
       className={className}
     >
       <defs>
-        <linearGradient id="tt_white_box" x1="16" y1="8" x2="92" y2="100" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="100%" stopColor="#F4F4F7" />
+        <linearGradient id="tt_tg_blue" x1="12" y1="6" x2="96" y2="102" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#2AABEE" />
+          <stop offset="55%" stopColor="#229ED9" />
+          <stop offset="100%" stopColor="#1B82C0" />
         </linearGradient>
-        <linearGradient id="tt_red_plane" x1="28" y1="30" x2="82" y2="76" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FF1A40" />
-          <stop offset="100%" stopColor="#D90429" />
+        <linearGradient id="tt_red_plane_main" x1="26" y1="30" x2="82" y2="78" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FF2E4D" />
+          <stop offset="100%" stopColor="#E1062C" />
         </linearGradient>
       </defs>
 
-      {/* Crisp white rounded-square YouTube-style badge */}
+      {/* Telegram-blue rounded square */}
       <rect
         x="3"
         y="3"
         width="102"
         height="102"
         rx="24"
-        fill="url(#tt_white_box)"
-        stroke="#E2E2E8"
-        strokeWidth="2.5"
+        fill="url(#tt_tg_blue)"
       />
 
-      {/* Right-pointing YouTube-red Telegram paper airplane styled like a Play button */}
-      {/* Upper bright crimson wing */}
+      {/* Subtle soft glow shadow under paper airplane for depth */}
       <path
-        d="M31.5 29.8 C28.8 28.3 26.0 30.8 27.0 33.7 L34.8 52.8 L83.5 54.0 L31.5 29.8 Z"
-        fill="url(#tt_red_plane)"
+        d="M23.5 55.6 L80.5 32.8 C83.2 31.8 85.4 33.8 84.6 36.8 L74.6 77.6 C73.9 80.5 71.1 81.8 68.7 80.1 L53.5 68.8 L45.6 76.2 C44.2 77.4 42.1 76.8 41.7 74.9 L39.2 61.8 L23.9 57.1 C21.8 56.5 21.7 56.3 23.5 55.6 Z"
+        fill="#0D4E78"
+        fillOpacity="0.32"
+        transform="translate(0, 2.5)"
       />
 
-      {/* Inner origami channel fold */}
+      {/* Outer crisp red paper airplane wings */}
       <path
-        d="M34.8 52.8 L83.5 54.0 L42.5 59.0 L39.2 72.8 Z"
-        fill="#A8001D"
+        d="M23.2 53.0 L80.8 30.2 C83.5 29.2 85.8 31.2 85.0 34.2 L74.9 75.2 C74.2 78.1 71.3 79.4 68.9 77.6 L53.2 66.0 L45.2 73.6 C43.9 74.8 41.7 74.2 41.3 72.3 L38.6 59.0 L23.6 54.5 C21.4 53.9 21.3 53.7 23.2 53.0 Z"
+        fill="url(#tt_red_plane_main)"
+        stroke="#FFFFFF"
+        strokeWidth="1.2"
+        strokeOpacity="0.22"
+        strokeLinejoin="round"
       />
 
-      {/* Deep under-wing crease */}
+      {/* Inner shaded fold channel */}
       <path
-        d="M42.5 59.0 L49.0 63.2 L39.2 72.8 Z"
-        fill="#7F0015"
+        d="M38.6 59.0 L77.2 35.4 L47.2 62.6 L44.9 73.4 C44.2 74.2 42.5 74.0 41.8 72.6 Z"
+        fill="#B50522"
       />
 
-      {/* Lower vivid red wing forming the Play triangle silhouette */}
+      {/* Lower deep fold triangle */}
       <path
-        d="M42.5 59.0 L83.5 54.0 L32.2 78.2 C29.4 79.5 26.8 77.0 27.8 74.1 L39.2 72.8 L49.0 63.2 Z"
-        fill="#E6002E"
+        d="M47.2 62.6 L53.2 66.0 L45.2 73.6 C44.6 74.1 44.3 73.8 44.9 73.4 Z"
+        fill="#820317"
       />
 
-      {/* Highlight ridge */}
+      {/* Subtle bright top highlight along the nose */}
       <path
-        d="M34.8 52.8 L83.5 54.0 L42.5 59.0 L33.8 54.2 Z"
+        d="M23.2 53.0 L80.8 30.2 C82.5 29.5 84.0 30.2 84.6 31.4 L38.6 59.0 L23.6 54.5 C21.8 54.0 21.6 53.6 23.2 53.0 Z"
         fill="#FF5C77"
+        fillOpacity="0.55"
       />
     </svg>
   );

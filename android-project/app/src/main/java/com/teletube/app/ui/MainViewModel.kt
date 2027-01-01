@@ -22,6 +22,8 @@ import com.teletube.app.model.CustomPlaylist
 import com.teletube.app.model.DeleteScope
 import com.teletube.app.model.DownloadJob
 import com.teletube.app.model.DownloadJobSource
+import com.teletube.app.model.EngineComponentInfo
+import com.teletube.app.model.EngineHealthStatus
 import com.teletube.app.model.EngineState
 import com.teletube.app.model.EngineUpdateState
 import com.teletube.app.model.FolderSortMode
@@ -116,6 +118,11 @@ data class MainUiState(
     val playbackCacheUsedBytes: Long = 0L,
     val wifiOnlyDownloads: Boolean = false,
     val maxConcurrentDownloads: Int = 2,
+    val askBeforeDownload: Boolean = false,
+    val autoUpdateEnginesOnWifi: Boolean = true,
+    val engineComponents: List<EngineComponentInfo> = emptyList(),
+    val lastLibrarySyncAt: Long = 0L,
+    val isLibrarySyncing: Boolean = false,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val appUpdateState: AppUpdateState = AppUpdateState.Idle,
     val pendingMandatoryUpdate: AppUpdateInfo? = null,
@@ -138,6 +145,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             playbackCacheLimitMb = prefs.getPlaybackCacheLimitMb(),
             wifiOnlyDownloads = prefs.getWifiOnlyDownloads(),
             maxConcurrentDownloads = prefs.getMaxConcurrentDownloads(),
+            askBeforeDownload = prefs.getAskBeforeDownload(),
+            autoUpdateEnginesOnWifi = prefs.getAutoUpdateEnginesOnWifi(),
+            engineComponents = buildDefaultEngineComponents(prefs.getLastEngineVersion()),
             themePreference = prefs.getThemePreference(),
             folders = prefs.getFolders(),
             playlists = prefs.getPlaylists(),
@@ -185,7 +195,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshLibrary()
         refreshPlaybackCacheUsage()
+        if (prefs.getAutoUpdateEnginesOnWifi() && isOnWifi()) {
+            val lastCheck = prefs.getLastEngineCheckAt()
+            val twelveHoursMs = 12L * 60L * 60L * 1000L
+            if (System.currentTimeMillis() - lastCheck > twelveHoursMs) {
+                updateExtractorEngineInternal(retryPending = false, silent = true)
+            }
+        }
     }
+
+    private fun isOnWifi(): Boolean = runCatching {
+        val cm = getApplication<Application>()
+            .getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        val net = cm?.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+    }.getOrDefault(false)
+
+    private fun buildDefaultEngineComponents(
+        ytdlpVersion: String,
+        ytdlpStatus: EngineHealthStatus = EngineHealthStatus.CURRENT
+    ): List<EngineComponentInfo> = listOf(
+        EngineComponentInfo(
+            id = "ytdlp",
+            name = "yt-dlp Extractor",
+            version = ytdlpVersion.ifBlank { "0.18.1 runtime" },
+            status = ytdlpStatus,
+            detail = "Multi-client + SponsorBlock"
+        ),
+        EngineComponentInfo(
+            id = "ffmpeg",
+            name = "FFmpeg & FFprobe",
+            version = "0.18.1 bundle",
+            status = EngineHealthStatus.CURRENT,
+            detail = "FLAC / Opus / ID3 muxing"
+        ),
+        EngineComponentInfo(
+            id = "aria2c",
+            name = "aria2c Accelerator",
+            version = "0.18.1 bundle",
+            status = EngineHealthStatus.CURRENT,
+            detail = "Multi-stream parallel fetch"
+        ),
+        EngineComponentInfo(
+            id = "tdlib",
+            name = "TDLib Cloud",
+            version = "0.1.7",
+            status = EngineHealthStatus.CURRENT,
+            detail = "Telegram Drive & sync index"
+        ),
+        EngineComponentInfo(
+            id = "media3",
+            name = "Media3 ExoPlayer",
+            version = "1.5.1",
+            status = EngineHealthStatus.CURRENT,
+            detail = "Gapless, DSP & PiP playback"
+        )
+    )
 
     fun refreshLibrary() {
         viewModelScope.launch {
@@ -197,17 +263,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     rootOrder = prefs.getRootManualOrder()
                 )
             }
+            DownloadQueueManager.reconcileWithLibrary(items)
             playerController.updateLibraryPool(items)
             _uiState.update {
                 it.copy(
                     allItems = items,
                     folders = folders,
                     playlists = playlists,
-                    rootManualOrder = rootOrder
+                    rootManualOrder = rootOrder,
+                    lastLibrarySyncAt = System.currentTimeMillis()
                 )
             }
             refreshPlaybackCacheUsage()
         }
+    }
+
+    fun syncLibraryAndCloud() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLibrarySyncing = true) }
+            val (items, folders, playlists, rootOrder) = withContext(Dispatchers.IO) {
+                LibrarySnapshot(
+                    items = MediaStorage.loadAllMediaItems(getApplication()),
+                    folders = prefs.getFolders(),
+                    playlists = prefs.getPlaylists(),
+                    rootOrder = prefs.getRootManualOrder()
+                )
+            }
+            DownloadQueueManager.reconcileWithLibrary(items)
+            playerController.updateLibraryPool(items)
+            val now = System.currentTimeMillis()
+            prefs.setCloudIndexLastSyncAt(now)
+            _uiState.update {
+                it.copy(
+                    allItems = items,
+                    folders = folders,
+                    playlists = playlists,
+                    rootManualOrder = rootOrder,
+                    lastLibrarySyncAt = now,
+                    isLibrarySyncing = false,
+                    toastMessage = "Synced ${items.size} items across Device & Cloud"
+                )
+            }
+            refreshPlaybackCacheUsage()
+        }
+    }
+
+    fun setAskBeforeDownload(enabled: Boolean) {
+        prefs.setAskBeforeDownload(enabled)
+        _uiState.update { it.copy(askBeforeDownload = enabled) }
+    }
+
+    fun setAutoUpdateEnginesOnWifi(enabled: Boolean) {
+        prefs.setAutoUpdateEnginesOnWifi(enabled)
+        _uiState.update { it.copy(autoUpdateEnginesOnWifi = enabled) }
     }
 
     private data class LibrarySnapshot(
@@ -1709,32 +1817,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateExtractorEngine() {
-        updateExtractorEngineInternal(retryPending = false)
+        updateExtractorEngineInternal(retryPending = false, silent = false)
     }
 
     fun updateExtractorEngineAndRetry() {
-        updateExtractorEngineInternal(retryPending = true)
+        updateExtractorEngineInternal(retryPending = true, silent = false)
     }
 
-    private fun updateExtractorEngineInternal(retryPending: Boolean) {
+    private fun updateExtractorEngineInternal(retryPending: Boolean, silent: Boolean = false) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     engineUpdateState = EngineUpdateState.UPDATING,
-                    engineUpdateMessage = "Updating extraction engine…"
+                    engineUpdateMessage = "Checking & repairing extraction engines…",
+                    engineComponents = buildDefaultEngineComponents(
+                        prefs.getLastEngineVersion(),
+                        EngineHealthStatus.UPDATING
+                    )
                 )
             }
             val (status, msg) = DownloadEngine.updateEngine(getApplication())
             val refreshedState = DownloadEngine.initialize(getApplication())
             val succeeded = status == EngineUpdateState.UPDATED ||
                 status == EngineUpdateState.ALREADY_UP_TO_DATE
+            val liveVer = (refreshedState as? EngineState.Ready)?.ytdlpVersion ?: prefs.getLastEngineVersion()
+            if (succeeded) {
+                prefs.setLastEngineCheckAt(System.currentTimeMillis())
+                if (liveVer.isNotBlank()) prefs.setLastEngineVersion(liveVer)
+            }
+            val healthStatus = when (status) {
+                EngineUpdateState.UPDATED -> EngineHealthStatus.UPDATED
+                EngineUpdateState.ALREADY_UP_TO_DATE -> EngineHealthStatus.CURRENT
+                else -> EngineHealthStatus.REPAIRING
+            }
             _uiState.update {
                 it.copy(
                     engineState = refreshedState,
                     engineUpdateState = status,
                     engineUpdateMessage = msg,
+                    engineComponents = buildDefaultEngineComponents(liveVer, healthStatus),
                     engineOutdatedPrompt = if (succeeded) null else it.engineOutdatedPrompt,
-                    toastMessage = msg
+                    toastMessage = if (silent && succeeded) it.toastMessage else msg
                 )
             }
             if (retryPending && succeeded) {
