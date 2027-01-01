@@ -42,17 +42,22 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -104,6 +109,7 @@ import com.teletube.app.model.MediaFormatOption
 import com.teletube.app.model.MediaPreview
 import com.teletube.app.model.OutputPreset
 import com.teletube.app.model.ReleaseType
+import com.teletube.app.model.SearchResult
 import com.teletube.app.model.TelegramMediaResult
 import com.teletube.app.model.TransferTelemetry
 import com.teletube.app.model.UnifiedSearchEntry
@@ -158,7 +164,16 @@ fun ConverterScreen(
     onCreatePlaylistQuick: (String) -> String?,
     onEnqueueFromPreview: (folderId: String?, playlistId: String?) -> Unit,
     onOpenDownloadsTab: () -> Unit,
-    onNavigateToPlayer: () -> Unit
+    onNavigateToPlayer: () -> Unit,
+    onSelectAllSearchResults: (Set<String>, Set<String>, Set<String>) -> Unit = { _, _, _ -> },
+    onClearSearchSelection: () -> Unit = {},
+    onQuickDownloadYoutube: (SearchResult) -> Unit = {},
+    onShareSearchLink: (title: String, link: String) -> Unit = { _, _ -> },
+    onQueueTelegramToPlaylist: (TelegramMediaResult, String) -> Unit = { _, _ -> },
+    onQueueYoutubeToPlaylist: (SearchResult, String) -> Unit = { _, _ -> },
+    onToggleCatalogTrackSelection: (String) -> Unit = {},
+    onDownloadCatalogTrackBatch: (OutputPreset) -> Unit = {},
+    onQueueCatalogTrackToPlaylist: (CatalogTrack, String) -> Unit = { _, _ -> }
 ) {
     val bg = MaterialTheme.colorScheme.background
     val surface = MaterialTheme.colorScheme.surface
@@ -169,6 +184,11 @@ fun ConverterScreen(
     val accent = MaterialTheme.colorScheme.secondary
     val clipboard = LocalClipboardManager.current
     val searchFocusRequester = remember { FocusRequester() }
+    var openMenuKey by remember { mutableStateOf<String?>(null) }
+    var playlistTargetTg by remember { mutableStateOf<TelegramMediaResult?>(null) }
+    var playlistTargetYt by remember { mutableStateOf<SearchResult?>(null) }
+    var playlistTargetCatalog by remember { mutableStateOf<CatalogTrack?>(null) }
+    var newPlaylistName by remember { mutableStateOf("") }
 
     val activeJobs = downloadJobs.filter {
         it.status == DownloadJobStatus.RUNNING ||
@@ -625,6 +645,81 @@ fun ConverterScreen(
                     }
                 }
 
+                val visibleTgIds = filteredEntries
+                    .filterIsInstance<UnifiedSearchEntry.TelegramItem>()
+                    .map { it.item.id }
+                    .toSet()
+                val visibleYtIds = filteredEntries
+                    .filterIsInstance<UnifiedSearchEntry.YoutubeItem>()
+                    .map { it.item.id }
+                    .toSet()
+                val visibleCatIds = filteredEntries
+                    .filterIsInstance<UnifiedSearchEntry.CatalogTrackItem>()
+                    .map { it.item.id }
+                    .toSet()
+                val totalSelectableCount = visibleTgIds.size + visibleYtIds.size + visibleCatIds.size
+                val selectedVisibleCount =
+                    visibleTgIds.count { it in uiState.selectedTelegramIds } +
+                    visibleYtIds.count { it in uiState.selectedYoutubeIds } +
+                    visibleCatIds.count { it in uiState.selectedCatalogTrackIds }
+                val totalSelectedCount = uiState.selectedTelegramIds.size +
+                    uiState.selectedYoutubeIds.size +
+                    uiState.selectedCatalogTrackIds.size
+                val allVisibleSelected = totalSelectableCount > 0 &&
+                    visibleTgIds.all { it in uiState.selectedTelegramIds } &&
+                    visibleYtIds.all { it in uiState.selectedYoutubeIds } &&
+                    visibleCatIds.all { it in uiState.selectedCatalogTrackIds }
+
+                if (totalSelectedCount > 0 && totalSelectableCount > 0) {
+                    item(key = "contextual_select_all") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accent.copy(alpha = 0.12f))
+                                .clickable {
+                                    if (allVisibleSelected) onClearSearchSelection()
+                                    else onSelectAllSearchResults(visibleTgIds, visibleYtIds, visibleCatIds)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        if (allVisibleSelected) onClearSearchSelection()
+                                        else onSelectAllSearchResults(visibleTgIds, visibleYtIds, visibleCatIds)
+                                    },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (allVisibleSelected) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                        contentDescription = if (allVisibleSelected) "Deselect all" else "Select all",
+                                        tint = accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (allVisibleSelected) "All selected ($selectedVisibleCount / $totalSelectableCount)"
+                                    else "Select all ($selectedVisibleCount / $totalSelectableCount)",
+                                    style = MaterialTheme.typography.labelLarge.merge(
+                                        TextStyle(fontFeatureSettings = "tnum")
+                                    ),
+                                    color = onBg,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(onClick = onClearSearchSelection) {
+                                Text("Clear", color = muted, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+
                 items(filteredEntries, key = { it.key }) { entry ->
                     val isTopMatch = entry.key == topKey
                     when (entry) {
@@ -735,6 +830,7 @@ fun ConverterScreen(
                         }
                         is UnifiedSearchEntry.CatalogTrackItem -> {
                             val track = entry.item
+                            val checked = track.id in uiState.selectedCatalogTrackIds
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -742,17 +838,31 @@ fun ConverterScreen(
                                         onPreviewCatalogTrack(track)
                                         onNavigateToPlayer()
                                     }
-                                    .padding(vertical = 10.dp),
+                                    .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                IconButton(
+                                    onClick = {
+                                        openMenuKey = null
+                                        onToggleCatalogTrackSelection(track.id)
+                                    },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                        contentDescription = if (checked) "Deselect track" else "Select track",
+                                        tint = if (checked) accent else muted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                                 ArtworkThumb(
                                     title = track.title,
                                     thumbnailUrl = track.artworkUrl,
                                     isVideo = false,
-                                    size = 48.dp,
+                                    size = 46.dp,
                                     cornerRadius = 10.dp
                                 )
-                                Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = track.title,
@@ -779,15 +889,62 @@ fun ConverterScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onDownloadCatalogTrack(track) },
-                                    modifier = Modifier.size(44.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Download,
-                                        contentDescription = "Download track",
-                                        tint = accent
-                                    )
+                                Box {
+                                    IconButton(
+                                        onClick = {
+                                            openMenuKey = if (openMenuKey == entry.key) null else entry.key
+                                        },
+                                        modifier = Modifier.size(44.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.MoreVert,
+                                            contentDescription = "More options",
+                                            tint = muted
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = openMenuKey == entry.key,
+                                        onDismissRequest = { openMenuKey = null }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Play / stream") },
+                                            leadingIcon = { Icon(Icons.Outlined.PlayArrow, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                onPreviewCatalogTrack(track)
+                                                onNavigateToPlayer()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                val presetLabel = if (uiState.defaultPreset.extension == "mp4") OutputPreset.AUDIO_MP3_320.label else uiState.defaultPreset.label
+                                                Text("Download ($presetLabel)")
+                                            },
+                                            leadingIcon = { Icon(Icons.Outlined.Download, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                onDownloadCatalogTrack(track)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Add to playlist…") },
+                                            leadingIcon = { Icon(Icons.Outlined.PlaylistAdd, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                playlistTargetCatalog = track
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Share link") },
+                                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                val shareUrl = track.directStreamUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+                                                    ?: "https://www.deezer.com/search/${java.net.URLEncoder.encode("${track.artist} ${track.title}", "UTF-8")}"
+                                                onShareSearchLink(track.title, shareUrl)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             HorizontalDivider(color = onBg.copy(alpha = 0.06f))
@@ -878,11 +1035,65 @@ fun ConverterScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onDownloadTelegramBatch(listOf(tg)) },
-                                    modifier = Modifier.size(44.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Download, contentDescription = "Download", tint = onBg)
+                                Box {
+                                    IconButton(
+                                        onClick = { openMenuKey = entry.key },
+                                        modifier = Modifier.size(44.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.MoreVert,
+                                            contentDescription = "More actions",
+                                            tint = muted
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = openMenuKey == entry.key,
+                                        onDismissRequest = { openMenuKey = null }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Play / stream") },
+                                            leadingIcon = { Icon(Icons.Outlined.PlayArrow, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                onStreamTelegram(tg)
+                                                onNavigateToPlayer()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Download") },
+                                            leadingIcon = { Icon(Icons.Outlined.Download, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                onDownloadTelegramBatch(listOf(tg))
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Preview & details") },
+                                            leadingIcon = { Icon(Icons.Outlined.MoreHoriz, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                onStreamTelegram(tg)
+                                                onNavigateToPlayer()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Add to playlist…") },
+                                            leadingIcon = { Icon(Icons.Outlined.PlaylistAdd, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                playlistTargetTg = tg
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Share link") },
+                                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                val link = "https://t.me/c/${tg.chatId.toString().removePrefix("-100")}/${tg.messageId}"
+                                                onShareSearchLink(tg.title, link)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             HorizontalDivider(color = onBg.copy(alpha = 0.06f))
@@ -949,23 +1160,77 @@ fun ConverterScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                IconButton(
-                                    onClick = {
-                                        onOpenFormatPreview(
-                                            res.url,
-                                            res.title,
-                                            res.channel,
-                                            res.thumbnailUrl,
-                                            res.durationSeconds
+                                Box {
+                                    IconButton(
+                                        onClick = { openMenuKey = entry.key },
+                                        modifier = Modifier.size(44.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.MoreVert,
+                                            contentDescription = "More actions",
+                                            tint = muted
                                         )
-                                    },
-                                    modifier = Modifier.size(44.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.MoreHoriz,
-                                        contentDescription = "Preview & Formats",
-                                        tint = muted
-                                    )
+                                    }
+                                    DropdownMenu(
+                                        expanded = openMenuKey == entry.key,
+                                        onDismissRequest = { openMenuKey = null }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Play / stream") },
+                                            leadingIcon = { Icon(Icons.Outlined.PlayArrow, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                onPreviewYoutubeOnline(
+                                                    res.url,
+                                                    res.title,
+                                                    false,
+                                                    res.durationSeconds,
+                                                    res.thumbnailUrl,
+                                                    null
+                                                )
+                                                onNavigateToPlayer()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Download (${uiState.defaultPreset.label})") },
+                                            leadingIcon = { Icon(Icons.Outlined.Download, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                onQuickDownloadYoutube(res)
+                                                onOpenDownloadsTab()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Preview & formats…") },
+                                            leadingIcon = { Icon(Icons.Outlined.MoreHoriz, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                onOpenFormatPreview(
+                                                    res.url,
+                                                    res.title,
+                                                    res.channel,
+                                                    res.thumbnailUrl,
+                                                    res.durationSeconds
+                                                )
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Add to playlist…") },
+                                            leadingIcon = { Icon(Icons.Outlined.PlaylistAdd, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                playlistTargetYt = res
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Share link") },
+                                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                            onClick = {
+                                                openMenuKey = null
+                                                onShareSearchLink(res.title, res.url)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             HorizontalDivider(color = onBg.copy(alpha = 0.06f))
@@ -1001,19 +1266,35 @@ fun ConverterScreen(
         // Unified Docked Selection Bar (replaces scattered mid-screen batch boxes)
         val hasTgSelection = uiState.selectedTelegramIds.isNotEmpty()
         val hasYtSelection = uiState.selectedYoutubeIds.isNotEmpty()
-        if (hasTgSelection || hasYtSelection) {
+        val hasCatSelection = uiState.selectedCatalogTrackIds.isNotEmpty()
+        if (hasTgSelection || hasYtSelection || hasCatSelection) {
             val tgChosen = if (hasTgSelection) {
                 uiState.telegramResults.filter { it.id in uiState.selectedTelegramIds }
             } else emptyList()
             val ytCount = uiState.selectedYoutubeIds.size
-            val quickPresets = remember {
-                listOf(
-                    OutputPreset.AUDIO_MP3_320,
-                    OutputPreset.AUDIO_M4A,
-                    OutputPreset.VIDEO_720P,
-                    OutputPreset.VIDEO_1080P
-                )
+            val catCount = uiState.selectedCatalogTrackIds.size
+            val quickPresets = remember(hasYtSelection) {
+                if (hasYtSelection) {
+                    listOf(
+                        OutputPreset.AUDIO_FLAC,
+                        OutputPreset.AUDIO_OPUS_160,
+                        OutputPreset.AUDIO_MP3_320,
+                        OutputPreset.AUDIO_M4A,
+                        OutputPreset.VIDEO_720P,
+                        OutputPreset.VIDEO_1080P
+                    )
+                } else {
+                    listOf(
+                        OutputPreset.AUDIO_FLAC,
+                        OutputPreset.AUDIO_OPUS_160,
+                        OutputPreset.AUDIO_MP3_320,
+                        OutputPreset.AUDIO_M4A
+                    )
+                }
             }
+            val effectiveCatPreset = if (batchYoutubePreset.extension == "mp4") {
+                OutputPreset.AUDIO_MP3_320
+            } else batchYoutubePreset
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1028,10 +1309,10 @@ fun ConverterScreen(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (hasYtSelection) {
+                    if (hasYtSelection || hasCatSelection) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(quickPresets, key = { it.id }) { p ->
-                                val chosen = batchYoutubePreset == p
+                                val chosen = if (hasYtSelection) batchYoutubePreset == p else effectiveCatPreset == p
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
@@ -1063,17 +1344,25 @@ fun ConverterScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val totalPicked = tgChosen.size + ytCount
-                        Text(
-                            text = "$totalPicked selected",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = onBg,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        val totalPicked = tgChosen.size + ytCount + catCount
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "$totalPicked selected",
+                                style = MaterialTheme.typography.labelLarge.merge(
+                                    TextStyle(fontFeatureSettings = "tnum")
+                                ),
+                                color = onBg,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            TextButton(onClick = onClearSearchSelection) {
+                                Text("Clear", color = muted, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                         Button(
                             onClick = {
                                 if (tgChosen.isNotEmpty()) onDownloadTelegramBatch(tgChosen)
                                 if (ytCount > 0) onDownloadYoutubeBatch(batchYoutubePreset)
+                                if (catCount > 0) onDownloadCatalogTrackBatch(effectiveCatPreset)
                             },
                             modifier = Modifier.height(40.dp),
                             shape = RoundedCornerShape(10.dp),
@@ -1085,8 +1374,11 @@ fun ConverterScreen(
                             Icon(Icons.Outlined.Download, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (ytCount > 0 && tgChosen.isEmpty()) "Download (${batchYoutubePreset.label})"
-                                else "Download All",
+                                text = when {
+                                    ytCount > 0 && tgChosen.isEmpty() && catCount == 0 -> "Download (${batchYoutubePreset.label})"
+                                    catCount > 0 && tgChosen.isEmpty() && ytCount == 0 -> "Download (${effectiveCatPreset.label})"
+                                    else -> "Download All"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
@@ -1097,6 +1389,90 @@ fun ConverterScreen(
             }
         }
     } // end Box
+
+    val activePlaylistTargetTitle = playlistTargetTg?.title ?: playlistTargetYt?.title ?: playlistTargetCatalog?.title
+    if (activePlaylistTargetTitle != null) {
+        AlertDialog(
+            onDismissRequest = {
+                playlistTargetTg = null
+                playlistTargetYt = null
+                playlistTargetCatalog = null
+                newPlaylistName = ""
+            },
+            title = { Text("Add to playlist", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = activePlaylistTargetTitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    uiState.playlists.forEach { pl ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    playlistTargetTg?.let { onQueueTelegramToPlaylist(it, pl.id) }
+                                    playlistTargetYt?.let { onQueueYoutubeToPlaylist(it, pl.id) }
+                                    playlistTargetCatalog?.let { onQueueCatalogTrackToPlaylist(it, pl.id) }
+                                    playlistTargetTg = null
+                                    playlistTargetYt = null
+                                    playlistTargetCatalog = null
+                                    newPlaylistName = ""
+                                    onOpenDownloadsTab()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.PlaylistPlay, null, tint = accent, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(pl.name, style = MaterialTheme.typography.bodyMedium, color = onBg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        singleLine = true,
+                        placeholder = { Text("New playlist name") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newPlaylistName.isNotBlank(),
+                    onClick = {
+                        val createdId = onCreatePlaylistQuick(newPlaylistName.trim())
+                        if (createdId != null) {
+                            playlistTargetTg?.let { onQueueTelegramToPlaylist(it, createdId) }
+                            playlistTargetYt?.let { onQueueYoutubeToPlaylist(it, createdId) }
+                            playlistTargetCatalog?.let { onQueueCatalogTrackToPlaylist(it, createdId) }
+                            onOpenDownloadsTab()
+                        }
+                        playlistTargetTg = null
+                        playlistTargetYt = null
+                        playlistTargetCatalog = null
+                        newPlaylistName = ""
+                    }
+                ) {
+                    Text("Create & Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    playlistTargetTg = null
+                    playlistTargetYt = null
+                    playlistTargetCatalog = null
+                    newPlaylistName = ""
+                }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     val preview = uiState.preview
     if (preview != null) {

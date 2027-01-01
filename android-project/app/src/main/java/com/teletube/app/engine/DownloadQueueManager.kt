@@ -8,6 +8,7 @@ import com.teletube.app.model.DownloadJob
 import com.teletube.app.model.DownloadJobSource
 import com.teletube.app.model.DownloadJobStatus
 import com.teletube.app.model.EncryptionMode
+import com.teletube.app.model.LibraryEntry
 import com.teletube.app.model.LocalRetentionPolicy
 import com.teletube.app.model.TelegramAuthState
 import com.teletube.app.model.TransferPhase

@@ -187,10 +187,19 @@ export function DevicePreview() {
   const [engineUpdating, setEngineUpdating] = useState(false);
   const [selectedTgIds, setSelectedTgIds] = useState<string[]>([]);
   const [selectedYtIds, setSelectedYtIds] = useState<string[]>([]);
+  const [selectedSearchCatalogIds, setSelectedSearchCatalogIds] = useState<string[]>([]);
   const [batchYtFmt, setBatchYtFmt] = useState<'flac' | 'opus' | 'mp3_320' | 'm4a' | 'mp4_720' | 'mp4_1080'>('mp3_320');
   const [batchFilterKeyword, setBatchFilterKeyword] = useState('');
   const [batchHideDownloaded, setBatchHideDownloaded] = useState(false);
   const [batchMinDurSec, setBatchMinDurSec] = useState(0);
+  const [openSearchMenuKey, setOpenSearchMenuKey] = useState<string | null>(null);
+  const [playlistTargetSearch, setPlaylistTargetSearch] = useState<
+    | { kind: 'tg'; item: TelegramSearchItem }
+    | { kind: 'yt'; item: SearchResultItem }
+    | { kind: 'cat'; item: CatalogTrack }
+    | null
+  >(null);
+  const [searchNewPlaylistName, setSearchNewPlaylistName] = useState('');
 
   // Preview & File Selection sheet
   const [previewTarget, setPreviewTarget] = useState<SearchResultItem | null>(null);
@@ -352,6 +361,8 @@ export function DevicePreview() {
     const tgHandle = extractTelegramHandle(trimmed);
     setSelectedTgIds([]);
     setSelectedYtIds([]);
+    setSelectedSearchCatalogIds([]);
+    setOpenSearchMenuKey(null);
     if (!trimmed || (/^https?:\/\//i.test(trimmed) && !tgHandle)) {
       setIsSearching(false);
       setTgSearchError(null);
@@ -1446,6 +1457,189 @@ export function DevicePreview() {
     showToast(list.length === 1 ? 'Downloading from Telegram' : `Queued ${list.length} Telegram files`);
   };
 
+  const quickDownloadYoutubeOneTap = (res: SearchResultItem) => {
+    const preset = OUTPUT_PRESETS.find((p) => p.id === defaultPresetId) || OUTPUT_PRESETS[2];
+    const isVideo = preset.category === 'VIDEO';
+    const d = Math.max(30, res.durationSeconds || 210);
+    const approxBytes =
+      d * (isVideo ? 210_000 : preset.extension === 'flac' ? 115_000 : preset.extension === 'opus' ? 20_000 : 40_000);
+    const newJob: DownloadJob = {
+      id: `ytq_${Date.now()}`,
+      source: 'YOUTUBE_LINK',
+      title: res.title.replace(/\s*\(.+\)$/, ''),
+      isVideo,
+      extension: preset.extension,
+      sizeBytes: approxBytes,
+      bytesDownloaded: 0,
+      bytesPerSec: 0,
+      etaSeconds: 4,
+      progress: 4,
+      status: 'RUNNING',
+      statusLine: sponsorBlockEnabled ? `One-tap ${preset.label} · SponsorBlock` : `One-tap ${preset.label}`,
+      thumbnail: res.thumbnail,
+      targetFolderId: currentFolderId,
+      targetPlaylistId: null,
+      sponsorBlockEnabled,
+      embedLyricsEnabled,
+      isEncrypted: encryptCloudDefault,
+    };
+    setJobs((prev) => [newJob, ...prev]);
+    setActiveTab('search');
+    setSearchSegment('downloads');
+    showToast(`Downloading ${preset.label}`);
+  };
+
+  const downloadSearchCatalogBatch = () => {
+    const visibleTracks = filteredRankedEntries
+      .filter((e): e is Extract<typeof e, { kind: 'CATALOG_TRACK' }> => e.kind === 'CATALOG_TRACK')
+      .map((e) => e.item);
+    const chosen = visibleTracks.filter((t) => selectedSearchCatalogIds.includes(t.id));
+    if (chosen.length === 0) return;
+    const ext: DownloadJob['extension'] =
+      batchYtFmt === 'flac'
+        ? 'flac'
+        : batchYtFmt === 'opus'
+        ? 'opus'
+        : batchYtFmt === 'm4a'
+        ? 'm4a'
+        : 'mp3';
+    const bytesPerSecEstimate =
+      ext === 'flac' ? 115_000 : ext === 'opus' ? 20_000 : ext === 'm4a' ? 24_000 : 40_000;
+    const newJobs: DownloadJob[] = chosen.map((t, idx) => {
+      const safeArtist = sanitizeFolderName(t.artist);
+      const safeAlbum = t.albumTitle ? sanitizeFolderName(t.albumTitle) : '';
+      const relSubpath = safeAlbum ? `${safeArtist}/${safeAlbum}` : safeArtist;
+      const approxBytes = Math.max(
+        4_200_000,
+        Math.round((t.durationSeconds || 210) * bytesPerSecEstimate)
+      );
+      return {
+        id: `cats_${Date.now()}_${idx}`,
+        source: 'YOUTUBE_LINK',
+        title: t.trackNumber > 0 ? `${String(t.trackNumber).padStart(2, '0')} - ${t.title}` : t.title,
+        isVideo: false,
+        extension: ext,
+        sizeBytes: approxBytes,
+        bytesDownloaded: 0,
+        bytesPerSec: 0,
+        etaSeconds: 3,
+        progress: 4,
+        status: 'QUEUED',
+        phase: 'QUEUED',
+        statusLine: `Queued → ${relSubpath}`,
+        thumbnail: t.artworkUrl,
+        targetFolderId: currentFolderId,
+        targetPlaylistId: null,
+        subfolderName: relSubpath,
+        albumName: t.albumTitle,
+        artistName: t.artist,
+        releaseYear: t.releaseYear,
+      };
+    });
+    setJobs((prev) => [...newJobs, ...prev]);
+    setSelectedSearchCatalogIds([]);
+    setActiveTab('search');
+    setSearchSegment('downloads');
+    showToast(`Queued ${chosen.length} track${chosen.length === 1 ? '' : 's'} (${ext.toUpperCase()})`);
+  };
+
+  const queueSearchItemToPlaylist = (
+    target:
+      | { kind: 'tg'; item: TelegramSearchItem }
+      | { kind: 'yt'; item: SearchResultItem }
+      | { kind: 'cat'; item: CatalogTrack },
+    playlistId: string
+  ) => {
+    const plName = playlists.find((p) => p.id === playlistId)?.name || 'playlist';
+    if (target.kind === 'tg') {
+      const t = target.item;
+      const newJob: DownloadJob = {
+        id: `tgpl_${Date.now()}`,
+        source: 'TELEGRAM_MEDIA',
+        title: t.title,
+        isVideo: t.isVideo,
+        extension: t.extension === 'flac' ? 'mp3' : t.extension === 'mkv' ? 'mp4' : t.extension,
+        sizeBytes: t.sizeBytes,
+        bytesDownloaded: 0,
+        bytesPerSec: 0,
+        etaSeconds: 4,
+        progress: 4,
+        status: 'QUEUED',
+        phase: 'QUEUED',
+        statusLine: `Queued for ${plName}`,
+        thumbnail: t.thumbnail,
+        targetFolderId: currentFolderId,
+        targetPlaylistId: playlistId,
+      };
+      setJobs((prev) => [newJob, ...prev]);
+    } else if (target.kind === 'cat') {
+      const t = target.item;
+      const preset = OUTPUT_PRESETS.find((p) => p.id === defaultPresetId) || OUTPUT_PRESETS[2];
+      const ext: DownloadJob['extension'] = preset.category === 'VIDEO' ? 'mp3' : preset.extension;
+      const approxBytes = Math.max(4_200_000, Math.round((t.durationSeconds || 210) * 40_000));
+      const newJob: DownloadJob = {
+        id: `catpl_${Date.now()}`,
+        source: 'YOUTUBE_LINK',
+        title: t.title,
+        isVideo: false,
+        extension: ext,
+        sizeBytes: approxBytes,
+        bytesDownloaded: 0,
+        bytesPerSec: 0,
+        etaSeconds: 3,
+        progress: 4,
+        status: 'QUEUED',
+        phase: 'QUEUED',
+        statusLine: `Queued for ${plName}`,
+        thumbnail: t.artworkUrl,
+        targetFolderId: currentFolderId,
+        targetPlaylistId: playlistId,
+        artistName: t.artist,
+        albumName: t.albumTitle,
+        releaseYear: t.releaseYear,
+      };
+      setJobs((prev) => [newJob, ...prev]);
+    } else {
+      const res = target.item;
+      const preset = OUTPUT_PRESETS.find((p) => p.id === defaultPresetId) || OUTPUT_PRESETS[2];
+      const isVideo = preset.category === 'VIDEO';
+      const d = Math.max(30, res.durationSeconds || 210);
+      const approxBytes =
+        d * (isVideo ? 210_000 : preset.extension === 'flac' ? 115_000 : preset.extension === 'opus' ? 20_000 : 40_000);
+      const newJob: DownloadJob = {
+        id: `ytpl_${Date.now()}`,
+        source: 'YOUTUBE_LINK',
+        title: res.title.replace(/\s*\(.+\)$/, ''),
+        isVideo,
+        extension: preset.extension,
+        sizeBytes: approxBytes,
+        bytesDownloaded: 0,
+        bytesPerSec: 0,
+        etaSeconds: 4,
+        progress: 4,
+        status: 'RUNNING',
+        statusLine: `Queued for ${plName}`,
+        thumbnail: res.thumbnail,
+        targetFolderId: currentFolderId,
+        targetPlaylistId: playlistId,
+        sponsorBlockEnabled,
+        embedLyricsEnabled,
+        isEncrypted: encryptCloudDefault,
+      };
+      setJobs((prev) => [newJob, ...prev]);
+    }
+    setActiveTab('search');
+    setSearchSegment('downloads');
+    showToast(`Queued for ${plName}`);
+  };
+
+  const shareSearchLink = (title: string, url: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    showToast(`Link copied · ${title.slice(0, 26)}`);
+  };
+
   const reorderFolderList = (from: number, to: number) => {
     if (from === to || from < 0 || to < 0) return;
     const ids = currentFolderItems.map((i) => i.id);
@@ -2022,6 +2216,72 @@ export function DevicePreview() {
                               </div>
                             )}
 
+                            {(() => {
+                              const visibleTgIds = filteredRankedEntries
+                                .filter((e): e is Extract<typeof e, { kind: 'TELEGRAM' }> => e.kind === 'TELEGRAM')
+                                .map((e) => e.item.id);
+                              const visibleYtIds = filteredRankedEntries
+                                .filter((e): e is Extract<typeof e, { kind: 'YOUTUBE' }> => e.kind === 'YOUTUBE')
+                                .map((e) => e.item.id);
+                              const visibleCatIds = filteredRankedEntries
+                                .filter((e): e is Extract<typeof e, { kind: 'CATALOG_TRACK' }> => e.kind === 'CATALOG_TRACK')
+                                .map((e) => e.item.id);
+                              const totalSelectable =
+                                visibleTgIds.length + visibleYtIds.length + visibleCatIds.length;
+                              const selectedVisible =
+                                visibleTgIds.filter((id) => selectedTgIds.includes(id)).length +
+                                visibleYtIds.filter((id) => selectedYtIds.includes(id)).length +
+                                visibleCatIds.filter((id) => selectedSearchCatalogIds.includes(id)).length;
+                              const totalSelected =
+                                selectedTgIds.length +
+                                selectedYtIds.length +
+                                selectedSearchCatalogIds.length;
+                              const allVisibleSelected =
+                                totalSelectable > 0 && selectedVisible === totalSelectable;
+                              if (totalSelected === 0 || totalSelectable === 0) return null;
+                              return (
+                                <div className={`flex items-center justify-between border-b ${borderCol} py-1.5`}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (allVisibleSelected) {
+                                        setSelectedTgIds([]);
+                                        setSelectedYtIds([]);
+                                        setSelectedSearchCatalogIds([]);
+                                      } else {
+                                        setSelectedTgIds(visibleTgIds);
+                                        setSelectedYtIds(visibleYtIds);
+                                        setSelectedSearchCatalogIds(visibleCatIds);
+                                      }
+                                    }}
+                                    className="flex min-h-[36px] items-center gap-2 text-[11.5px] font-semibold cursor-pointer"
+                                  >
+                                    {allVisibleSelected ? (
+                                      <CheckSquare className={`h-4 w-4 ${accentText}`} />
+                                    ) : (
+                                      <Square className={`h-4 w-4 ${mutedText}`} />
+                                    )}
+                                    <span className="tabular-nums">
+                                      {allVisibleSelected
+                                        ? `All selected (${totalSelectable})`
+                                        : `Select all (${selectedVisible} / ${totalSelectable})`}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedTgIds([]);
+                                      setSelectedYtIds([]);
+                                      setSelectedSearchCatalogIds([]);
+                                    }}
+                                    className={`px-2 py-1 text-[11px] font-medium ${mutedText} cursor-pointer`}
+                                  >
+                                    Clear
+                                  </button>
+                                </div>
+                              );
+                            })()}
+
                             <div className={`divide-y ${dividerCol}`}>
                               {filteredRankedEntries.map((entry, idx) => {
                                 const isTop = idx === 0 && entry.score >= 35;
@@ -2081,8 +2341,37 @@ export function DevicePreview() {
                                 }
                                 if (entry.kind === 'CATALOG_TRACK') {
                                   const track = entry.item;
+                                  const catChecked = selectedSearchCatalogIds.includes(track.id);
+                                  const savedPreset =
+                                    OUTPUT_PRESETS.find((p) => p.id === defaultPresetId) || OUTPUT_PRESETS[2];
+                                  const effectiveCatPreset =
+                                    savedPreset.category === 'VIDEO'
+                                      ? OUTPUT_PRESETS.find((p) => p.id === 'audio_mp3_320') || OUTPUT_PRESETS[2]
+                                      : savedPreset;
+                                  const activePresetLabel = effectiveCatPreset.label;
                                   return (
-                                    <div key={entry.key} className="flex items-center gap-3 py-2.5">
+                                    <div key={entry.key} className="relative flex items-center gap-1 py-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenSearchMenuKey(null);
+                                          setSelectedSearchCatalogIds((prev) =>
+                                            prev.includes(track.id)
+                                              ? prev.filter((id) => id !== track.id)
+                                              : [...prev, track.id]
+                                          );
+                                        }}
+                                        aria-label={catChecked ? 'Deselect track' : 'Select track'}
+                                        className={`flex h-11 w-11 shrink-0 items-center justify-center cursor-pointer ${
+                                          catChecked ? accentText : mutedText
+                                        }`}
+                                      >
+                                        {catChecked ? (
+                                          <CheckSquare className="h-4 w-4" />
+                                        ) : (
+                                          <Square className="h-4 w-4" />
+                                        )}
+                                      </button>
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -2101,7 +2390,7 @@ export function DevicePreview() {
                                             sourceLabel: `${track.artist} · ${track.source || 'Catalog'}`,
                                           })
                                         }
-                                        className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                                       >
                                         <img
                                           src={track.artworkUrl}
@@ -2115,21 +2404,122 @@ export function DevicePreview() {
                                           </p>
                                         </div>
                                       </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          enqueueDiscographyTracks(
-                                            track.artist,
-                                            track.albumTitle,
-                                            track.releaseYear,
-                                            [track]
-                                          )
-                                        }
-                                        className={`flex h-11 w-11 items-center justify-center cursor-pointer ${accentText}`}
-                                        aria-label="Download track"
-                                      >
-                                        <Download className="h-4 w-4" />
-                                      </button>
+                                      <div className="relative shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setOpenSearchMenuKey((prev) => (prev === entry.key ? null : entry.key))
+                                          }
+                                          className={`flex h-11 w-11 items-center justify-center rounded-lg cursor-pointer ${mutedText}`}
+                                          aria-label="More options"
+                                        >
+                                          <MoreVertical className="h-4 w-4" />
+                                        </button>
+                                        {openSearchMenuKey === entry.key && (
+                                          <>
+                                            <div
+                                              className="fixed inset-0 z-30"
+                                              onClick={() => setOpenSearchMenuKey(null)}
+                                            />
+                                            <div
+                                              className={`absolute right-0 top-10 z-40 w-52 rounded-xl border ${borderCol} ${surface} py-1 shadow-xl`}
+                                            >
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setOpenSearchMenuKey(null);
+                                                  playMedia({
+                                                    id: `prev_${track.id}`,
+                                                    name: `${track.title}.mp3`,
+                                                    extension: 'mp3',
+                                                    sizeBytes: 0,
+                                                    durationSeconds: track.durationSeconds,
+                                                    thumbnail: track.artworkUrl,
+                                                    folderId: null,
+                                                    inSavedMessages: false,
+                                                    isCloudOnly: true,
+                                                    isOnlinePreview: true,
+                                                    albumName: track.albumTitle,
+                                                    sourceLabel: `${track.artist} · ${track.source || 'Catalog'}`,
+                                                  });
+                                                }}
+                                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                              >
+                                                <Play className="h-3.5 w-3.5 shrink-0" />
+                                                Play / stream
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setOpenSearchMenuKey(null);
+                                                  const safeArtist = sanitizeFolderName(track.artist);
+                                                  const safeAlbum = track.albumTitle ? sanitizeFolderName(track.albumTitle) : '';
+                                                  const relSubpath = safeAlbum ? `${safeArtist}/${safeAlbum}` : safeArtist;
+                                                  const ext = effectiveCatPreset.extension;
+                                                  const bytesPerSecEstimate =
+                                                    ext === 'flac' ? 115_000 : ext === 'opus' ? 20_000 : ext === 'm4a' ? 24_000 : 40_000;
+                                                  const newJob: DownloadJob = {
+                                                    id: `cat1_${Date.now()}`,
+                                                    source: 'YOUTUBE_LINK',
+                                                    title: track.trackNumber > 0 ? `${String(track.trackNumber).padStart(2, '0')} - ${track.title}` : track.title,
+                                                    isVideo: false,
+                                                    extension: ext,
+                                                    sizeBytes: Math.max(4_200_000, Math.round((track.durationSeconds || 210) * bytesPerSecEstimate)),
+                                                    bytesDownloaded: 0,
+                                                    bytesPerSec: 0,
+                                                    etaSeconds: 3,
+                                                    progress: 4,
+                                                    status: 'QUEUED',
+                                                    phase: 'QUEUED',
+                                                    statusLine: `Queued → ${relSubpath}`,
+                                                    thumbnail: track.artworkUrl,
+                                                    targetFolderId: currentFolderId,
+                                                    targetPlaylistId: null,
+                                                    subfolderName: relSubpath,
+                                                    albumName: track.albumTitle,
+                                                    artistName: track.artist,
+                                                    releaseYear: track.releaseYear,
+                                                  };
+                                                  setJobs((prev) => [newJob, ...prev]);
+                                                  setActiveTab('search');
+                                                  setSearchSegment('downloads');
+                                                  showToast(`Queued ${activePresetLabel}`);
+                                                }}
+                                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                              >
+                                                <Download className="h-3.5 w-3.5 shrink-0" />
+                                                Download ({activePresetLabel})
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setOpenSearchMenuKey(null);
+                                                  setSearchNewPlaylistName('');
+                                                  setPlaylistTargetSearch({ kind: 'cat', item: track });
+                                                }}
+                                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                              >
+                                                <ListMusic className="h-3.5 w-3.5 shrink-0" />
+                                                Add to playlist…
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setOpenSearchMenuKey(null);
+                                                  shareSearchLink(
+                                                    track.title,
+                                                    `https://www.deezer.com/search/${encodeURIComponent(`${track.artist} ${track.title}`)}`
+                                                  );
+                                                }}
+                                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                              >
+                                                <Share2 className="h-3.5 w-3.5 shrink-0" />
+                                                Share link
+                                              </button>
+                                            </div>
+                                          </>
+                                        )}
+                                      </div>
                                     </div>
                                   );
                                 }
@@ -2169,17 +2559,21 @@ export function DevicePreview() {
                                     ? `Public · ${tg.chatTitle}`
                                     : tg.chatTitle;
                                   return (
-                                    <div key={entry.key} className="flex items-center gap-2 py-2.5">
+                                    <div key={entry.key} className="relative flex items-center gap-1 py-2">
                                       <button
                                         type="button"
-                                        onClick={() =>
+                                        onClick={() => {
+                                          setOpenSearchMenuKey(null);
                                           setSelectedTgIds((prev) =>
                                             prev.includes(tg.id)
                                               ? prev.filter((id) => id !== tg.id)
                                               : [...prev, tg.id]
-                                          )
-                                        }
-                                        className={`p-1 cursor-pointer ${checked ? accentText : mutedText}`}
+                                          );
+                                        }}
+                                        aria-label={checked ? 'Deselect file' : 'Select file'}
+                                        className={`flex h-11 w-11 shrink-0 items-center justify-center cursor-pointer ${
+                                          checked ? accentText : mutedText
+                                        }`}
                                       >
                                         {checked ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
                                       </button>
@@ -2213,34 +2607,131 @@ export function DevicePreview() {
                                           </p>
                                         </div>
                                       </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => downloadTelegramBatch([tg])}
-                                        className="p-2 cursor-pointer"
-                                        aria-label="Download"
-                                      >
-                                        <Download className="h-4 w-4" />
-                                      </button>
+                                      <div className="relative shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setOpenSearchMenuKey((prev) => (prev === entry.key ? null : entry.key))
+                                          }
+                                          className={`flex h-11 w-11 items-center justify-center rounded-lg cursor-pointer ${mutedText}`}
+                                          aria-label="More options"
+                                        >
+                                          <MoreVertical className="h-4 w-4" />
+                                        </button>
+                                        {openSearchMenuKey === entry.key && (
+                                          <>
+                                            <div
+                                              className="fixed inset-0 z-30"
+                                              onClick={() => setOpenSearchMenuKey(null)}
+                                            />
+                                            <div
+                                              className={`absolute right-0 top-10 z-40 w-48 rounded-xl border ${borderCol} ${surface} py-1 shadow-xl`}
+                                            >
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setOpenSearchMenuKey(null);
+                                                  playMedia({
+                                                    id: tg.id,
+                                                    name: `${tg.title}.${tg.extension}`,
+                                                    extension: tg.extension === 'flac' ? 'mp3' : tg.extension === 'mkv' ? 'mp4' : tg.extension,
+                                                    sizeBytes: tg.sizeBytes,
+                                                    durationSeconds: tg.durationSeconds,
+                                                    thumbnail: tg.thumbnail,
+                                                    folderId: null,
+                                                    inSavedMessages: tg.isSavedMessages,
+                                                    isCloudOnly: true,
+                                                    sourceLabel,
+                                                  });
+                                                }}
+                                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                              >
+                                                <Play className="h-3.5 w-3.5 shrink-0" />
+                                                Play / stream
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setOpenSearchMenuKey(null);
+                                                  downloadTelegramBatch([tg]);
+                                                }}
+                                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                              >
+                                                <Download className="h-3.5 w-3.5 shrink-0" />
+                                                Download
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setOpenSearchMenuKey(null);
+                                                  playMedia({
+                                                    id: tg.id,
+                                                    name: `${tg.title}.${tg.extension}`,
+                                                    extension: tg.extension === 'flac' ? 'mp3' : tg.extension === 'mkv' ? 'mp4' : tg.extension,
+                                                    sizeBytes: tg.sizeBytes,
+                                                    durationSeconds: tg.durationSeconds,
+                                                    thumbnail: tg.thumbnail,
+                                                    folderId: null,
+                                                    inSavedMessages: tg.isSavedMessages,
+                                                    isCloudOnly: true,
+                                                    sourceLabel,
+                                                  });
+                                                }}
+                                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                              >
+                                                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                                                Preview &amp; details
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setOpenSearchMenuKey(null);
+                                                  setSearchNewPlaylistName('');
+                                                  setPlaylistTargetSearch({ kind: 'tg', item: tg });
+                                                }}
+                                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                              >
+                                                <ListMusic className="h-3.5 w-3.5 shrink-0" />
+                                                Add to playlist…
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setOpenSearchMenuKey(null);
+                                                  shareSearchLink(tg.title, `https://t.me/s/${tg.chatTitle.replace(/\W+/g, '').toLowerCase() || 'teletube'}`);
+                                                }}
+                                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                              >
+                                                <Share2 className="h-3.5 w-3.5 shrink-0" />
+                                                Share link
+                                              </button>
+                                            </div>
+                                          </>
+                                        )}
+                                      </div>
                                     </div>
                                   );
                                 }
                                 const res = entry.item;
                                 const ytChecked = selectedYtIds.includes(res.id);
+                                const activePresetLabel =
+                                  (OUTPUT_PRESETS.find((p) => p.id === defaultPresetId) || OUTPUT_PRESETS[2]).label;
                                 return (
-                                  <div key={entry.key} className="flex items-center gap-2 py-2.5">
+                                  <div key={entry.key} className="relative flex items-center gap-1 py-2">
                                     <button
                                       type="button"
-                                      onClick={() =>
+                                      onClick={() => {
+                                        setOpenSearchMenuKey(null);
                                         setSelectedYtIds((prev) =>
                                           prev.includes(res.id)
                                             ? prev.filter((id) => id !== res.id)
                                             : [...prev, res.id]
-                                        )
-                                      }
-                                      className={`flex h-11 w-9 shrink-0 items-center justify-center cursor-pointer ${
+                                        );
+                                      }}
+                                      className={`flex h-11 w-11 shrink-0 items-center justify-center cursor-pointer ${
                                         ytChecked ? accentText : mutedText
                                       }`}
-                                      aria-label="Select YouTube video"
+                                      aria-label={ytChecked ? 'Deselect YouTube video' : 'Select YouTube video'}
                                     >
                                       {ytChecked ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
                                     </button>
@@ -2261,14 +2752,98 @@ export function DevicePreview() {
                                         </p>
                                       </div>
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => openPreview(res)}
-                                      aria-label="Choose format options"
-                                      className={`flex h-9 w-8 shrink-0 items-center justify-center rounded-lg cursor-pointer ${mutedText}`}
-                                    >
-                                      <MoreHorizontal className="h-4 w-4" />
-                                    </button>
+                                    <div className="relative shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setOpenSearchMenuKey((prev) => (prev === entry.key ? null : entry.key))
+                                        }
+                                        aria-label="More options"
+                                        className={`flex h-11 w-11 items-center justify-center rounded-lg cursor-pointer ${mutedText}`}
+                                      >
+                                        <MoreVertical className="h-4 w-4" />
+                                      </button>
+                                      {openSearchMenuKey === entry.key && (
+                                        <>
+                                          <div
+                                            className="fixed inset-0 z-30"
+                                            onClick={() => setOpenSearchMenuKey(null)}
+                                          />
+                                          <div
+                                            className={`absolute right-0 top-10 z-40 w-52 rounded-xl border ${borderCol} ${surface} py-1 shadow-xl`}
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenSearchMenuKey(null);
+                                                playMedia({
+                                                  id: `ytprev_${res.id}`,
+                                                  name: `${res.title}.mp3`,
+                                                  extension: 'mp3',
+                                                  sizeBytes: 0,
+                                                  durationSeconds: res.durationSeconds,
+                                                  thumbnail: res.thumbnail,
+                                                  folderId: null,
+                                                  inSavedMessages: false,
+                                                  isCloudOnly: true,
+                                                  isOnlinePreview: true,
+                                                  sourceLabel: `YouTube · ${res.channel}`,
+                                                });
+                                              }}
+                                              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                            >
+                                              <Play className="h-3.5 w-3.5 shrink-0" />
+                                              Play / stream
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenSearchMenuKey(null);
+                                                quickDownloadYoutubeOneTap(res);
+                                              }}
+                                              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                            >
+                                              <Download className="h-3.5 w-3.5 shrink-0" />
+                                              Download ({activePresetLabel})
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenSearchMenuKey(null);
+                                                openPreview(res);
+                                              }}
+                                              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                            >
+                                              <Sliders className="h-3.5 w-3.5 shrink-0" />
+                                              Preview &amp; formats…
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenSearchMenuKey(null);
+                                                setSearchNewPlaylistName('');
+                                                setPlaylistTargetSearch({ kind: 'yt', item: res });
+                                              }}
+                                              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                            >
+                                              <ListMusic className="h-3.5 w-3.5 shrink-0" />
+                                              Add to playlist…
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenSearchMenuKey(null);
+                                                shareSearchLink(res.title, res.url);
+                                              }}
+                                              className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[11.5px] font-medium hover:bg-white/5 cursor-pointer"
+                                            >
+                                              <Share2 className="h-3.5 w-3.5 shrink-0" />
+                                              Share link
+                                            </button>
+                                          </div>
+                                        </>
+                                      )}
+                                    </div>
                                   </div>
                                 );
                               })}
@@ -4761,71 +5336,88 @@ export function DevicePreview() {
               )}
 
               {/* Docked Search Batch Selection Action Bar */}
-              {activeTab === 'search' && (selectedTgIds.length > 0 || selectedYtIds.length > 0) && (
+              {activeTab === 'search' &&
+                (selectedTgIds.length > 0 ||
+                  selectedYtIds.length > 0 ||
+                  selectedSearchCatalogIds.length > 0) && (
                 <div className="px-2 pb-1.5">
                   <div className={`rounded-2xl border border-[#1DB954]/35 ${surface} p-2.5 shadow-xl space-y-2`}>
-                    {selectedYtIds.length > 0 && (
+                    {(selectedYtIds.length > 0 || selectedSearchCatalogIds.length > 0) && (
                       <div className="flex gap-1 overflow-x-auto">
-                        {(
-                          [
-                            { id: 'flac', label: 'FLAC' },
-                            { id: 'opus', label: 'Opus' },
-                            { id: 'mp3_320', label: 'MP3 320' },
-                            { id: 'm4a', label: 'M4A' },
-                            { id: 'mp4_720', label: '720p' },
-                            { id: 'mp4_1080', label: '1080p' },
-                          ] as const
-                        ).map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => setBatchYtFmt(p.id)}
-                            className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
-                              batchYtFmt === p.id
-                                ? `${accentBg} text-black`
-                                : `${surfaceSubtle} ${mutedText}`
-                            }`}
-                          >
-                            {p.label}
-                          </button>
-                        ))}
+                        {(selectedYtIds.length > 0
+                          ? ([
+                              { id: 'flac', label: 'FLAC' },
+                              { id: 'opus', label: 'Opus' },
+                              { id: 'mp3_320', label: 'MP3 320' },
+                              { id: 'm4a', label: 'M4A' },
+                              { id: 'mp4_720', label: '720p' },
+                              { id: 'mp4_1080', label: '1080p' },
+                            ] as const)
+                          : ([
+                              { id: 'flac', label: 'FLAC' },
+                              { id: 'opus', label: 'Opus' },
+                              { id: 'mp3_320', label: 'MP3 320' },
+                              { id: 'm4a', label: 'M4A' },
+                            ] as const)
+                        ).map((p) => {
+                          const isActive =
+                            selectedYtIds.length === 0 && (batchYtFmt === 'mp4_720' || batchYtFmt === 'mp4_1080')
+                              ? p.id === 'mp3_320'
+                              : batchYtFmt === p.id;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => setBatchYtFmt(p.id)}
+                              className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                                isActive
+                                  ? `${accentBg} text-black`
+                                  : `${surfaceSubtle} ${mutedText}`
+                              }`}
+                            >
+                              {p.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                     <div className="flex items-center gap-2">
-                      {selectedTgIds.length > 0 && (
+                      <span className="shrink-0 pl-1 text-[11px] font-semibold tabular-nums">
+                        {selectedTgIds.length + selectedYtIds.length + selectedSearchCatalogIds.length} selected
+                      </span>
+                      <div className="flex flex-1 items-center justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() =>
-                            downloadTelegramBatch(
-                              tgMatches.filter((t) => selectedTgIds.includes(t.id))
-                            )
-                          }
-                          className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-semibold cursor-pointer ${primaryBtn}`}
+                          onClick={() => {
+                            setSelectedTgIds([]);
+                            setSelectedYtIds([]);
+                            setSelectedSearchCatalogIds([]);
+                          }}
+                          className={`rounded-xl px-2.5 py-2 text-[11px] font-medium ${mutedText} cursor-pointer whitespace-nowrap`}
                         >
-                          <Download className="h-3.5 w-3.5" />
-                          {selectedTgIds.length} Telegram
+                          Clear
                         </button>
-                      )}
-                      {selectedYtIds.length > 0 && (
                         <button
                           type="button"
-                          onClick={downloadYoutubeBatch}
-                          className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-bold text-black cursor-pointer ${accentBg}`}
+                          onClick={() => {
+                            if (selectedTgIds.length > 0) {
+                              downloadTelegramBatch(
+                                tgMatches.filter((t) => selectedTgIds.includes(t.id))
+                              );
+                            }
+                            if (selectedYtIds.length > 0) {
+                              downloadYoutubeBatch();
+                            }
+                            if (selectedSearchCatalogIds.length > 0) {
+                              downloadSearchCatalogBatch();
+                            }
+                          }}
+                          className={`flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-[11px] font-bold text-black cursor-pointer whitespace-nowrap ${accentBg}`}
                         >
                           <Download className="h-3.5 w-3.5" />
-                          {selectedYtIds.length} YouTube
+                          Download
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedTgIds([]);
-                          setSelectedYtIds([]);
-                        }}
-                        className={`rounded-xl px-2.5 py-2 text-[11px] font-medium ${mutedText} cursor-pointer`}
-                      >
-                        Clear
-                      </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -5732,6 +6324,73 @@ export function DevicePreview() {
                           </button>
                         );
                       })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Add Search Result to Playlist Sheet */}
+              {playlistTargetSearch && (
+                <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/55">
+                  <div className={`rounded-t-3xl border-t ${borderCol} ${surface} p-4 pb-7 space-y-3`}>
+                    <div className="flex items-center justify-between">
+                      <div className="min-w-0 pr-2">
+                        <p className="text-sm font-bold">Add to Playlist</p>
+                        <p className={`truncate text-[10.5px] ${mutedText}`}>
+                          {playlistTargetSearch.item.title}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPlaylistTargetSearch(null)}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center cursor-pointer"
+                        aria-label="Close"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="max-h-48 space-y-1 overflow-y-auto">
+                      {playlists.map((pl) => (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => {
+                            const target = playlistTargetSearch;
+                            setPlaylistTargetSearch(null);
+                            queueSearchItemToPlaylist(target, pl.id);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs hover:bg-white/5 cursor-pointer`}
+                        >
+                          <span className="truncate font-medium">{pl.name}</span>
+                          <span className={`shrink-0 text-[10.5px] tabular-nums ${mutedText}`}>
+                            {pl.trackIds.length} tracks
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className={`flex items-center gap-2 border-t ${borderCol} pt-3`}>
+                      <input
+                        value={searchNewPlaylistName}
+                        onChange={(e) => setSearchNewPlaylistName(e.target.value)}
+                        placeholder="New playlist name"
+                        className={`min-w-0 flex-1 rounded-xl border ${borderCol} ${surfaceSubtle} px-3 py-2 text-xs outline-none`}
+                      />
+                      <button
+                        type="button"
+                        disabled={!searchNewPlaylistName.trim()}
+                        onClick={() => {
+                          const target = playlistTargetSearch;
+                          const createdId = createPlaylistNow(searchNewPlaylistName);
+                          if (createdId) {
+                            setSearchNewPlaylistName('');
+                            setPlaylistTargetSearch(null);
+                            queueSearchItemToPlaylist(target, createdId);
+                          }
+                        }}
+                        className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap ${primaryBtn}`}
+                      >
+                        Create &amp; Add
+                      </button>
                     </div>
                   </div>
                 </div>

@@ -83,6 +83,7 @@ data class MainUiState(
     val rankedResults: List<UnifiedSearchEntry> = emptyList(),
     val selectedTelegramIds: Set<String> = emptySet(),
     val selectedYoutubeIds: Set<String> = emptySet(),
+    val selectedCatalogTrackIds: Set<String> = emptySet(),
     // Artist Discography Sheet
     val selectedArtist: CatalogArtist? = null,
     val artistReleases: List<CatalogRelease> = emptyList(),
@@ -337,7 +338,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 query = value,
                 errorMessage = null,
                 selectedTelegramIds = emptySet(),
-                selectedYoutubeIds = emptySet()
+                selectedYoutubeIds = emptySet(),
+                selectedCatalogTrackIds = emptySet()
             )
         }
         searchJob?.cancel()
@@ -714,8 +716,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun enqueueSingleCatalogTrack(track: CatalogTrack) {
-        val preset = if (_uiState.value.defaultPreset.extension == "mp4") OutputPreset.AUDIO_MP3_320 else _uiState.value.defaultPreset
+    fun enqueueSingleCatalogTrack(
+        track: CatalogTrack,
+        overridePreset: OutputPreset? = null,
+        targetPlaylistId: String? = null
+    ) {
+        val chosenPreset = overridePreset ?: _uiState.value.defaultPreset
+        val preset = if (chosenPreset.extension == "mp4") OutputPreset.AUDIO_MP3_320 else chosenPreset
         val artistClean = MediaStorage.sanitizeFolderName(track.artist)
         val albumClean = track.albumTitle.takeIf { it.isNotBlank() }?.let { MediaStorage.sanitizeFolderName(it) }
         val subfolder = if (albumClean != null) "$artistClean/$albumClean" else artistClean
@@ -729,6 +736,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isVideo = false,
             preset = preset,
             subfolderName = subfolder,
+            targetPlaylistId = targetPlaylistId,
             artistName = track.artist,
             albumName = track.albumTitle.ifBlank { null },
             releaseYear = track.releaseYear,
@@ -747,6 +755,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         DownloadQueueManager.enqueue(getApplication(), job)
         _uiState.update { it.copy(toastMessage = "Queued \"${track.title}\" → $subfolder") }
+    }
+
+    fun toggleCatalogTrackSelection(id: String) {
+        _uiState.update { cur ->
+            val next = cur.selectedCatalogTrackIds.toMutableSet()
+            if (!next.add(id)) next.remove(id)
+            cur.copy(selectedCatalogTrackIds = next)
+        }
+    }
+
+    fun downloadSelectedCatalogTracks(overridePreset: OutputPreset? = null) {
+        val state = _uiState.value
+        val selectedIds = state.selectedCatalogTrackIds
+        if (selectedIds.isEmpty()) return
+        val rankedTracks = state.rankedResults
+            .filterIsInstance<UnifiedSearchEntry.CatalogTrackItem>()
+            .map { it.item }
+        val pool = if (rankedTracks.isNotEmpty()) rankedTracks else state.catalogResult.tracks
+        val chosen = pool.filter { it.id in selectedIds }
+        if (chosen.isEmpty()) return
+        val chosenPreset = overridePreset ?: state.defaultPreset
+        val preset = if (chosenPreset.extension == "mp4") OutputPreset.AUDIO_MP3_320 else chosenPreset
+        val jobs = chosen.map { track ->
+            val artistClean = MediaStorage.sanitizeFolderName(track.artist)
+            val albumClean = track.albumTitle.takeIf { it.isNotBlank() }?.let { MediaStorage.sanitizeFolderName(it) }
+            val subfolder = if (albumClean != null) "$artistClean/$albumClean" else artistClean
+            val padTitle = if (track.trackNumber > 0) "${track.trackNumber.toString().padStart(2, '0')} - ${track.title}" else track.title
+            val directOrCatalogRef = track.directStreamUrl?.takeIf { it.startsWith("http", ignoreCase = true) } ?: "catalog:${track.id}"
+            DownloadJob(
+                id = "cat_${UUID.randomUUID()}",
+                source = DownloadJobSource.YOUTUBE_LINK,
+                title = padTitle,
+                urlOrRef = directOrCatalogRef,
+                isVideo = false,
+                preset = preset,
+                subfolderName = subfolder,
+                artistName = track.artist,
+                albumName = track.albumTitle.ifBlank { null },
+                releaseYear = track.releaseYear,
+                playlistIndex = track.trackNumber.takeIf { it > 0 },
+                thumbnailUrl = track.artworkUrl,
+                spotifyTrack = SpotifyTrack(
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.albumTitle,
+                    coverUrl = track.artworkUrl,
+                    durationMs = track.durationSeconds.takeIf { it > 0L }?.let { it * 1000L },
+                    releaseYear = track.releaseYear,
+                    trackNumber = track.trackNumber.takeIf { it > 0 },
+                    discNumber = track.discNumber
+                )
+            )
+        }
+        DownloadQueueManager.enqueueAll(getApplication(), jobs)
+        _uiState.update {
+            it.copy(
+                selectedCatalogTrackIds = emptySet(),
+                toastMessage = "Queued ${jobs.size} track${if (jobs.size == 1) "" else "s"} (${preset.label})"
+            )
+        }
     }
 
     fun previewCatalogTrackOnline(track: CatalogTrack) {
@@ -1020,6 +1088,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearYoutubeSelection() {
         _uiState.update { it.copy(selectedYoutubeIds = emptySet()) }
+    }
+
+    fun selectAllSearchResults(
+        tgIds: Set<String>,
+        ytIds: Set<String>,
+        catIds: Set<String> = emptySet()
+    ) {
+        _uiState.update {
+            it.copy(
+                selectedTelegramIds = tgIds,
+                selectedYoutubeIds = ytIds,
+                selectedCatalogTrackIds = catIds
+            )
+        }
+    }
+
+    fun clearAllSearchSelections() {
+        _uiState.update {
+            it.copy(
+                selectedTelegramIds = emptySet(),
+                selectedYoutubeIds = emptySet(),
+                selectedCatalogTrackIds = emptySet()
+            )
+        }
+    }
+
+    fun quickDownloadYoutubeResult(
+        res: SearchResult,
+        preset: OutputPreset = _uiState.value.defaultPreset
+    ) {
+        val job = DownloadJob(
+            id = "yt_${UUID.randomUUID()}",
+            source = DownloadJobSource.YOUTUBE_LINK,
+            title = res.title,
+            urlOrRef = res.url,
+            isVideo = preset.category == MediaCategory.VIDEO,
+            preset = preset,
+            targetFolderId = _uiState.value.currentFolderId,
+            thumbnailUrl = res.thumbnailUrl
+        )
+        DownloadQueueManager.enqueueAll(getApplication(), listOf(job))
+        _uiState.update {
+            it.copy(toastMessage = "Queued ${preset.label} download")
+        }
+    }
+
+    fun enqueueSingleYoutubeToPlaylist(
+        res: SearchResult,
+        playlistId: String,
+        preset: OutputPreset = _uiState.value.defaultPreset
+    ) {
+        val job = DownloadJob(
+            id = "yt_${UUID.randomUUID()}",
+            source = DownloadJobSource.YOUTUBE_LINK,
+            title = res.title,
+            urlOrRef = res.url,
+            isVideo = preset.category == MediaCategory.VIDEO,
+            preset = preset,
+            targetFolderId = _uiState.value.currentFolderId,
+            targetPlaylistId = playlistId,
+            thumbnailUrl = res.thumbnailUrl
+        )
+        DownloadQueueManager.enqueueAll(getApplication(), listOf(job))
+        _uiState.update {
+            it.copy(toastMessage = "Queued to playlist (${preset.label})")
+        }
+    }
+
+    fun enqueueSingleTelegramToPlaylist(item: TelegramMediaResult, playlistId: String) {
+        downloadTelegramResults(listOf(item), targetPlaylistId = playlistId)
+    }
+
+    fun shareSearchLink(title: String, link: String) {
+        val ctx = getApplication<Application>()
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+            putExtra(android.content.Intent.EXTRA_TEXT, "$title\n$link")
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            val chooser = android.content.Intent.createChooser(intent, "Share").apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(chooser)
+        }.onFailure {
+            _uiState.update { cur -> cur.copy(toastMessage = "Unable to open share sheet") }
+        }
     }
 
     fun downloadSelectedYoutube(preset: OutputPreset = _uiState.value.defaultPreset) {

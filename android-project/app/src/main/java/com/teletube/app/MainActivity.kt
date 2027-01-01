@@ -388,7 +388,21 @@ class MainActivity : ComponentActivity() {
                                                     searchSegment = SearchSegment.DOWNLOADS
                                                 },
                                                 onOpenDownloadsTab = { searchSegment = SearchSegment.DOWNLOADS },
-                                                onNavigateToPlayer = { currentTab = AppDestination.PLAYER }
+                                                onNavigateToPlayer = { currentTab = AppDestination.PLAYER },
+                                                onSelectAllSearchResults = viewModel::selectAllSearchResults,
+                                                onClearSearchSelection = viewModel::clearAllSearchSelections,
+                                                onQuickDownloadYoutube = { res -> viewModel.quickDownloadYoutubeResult(res) },
+                                                onShareSearchLink = viewModel::shareSearchLink,
+                                                onQueueTelegramToPlaylist = viewModel::enqueueSingleTelegramToPlaylist,
+                                                onQueueYoutubeToPlaylist = { res, plId -> viewModel.enqueueSingleYoutubeToPlaylist(res, plId) },
+                                                onToggleCatalogTrackSelection = viewModel::toggleCatalogTrackSelection,
+                                                onDownloadCatalogTrackBatch = { preset ->
+                                                    viewModel.downloadSelectedCatalogTracks(preset)
+                                                    searchSegment = SearchSegment.DOWNLOADS
+                                                },
+                                                onQueueCatalogTrackToPlaylist = { track, plId ->
+                                                    viewModel.enqueueSingleCatalogTrack(track, targetPlaylistId = plId)
+                                                }
                                             )
                                         } else {
                                             DownloadsScreen(
