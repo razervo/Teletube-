@@ -1,6 +1,8 @@
 package com.teletube.app.storage
 
 import android.content.Context
+import android.os.StatFs
+import com.teletube.app.model.StorageBreakdown
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -9,8 +11,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Tracks and enforces an LRU size limit across TeleTube's temporary playback cache
- * (streamed Telegram media & cached previews) without touching saved Downloads/TeleTube files.
+ * Tracks categorized storage usage, enforces LRU size limits across temporary playback cache,
+ * and supports safe one-tap cleanup without touching permanent Downloads/TeleTube files.
  */
 object PlaybackCacheManager {
 
@@ -32,10 +34,56 @@ object PlaybackCacheManager {
         }.filter { it.exists() }
     }
 
+    private fun artworkCacheDirs(context: Context): List<File> {
+        val cache = context.cacheDir
+        return listOf(
+            File(cache, "image_cache"),
+            File(cache, "artwork_cache")
+        ).filter { it.exists() }
+    }
+
+    private fun stagingDirs(context: Context): List<File> {
+        val cache = context.cacheDir
+        return listOf(
+            File(cache, "staging"),
+            File(cache, "split_staging"),
+            File(cache, "decrypt_staging"),
+            File(cache, "upload_staging")
+        ).filter { it.exists() }
+    }
+
+    private fun dirSize(dirs: List<File>): Long =
+        dirs.sumOf { dir -> dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+
     suspend fun getCacheUsageBytes(context: Context): Long = withContext(Dispatchers.IO) {
-        cacheDirs(context).sumOf { dir ->
-            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        }
+        dirSize(cacheDirs(context))
+    }
+
+    suspend fun getStorageBreakdown(
+        context: Context,
+        localDownloadsBytes: Long,
+        cloudTotalBytes: Long,
+        encryptedCloudBytes: Long,
+        cacheLimitMb: Int
+    ): StorageBreakdown = withContext(Dispatchers.IO) {
+        val lyricsFile = File(context.filesDir, "lyrics_cache.json")
+        val lyricsBytes = if (lyricsFile.exists()) lyricsFile.length() else 0L
+        val artBytes = dirSize(artworkCacheDirs(context))
+        val freeBytes = runCatching {
+            val stat = StatFs(context.filesDir.absolutePath)
+            stat.availableBlocksLong * stat.blockSizeLong
+        }.getOrDefault(0L)
+
+        StorageBreakdown(
+            localDownloadsBytes = localDownloadsBytes,
+            streamCacheBytes = dirSize(cacheDirs(context)),
+            artworkLyricsCacheBytes = artBytes + lyricsBytes,
+            stagingTempBytes = dirSize(stagingDirs(context)),
+            cloudTotalBytes = cloudTotalBytes,
+            encryptedCloudBytes = encryptedCloudBytes,
+            deviceFreeBytes = freeBytes,
+            cacheLimitMb = cacheLimitMb
+        )
     }
 
     fun enforceLimitAsync(context: Context, limitMb: Int, protectedPaths: Set<String> = emptySet()) {
@@ -69,6 +117,22 @@ object PlaybackCacheManager {
         total
     }
 
+    suspend fun clearArtAndLyricsCache(context: Context): Long = withContext(Dispatchers.IO) {
+        artworkCacheDirs(context).forEach { dir ->
+            dir.walkTopDown().filter { it.isFile }.forEach { runCatching { it.delete() } }
+        }
+        val lyricsFile = File(context.filesDir, "lyrics_cache.json")
+        if (lyricsFile.exists()) runCatching { lyricsFile.delete() }
+        0L
+    }
+
+    suspend fun clearStagingCache(context: Context): Long = withContext(Dispatchers.IO) {
+        stagingDirs(context).forEach { dir ->
+            runCatching { dir.deleteRecursively() }
+        }
+        0L
+    }
+
     suspend fun clearAll(context: Context, protectedPaths: Set<String> = emptySet()): Long =
         withContext(Dispatchers.IO) {
             cacheDirs(context).forEach { dir ->
@@ -76,6 +140,8 @@ object PlaybackCacheManager {
                     .filter { it.isFile && !protectedPaths.contains(it.absolutePath) }
                     .forEach { runCatching { it.delete() } }
             }
+            clearArtAndLyricsCache(context)
+            clearStagingCache(context)
             getCacheUsageBytes(context)
         }
 }

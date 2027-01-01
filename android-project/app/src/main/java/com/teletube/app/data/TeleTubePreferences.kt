@@ -4,23 +4,29 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.teletube.app.model.AudioDspSettings
 import com.teletube.app.model.AudioEqPreset
+import com.teletube.app.model.CloudIndexManifest
 import com.teletube.app.model.CustomPlaylist
 import com.teletube.app.model.DownloadJob
 import com.teletube.app.model.DownloadJobSource
 import com.teletube.app.model.DownloadJobStatus
+import com.teletube.app.model.EncryptionMode
 import com.teletube.app.model.FolderSortMode
+import com.teletube.app.model.ListeningSummary
 import com.teletube.app.model.LocalRetentionPolicy
 import com.teletube.app.model.MediaFolder
 import com.teletube.app.model.OutputPreset
 import com.teletube.app.model.TelegramAccountRecord
 import com.teletube.app.model.TelegramIndexRecord
 import com.teletube.app.model.ThemePreference
+import com.teletube.app.model.TrackInsight
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.UUID
 
 class TeleTubePreferences(context: Context) {
 
@@ -50,6 +56,8 @@ class TeleTubePreferences(context: Context) {
     private val itemMetaFile: File = File(appContext.filesDir, "media_item_meta.json")
     private val downloadHistoryFile: File = File(appContext.filesDir, "download_history.json")
     private val accountsFile: File = File(appContext.filesDir, "telegram_accounts.json")
+    private val insightsFile: File = File(appContext.filesDir, "listening_insights.json")
+    private val deletedIdsFile: File = File(appContext.filesDir, "cloud_index_tombstones.json")
 
     // --- Per-Account Encrypted TDLib Database Keys ---
 
@@ -273,7 +281,15 @@ class TeleTubePreferences(context: Context) {
                             status = effectiveStatus,
                             errorMessage = o.optString("errorMessage").takeIf { it.isNotBlank() },
                             createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                            completedAt = o.optLong("completedAt", 0L).takeIf { it > 0L }
+                            completedAt = o.optLong("completedAt", 0L).takeIf { it > 0L },
+                            sponsorBlockEnabled = o.optBoolean("sponsorBlockEnabled", true),
+                            embedLyricsEnabled = o.optBoolean("embedLyricsEnabled", true),
+                            encryptionMode = runCatching {
+                                EncryptionMode.valueOf(o.optString("encryptionMode", EncryptionMode.NONE.name))
+                            }.getOrDefault(EncryptionMode.NONE),
+                            splitPartIndex = o.optInt("splitPartIndex", 0),
+                            splitPartCount = o.optInt("splitPartCount", 1).coerceAtLeast(1),
+                            isRetryableError = o.optBoolean("isRetryableError", true)
                         )
                     )
                 }
@@ -320,6 +336,12 @@ class TeleTubePreferences(context: Context) {
                     .put("errorMessage", j.errorMessage ?: "")
                     .put("createdAt", j.createdAt)
                     .put("completedAt", j.completedAt ?: 0L)
+                    .put("sponsorBlockEnabled", j.sponsorBlockEnabled)
+                    .put("embedLyricsEnabled", j.embedLyricsEnabled)
+                    .put("encryptionMode", j.encryptionMode.name)
+                    .put("splitPartIndex", j.splitPartIndex)
+                    .put("splitPartCount", j.splitPartCount)
+                    .put("isRetryableError", j.isRetryableError)
             )
         }
         atomicWrite(downloadHistoryFile, arr.toString())
@@ -358,7 +380,15 @@ class TeleTubePreferences(context: Context) {
                             folderId = o.optString("folderId").takeIf { it.isNotBlank() },
                             tags = tags,
                             cachedLocalPath = o.optString("cachedLocalPath").takeIf { it.isNotBlank() },
-                            accountId = o.optString("accountId").takeIf { it.isNotBlank() }
+                            accountId = o.optString("accountId").takeIf { it.isNotBlank() },
+                            isEncrypted = o.optBoolean("isEncrypted", false),
+                            encryptionMode = runCatching {
+                                EncryptionMode.valueOf(o.optString("encryptionMode", EncryptionMode.NONE.name))
+                            }.getOrDefault(EncryptionMode.NONE),
+                            splitPartCount = o.optInt("splitPartCount", 1).coerceAtLeast(1),
+                            splitPartMessageIds = parseLongList(o.optJSONArray("splitPartMessageIds")),
+                            splitPartChecksums = parseStringList(o.optJSONArray("splitPartChecksums")),
+                            updatedAt = o.optLong("updatedAt", o.optLong("uploadedAt"))
                         )
                     )
                 }
@@ -379,6 +409,7 @@ class TeleTubePreferences(context: Context) {
 
     fun removeTelegramIndexRecord(id: String) {
         saveTelegramIndex(getTelegramIndex().filterNot { it.id == id })
+        recordCloudTombstone(id)
     }
 
     private fun saveTelegramIndex(records: List<TelegramIndexRecord>) {
@@ -402,6 +433,12 @@ class TeleTubePreferences(context: Context) {
                     .put("tags", JSONArray(r.tags))
                     .put("cachedLocalPath", r.cachedLocalPath ?: "")
                     .put("accountId", r.accountId ?: "")
+                    .put("isEncrypted", r.isEncrypted)
+                    .put("encryptionMode", r.encryptionMode.name)
+                    .put("splitPartCount", r.splitPartCount)
+                    .put("splitPartMessageIds", JSONArray(r.splitPartMessageIds))
+                    .put("splitPartChecksums", JSONArray(r.splitPartChecksums))
+                    .put("updatedAt", r.updatedAt)
             )
         }
         atomicWrite(indexFile, arr.toString())
@@ -722,6 +759,291 @@ class TeleTubePreferences(context: Context) {
         atomicWrite(lyricsFile, root.toString())
     }
 
+    // --- Flagship Download, Encryption, Split, Sync & Audio DSP Settings ---
+
+    fun getSponsorBlockEnabled(): Boolean =
+        prefs.getBoolean(KEY_SPONSORBLOCK, true)
+
+    fun setSponsorBlockEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SPONSORBLOCK, enabled).apply()
+    }
+
+    fun getEmbedLyricsEnabled(): Boolean =
+        prefs.getBoolean(KEY_EMBED_LYRICS, true)
+
+    fun setEmbedLyricsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EMBED_LYRICS, enabled).apply()
+    }
+
+    fun getYoutubePoToken(): String =
+        securePrefs.getString(KEY_YT_PO_TOKEN, null).orEmpty()
+
+    fun setYoutubePoToken(token: String) {
+        val cleaned = token.trim()
+        if (cleaned.isBlank()) securePrefs.edit().remove(KEY_YT_PO_TOKEN).apply()
+        else securePrefs.edit().putString(KEY_YT_PO_TOKEN, cleaned).apply()
+    }
+
+    fun getAutoSplitEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_SPLIT, true)
+
+    fun setAutoSplitEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_SPLIT, enabled).apply()
+    }
+
+    fun getEncryptionDefaultEnabled(): Boolean =
+        prefs.getBoolean(KEY_ENCRYPT_DEFAULT, false)
+
+    fun setEncryptionDefaultEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ENCRYPT_DEFAULT, enabled).apply()
+    }
+
+    fun getEncryptionPassphrase(): String? =
+        securePrefs.getString(KEY_ENCRYPT_PASSPHRASE, null)?.takeIf { it.isNotBlank() }
+
+    fun setEncryptionPassphrase(passphrase: String?) {
+        val cleaned = passphrase?.trim().orEmpty()
+        if (cleaned.isBlank()) securePrefs.edit().remove(KEY_ENCRYPT_PASSPHRASE).apply()
+        else securePrefs.edit().putString(KEY_ENCRYPT_PASSPHRASE, cleaned).apply()
+    }
+
+    fun getOrCreateDeviceId(): String {
+        val existing = prefs.getString(KEY_DEVICE_ID, null)?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing
+        val created = "tt_${UUID.randomUUID().toString().take(12)}"
+        prefs.edit().putString(KEY_DEVICE_ID, created).apply()
+        return created
+    }
+
+    fun getCloudIndexLastSyncAt(): Long =
+        prefs.getLong(KEY_CLOUD_INDEX_LAST_SYNC, 0L)
+
+    fun setCloudIndexLastSyncAt(epochMs: Long) {
+        prefs.edit().putLong(KEY_CLOUD_INDEX_LAST_SYNC, epochMs).apply()
+    }
+
+    fun getCloudIndexMessageId(accountId: String = getActiveAccountId()): Long =
+        prefs.getLong("${KEY_CLOUD_INDEX_MSG_ID}_$accountId", 0L)
+
+    fun setCloudIndexMessageId(accountId: String = getActiveAccountId(), messageId: Long) {
+        prefs.edit().putLong("${KEY_CLOUD_INDEX_MSG_ID}_$accountId", messageId).apply()
+    }
+
+    fun getCloudTombstones(): Set<String> {
+        if (!deletedIdsFile.exists()) return emptySet()
+        return runCatching {
+            val arr = JSONArray(deletedIdsFile.readText())
+            buildSet { for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
+        }.getOrDefault(emptySet())
+    }
+
+    fun recordCloudTombstone(id: String) {
+        if (id.isBlank()) return
+        val updated = (getCloudTombstones() + id).toList().takeLast(500)
+        atomicWrite(deletedIdsFile, JSONArray(updated).toString())
+    }
+
+    fun exportCloudIndexManifest(): CloudIndexManifest = CloudIndexManifest(
+        schemaVersion = 2,
+        deviceId = getOrCreateDeviceId(),
+        updatedAt = System.currentTimeMillis(),
+        folders = getFolders(),
+        playlists = getPlaylists(),
+        records = getTelegramIndex(),
+        deletedIds = getCloudTombstones()
+    )
+
+    fun mergeCloudIndexManifest(remote: CloudIndexManifest): CloudIndexManifest {
+        val mergedDeleted = (getCloudTombstones() + remote.deletedIds).toList().takeLast(500).toSet()
+        atomicWrite(deletedIdsFile, JSONArray(mergedDeleted.toList()).toString())
+
+        val foldersById = LinkedHashMap<String, MediaFolder>()
+        (getFolders() + remote.folders).forEach { f ->
+            if (f.id in mergedDeleted) return@forEach
+            val prev = foldersById[f.id]
+            if (prev == null || f.createdAt >= prev.createdAt) {
+                foldersById[f.id] = f
+            }
+        }
+        val mergedFolders = foldersById.values.toList()
+        saveFolders(mergedFolders)
+
+        val playlistsById = LinkedHashMap<String, CustomPlaylist>()
+        (getPlaylists() + remote.playlists).forEach { p ->
+            if (p.id in mergedDeleted) return@forEach
+            val prev = playlistsById[p.id]
+            if (prev == null || p.updatedAt >= prev.updatedAt) {
+                playlistsById[p.id] = p
+            }
+        }
+        val mergedPlaylists = playlistsById.values.toList()
+        savePlaylists(mergedPlaylists)
+
+        val recordsById = LinkedHashMap<String, TelegramIndexRecord>()
+        (getTelegramIndex() + remote.records).forEach { r ->
+            if (r.id in mergedDeleted) return@forEach
+            val prev = recordsById[r.id]
+            if (prev == null || r.updatedAt >= prev.updatedAt) {
+                recordsById[r.id] = r
+            }
+        }
+        val mergedRecords = recordsById.values.sortedByDescending { it.uploadedAt }
+        saveTelegramIndex(mergedRecords)
+
+        val now = System.currentTimeMillis()
+        setCloudIndexLastSyncAt(now)
+        return CloudIndexManifest(
+            schemaVersion = 2,
+            deviceId = getOrCreateDeviceId(),
+            updatedAt = now,
+            folders = mergedFolders,
+            playlists = mergedPlaylists,
+            records = mergedRecords,
+            deletedIds = mergedDeleted
+        )
+    }
+
+    fun getAudioDspSettings(): AudioDspSettings = AudioDspSettings(
+        gaplessEnabled = prefs.getBoolean(KEY_GAPLESS_ENABLED, true),
+        crossfadeSeconds = prefs.getInt(KEY_CROSSFADE_SECONDS, 0).coerceIn(0, 12),
+        skipSilenceEnabled = prefs.getBoolean(KEY_SKIP_SILENCE, false),
+        normalizeLoudnessEnabled = prefs.getBoolean(KEY_NORMALIZE_LOUDNESS, false),
+        targetLoudnessMb = prefs.getInt(KEY_TARGET_LOUDNESS_MB, 350).coerceIn(-600, 1200),
+        eqEnabled = getEqEnabled(),
+        eqPreset = getEqPreset(),
+        eqBands = getEqBands(),
+        bassBoost = getBassBoost()
+    )
+
+    fun saveAudioDspSettings(settings: AudioDspSettings) {
+        prefs.edit()
+            .putBoolean(KEY_GAPLESS_ENABLED, settings.gaplessEnabled)
+            .putInt(KEY_CROSSFADE_SECONDS, settings.crossfadeSeconds.coerceIn(0, 12))
+            .putBoolean(KEY_SKIP_SILENCE, settings.skipSilenceEnabled)
+            .putBoolean(KEY_NORMALIZE_LOUDNESS, settings.normalizeLoudnessEnabled)
+            .putInt(KEY_TARGET_LOUDNESS_MB, settings.targetLoudnessMb.coerceIn(-600, 1200))
+            .apply()
+        setEqEnabled(settings.eqEnabled)
+        setEqPreset(settings.eqPreset)
+        setEqBands(settings.eqBands)
+        setBassBoost(settings.bassBoost)
+    }
+
+    // --- Listening Insights & Smart Playlist History ---
+
+    fun getTrackInsights(): List<TrackInsight> {
+        if (!insightsFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(insightsFile.readText())
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("itemId")
+                    if (id.isBlank()) continue
+                    add(
+                        TrackInsight(
+                            itemId = id,
+                            title = o.optString("title", "Track"),
+                            artist = o.optString("artist", ""),
+                            playCount = o.optInt("playCount", 0),
+                            skipCount = o.optInt("skipCount", 0),
+                            totalListenMs = o.optLong("totalListenMs", 0L),
+                            lastPlayedAt = o.optLong("lastPlayedAt", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun recordTrackPlay(itemId: String, title: String, artist: String = "", listenedMs: Long = 0L) {
+        if (itemId.isBlank()) return
+        val list = getTrackInsights().toMutableList()
+        val now = System.currentTimeMillis()
+        val idx = list.indexOfFirst { it.itemId == itemId }
+        if (idx >= 0) {
+            val prev = list[idx]
+            list[idx] = prev.copy(
+                title = title.ifBlank { prev.title },
+                artist = artist.ifBlank { prev.artist },
+                playCount = prev.playCount + 1,
+                totalListenMs = prev.totalListenMs + listenedMs.coerceAtLeast(0L),
+                lastPlayedAt = now
+            )
+        } else {
+            list.add(
+                0,
+                TrackInsight(
+                    itemId = itemId,
+                    title = title,
+                    artist = artist,
+                    playCount = 1,
+                    totalListenMs = listenedMs.coerceAtLeast(0L),
+                    lastPlayedAt = now
+                )
+            )
+        }
+        saveTrackInsights(list.sortedByDescending { it.lastPlayedAt }.take(250))
+    }
+
+    fun recordTrackSkip(itemId: String) {
+        if (itemId.isBlank()) return
+        val list = getTrackInsights().toMutableList()
+        val idx = list.indexOfFirst { it.itemId == itemId }
+        if (idx >= 0) {
+            list[idx] = list[idx].copy(skipCount = list[idx].skipCount + 1)
+            saveTrackInsights(list)
+        }
+    }
+
+    fun getListeningSummary(): ListeningSummary {
+        val insights = getTrackInsights()
+        val totalPlays = insights.sumOf { it.playCount }
+        val totalMinutes = insights.sumOf { it.totalListenMs } / 60_000L
+        val topTracks = insights.sortedByDescending { it.playCount }.take(12)
+        val recentTracks = insights.sortedByDescending { it.lastPlayedAt }.take(12)
+        val topArtists = insights
+            .filter { it.artist.isNotBlank() }
+            .groupBy { it.artist }
+            .map { (artist, items) -> artist to items.sumOf { it.playCount } }
+            .sortedByDescending { it.second }
+            .take(6)
+        return ListeningSummary(
+            totalPlays = totalPlays,
+            totalListenMinutes = totalMinutes,
+            topTracks = topTracks,
+            recentTracks = recentTracks,
+            topArtists = topArtists
+        )
+    }
+
+    private fun saveTrackInsights(insights: List<TrackInsight>) {
+        val arr = JSONArray()
+        insights.forEach { t ->
+            arr.put(
+                JSONObject()
+                    .put("itemId", t.itemId)
+                    .put("title", t.title)
+                    .put("artist", t.artist)
+                    .put("playCount", t.playCount)
+                    .put("skipCount", t.skipCount)
+                    .put("totalListenMs", t.totalListenMs)
+                    .put("lastPlayedAt", t.lastPlayedAt)
+            )
+        }
+        atomicWrite(insightsFile, arr.toString())
+    }
+
+    private fun parseLongList(arr: JSONArray?): List<Long> {
+        if (arr == null) return emptyList()
+        return buildList { for (i in 0 until arr.length()) add(arr.optLong(i)) }
+    }
+
+    private fun parseStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList { for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
+    }
+
     private fun readItemMetaRoot(): JSONObject {
         if (!itemMetaFile.exists()) return JSONObject()
         return runCatching { JSONObject(itemMetaFile.readText()) }.getOrDefault(JSONObject())
@@ -768,5 +1090,20 @@ class TeleTubePreferences(context: Context) {
         private const val KEY_EQ_PRESET = "eq_preset"
         private const val KEY_EQ_BANDS = "eq_bands"
         private const val KEY_BASS_BOOST = "eq_bass_boost"
+        private const val KEY_SPONSORBLOCK = "sponsorblock_enabled"
+        private const val KEY_EMBED_LYRICS = "embed_lyrics_enabled"
+        private const val KEY_YT_PO_TOKEN = "youtube_po_token"
+        private const val KEY_AUTO_SPLIT = "auto_split_2gb_enabled"
+        private const val KEY_ENCRYPT_DEFAULT = "encrypt_cloud_default"
+        private const val KEY_ENCRYPT_PASSPHRASE = "encrypt_cloud_passphrase"
+        private const val KEY_DEVICE_ID = "teletube_device_id"
+        private const val KEY_CLOUD_INDEX_LAST_SYNC = "cloud_index_last_sync_at"
+        private const val KEY_CLOUD_INDEX_MSG_ID = "cloud_index_msg_id"
+        private const val KEY_GAPLESS_ENABLED = "dsp_gapless_enabled"
+        private const val KEY_CROSSFADE_SECONDS = "dsp_crossfade_seconds"
+        private const val KEY_SKIP_SILENCE = "dsp_skip_silence"
+        private const val KEY_NORMALIZE_LOUDNESS = "dsp_normalize_loudness"
+        private const val KEY_TARGET_LOUDNESS_MB = "dsp_target_loudness_mb"
     }
 }
+

@@ -77,6 +77,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -166,6 +168,7 @@ fun ConverterScreen(
     val onPrimary = MaterialTheme.colorScheme.onPrimary
     val accent = MaterialTheme.colorScheme.secondary
     val clipboard = LocalClipboardManager.current
+    val searchFocusRequester = remember { FocusRequester() }
 
     val activeJobs = downloadJobs.filter {
         it.status == DownloadJobStatus.RUNNING ||
@@ -255,10 +258,18 @@ fun ConverterScreen(
         OutlinedTextField(
             value = uiState.query,
             onValueChange = onQueryChanged,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(searchFocusRequester),
             placeholder = {
                 Text(
-                    "Artist, song, album, or t.me/ link",
+                    when (uiState.searchFilter) {
+                        UnifiedSearchFilter.TELEGRAM -> "Paste t.me/ link or search Telegram"
+                        UnifiedSearchFilter.ARTISTS -> "Type an artist name"
+                        UnifiedSearchFilter.TRACKS -> "Type a song or archive query"
+                        UnifiedSearchFilter.YOUTUBE -> "Paste a YouTube link or search"
+                        else -> "Artist, song, album, or t.me/ link"
+                    },
                     color = muted
                 )
             },
@@ -420,8 +431,8 @@ fun ConverterScreen(
                         Button(
                             onClick = {
                                 onSearchFilterSelected(UnifiedSearchFilter.ARTISTS)
-                                onQueryChanged("Savatage")
-                                onSubmitOmnibox()
+                                onQueryChanged("")
+                                searchFocusRequester.requestFocus()
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.height(36.dp),
@@ -454,8 +465,8 @@ fun ConverterScreen(
                                 accentColor = Color(0xFFFF1A40),
                                 onClick = {
                                     onSearchFilterSelected(UnifiedSearchFilter.TELEGRAM)
-                                    onQueryChanged("https://t.me/savatageband_heavymetal")
-                                    onSubmitOmnibox()
+                                    onQueryChanged("")
+                                    searchFocusRequester.requestFocus()
                                 }
                             )
                             HorizontalDivider(color = onBg.copy(alpha = 0.06f))
@@ -466,8 +477,8 @@ fun ConverterScreen(
                                 accentColor = Color(0xFF4F8EF7),
                                 onClick = {
                                     onSearchFilterSelected(UnifiedSearchFilter.ARTISTS)
-                                    onQueryChanged("Savatage")
-                                    onSubmitOmnibox()
+                                    onQueryChanged("")
+                                    searchFocusRequester.requestFocus()
                                 }
                             )
                             HorizontalDivider(color = onBg.copy(alpha = 0.06f))
@@ -478,8 +489,8 @@ fun ConverterScreen(
                                 accentColor = accent,
                                 onClick = {
                                     onSearchFilterSelected(UnifiedSearchFilter.TRACKS)
-                                    onQueryChanged("Synthwave Electronic")
-                                    onSubmitOmnibox()
+                                    onQueryChanged("")
+                                    searchFocusRequester.requestFocus()
                                 }
                             )
                             HorizontalDivider(color = onBg.copy(alpha = 0.06f))
@@ -490,8 +501,8 @@ fun ConverterScreen(
                                 accentColor = Color(0xFFFF3B5C),
                                 onClick = {
                                     onSearchFilterSelected(UnifiedSearchFilter.YOUTUBE)
-                                    onQueryChanged("Acoustic Live Session")
-                                    onSubmitOmnibox()
+                                    onQueryChanged("")
+                                    searchFocusRequester.requestFocus()
                                 }
                             )
                         }

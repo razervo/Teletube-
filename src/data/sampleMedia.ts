@@ -93,14 +93,18 @@ export function sanitizeRelativeSubpath(raw: string): string {
   return parts.join('/');
 }
 
+export type SmartPlaylistId = 'recent' | 'most_played' | 'cloud_only' | 'lossless' | 'encrypted';
+
 export interface OutputPreset {
   id: string;
   label: string;
   category: MediaCategory;
-  extension: 'mp4' | 'mp3' | 'm4a';
+  extension: 'mp4' | 'mp3' | 'm4a' | 'flac' | 'opus';
 }
 
 export const OUTPUT_PRESETS: OutputPreset[] = [
+  { id: 'audio_flac', label: 'FLAC Lossless', category: 'AUDIO', extension: 'flac' },
+  { id: 'audio_opus_160', label: 'Opus 160', category: 'AUDIO', extension: 'opus' },
   { id: 'audio_mp3_320', label: 'MP3 320', category: 'AUDIO', extension: 'mp3' },
   { id: 'audio_m4a', label: 'M4A Best', category: 'AUDIO', extension: 'm4a' },
   { id: 'video_1080p', label: '1080p MP4', category: 'VIDEO', extension: 'mp4' },
@@ -111,12 +115,20 @@ export const OUTPUT_PRESETS: OutputPreset[] = [
 export interface FormatOption {
   id: string;
   label: string;
-  extension: 'mp3' | 'm4a' | 'mp4';
+  extension: 'mp3' | 'm4a' | 'mp4' | 'flac' | 'opus';
   resolution: string;
   isVideo: boolean;
   approxBytes: number;
   presetId: string;
 }
+
+export const SMART_PLAYLISTS: { id: SmartPlaylistId; title: string; subtitle: string }[] = [
+  { id: 'recent', title: 'Recently Played', subtitle: 'Latest listening sessions' },
+  { id: 'most_played', title: 'Most Played', subtitle: 'Top tracks by play count' },
+  { id: 'lossless', title: 'Lossless & HD', subtitle: 'FLAC & Opus masters' },
+  { id: 'cloud_only', title: 'Cloud Drive Only', subtitle: 'Streamed from Telegram' },
+  { id: 'encrypted', title: 'Encrypted Vault', subtitle: 'AES-256-GCM protected' },
+];
 
 export interface SearchResultItem {
   id: string;
@@ -167,7 +179,7 @@ export interface CustomPlaylist {
 export interface LibraryFileItem {
   id: string;
   name: string;
-  extension: 'mp4' | 'mp3' | 'm4a';
+  extension: 'mp4' | 'mp3' | 'm4a' | 'flac' | 'opus';
   sizeBytes: number;
   durationSeconds: number;
   thumbnail?: string;
@@ -181,6 +193,10 @@ export interface LibraryFileItem {
   cloudChannelTitle?: string;
   telegramPostUrl?: string;
   addedAt?: number;
+  isEncrypted?: boolean;
+  splitPartCount?: number;
+  playCount?: number;
+  lastPlayedAt?: number;
 }
 
 export interface DownloadJob {
@@ -188,7 +204,7 @@ export interface DownloadJob {
   source: DownloadJobSource;
   title: string;
   isVideo: boolean;
-  extension: 'mp3' | 'm4a' | 'mp4';
+  extension: 'mp3' | 'm4a' | 'mp4' | 'flac' | 'opus';
   sizeBytes: number;
   bytesDownloaded?: number;
   bytesPerSec?: number;
@@ -211,6 +227,11 @@ export interface DownloadJob {
   phase?: TransferPhase;
   linkedItemId?: string;
   completedAt?: number;
+  sponsorBlockEnabled?: boolean;
+  embedLyricsEnabled?: boolean;
+  isEncrypted?: boolean;
+  splitPartIndex?: number;
+  splitPartCount?: number;
 }
 
 export interface SampleUpdateInfo {
@@ -258,6 +279,8 @@ export function accentColorForTitle(title: string): string {
 export function buildFormatOptions(durationSeconds: number): FormatOption[] {
   const d = Math.max(30, durationSeconds || 210);
   return [
+    { id: 'fmt_flac', label: 'FLAC Lossless', extension: 'flac', resolution: 'Lossless · ID3 + LRC', isVideo: false, approxBytes: d * 115_000, presetId: 'audio_flac' },
+    { id: 'fmt_opus_160', label: 'Opus 160 kbps', extension: 'opus', resolution: 'High-Efficiency', isVideo: false, approxBytes: d * 20_000, presetId: 'audio_opus_160' },
     { id: 'fmt_mp3_320', label: 'MP3 320 kbps', extension: 'mp3', resolution: 'Studio Audio', isVideo: false, approxBytes: d * 40_000, presetId: 'audio_mp3_320' },
     { id: 'fmt_m4a', label: 'M4A Best Audio', extension: 'm4a', resolution: 'AAC Audio', isVideo: false, approxBytes: d * 24_000, presetId: 'audio_m4a' },
     { id: 'fmt_mp4_1080', label: 'MP4 1080p HD', extension: 'mp4', resolution: '1080p', isVideo: true, approxBytes: d * 420_000, presetId: 'video_1080p' },
@@ -492,23 +515,25 @@ export const INITIAL_PLAYLISTS: CustomPlaylist[] = [
 export const INITIAL_ITEMS: LibraryFileItem[] = [
   {
     id: 'file_synth',
-    name: 'Analog Synth Session (Live).mp3',
-    extension: 'mp3',
-    sizeBytes: 14_620_000,
+    name: 'Analog Synth Session (Live).flac',
+    extension: 'flac',
+    sizeBytes: 34_620_000,
     durationSeconds: 222,
     thumbnail: STUDIO_THUMB,
     folderId: 'fld_night',
     inSavedMessages: true,
     cloudChannelTitle: 'TeleTube Cloud',
     telegramPostUrl: 'https://t.me/c/2194830192/41',
-    displayPath: 'Downloads/TeleTube/Analog Synth Session (Live).mp3',
+    displayPath: 'Downloads/TeleTube/Analog Synth Session (Live).flac',
     addedAt: Date.now() - 86_400_000 * 2,
+    playCount: 18,
+    lastPlayedAt: Date.now() - 3_600_000,
   },
   {
     id: 'file_rain',
-    name: 'Tokyo Side Street Rain Loop.m4a',
-    extension: 'm4a',
-    sizeBytes: 11_250_000,
+    name: 'Tokyo Side Street Rain Loop.opus',
+    extension: 'opus',
+    sizeBytes: 5_480_000,
     durationSeconds: 268,
     thumbnail: URBAN_THUMB,
     folderId: 'fld_night',
@@ -516,23 +541,29 @@ export const INITIAL_ITEMS: LibraryFileItem[] = [
     cloudChannelTitle: 'TeleTube Cloud',
     telegramPostUrl: 'https://t.me/c/2194830192/38',
     isCloudOnly: true,
+    isEncrypted: true,
     sourceLabel: 'TeleTube Cloud',
-    displayPath: 'TeleTube Cloud',
+    displayPath: 'TeleTube Cloud · AES-256',
     addedAt: Date.now() - 86_400_000 * 4,
+    playCount: 11,
+    lastPlayedAt: Date.now() - 7_200_000,
   },
   {
     id: 'alp_1',
-    name: 'Misty Pine Valley at Dawn.mp4',
+    name: 'Misty Pine Valley 4K Master.mp4',
     extension: 'mp4',
-    sizeBytes: 38_400_000,
+    sizeBytes: 2_598_000_000,
     durationSeconds: 184,
     thumbnail: SAMPLE_DRONE_THUMB,
     folderId: 'fld_films',
     inSavedMessages: true,
+    splitPartCount: 2,
     cloudChannelTitle: 'TeleTube Cloud',
     telegramPostUrl: 'https://t.me/c/2194830192/42',
-    displayPath: 'Downloads/TeleTube/Misty Pine Valley at Dawn.mp4',
+    displayPath: 'TeleTube Cloud · 2 parts',
     addedAt: Date.now() - 86_400_000,
+    playCount: 7,
+    lastPlayedAt: Date.now() - 86_400_000,
   },
   {
     id: 'file_warm',
@@ -547,6 +578,8 @@ export const INITIAL_ITEMS: LibraryFileItem[] = [
     telegramPostUrl: 'https://t.me/c/2194830192/44',
     displayPath: 'Downloads/TeleTube/Warm Cassette Rhodes.mp3',
     addedAt: Date.now() - 3_600_000 * 6,
+    playCount: 24,
+    lastPlayedAt: Date.now() - 900_000,
   },
 ];
 

@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  BarChart3,
   Bell,
   Check,
   CheckSquare,
@@ -14,14 +15,17 @@ import {
   Download,
   DownloadCloud,
   ExternalLink,
+  Filter,
   Folder,
   FolderOpen,
   FolderPlus,
   GripVertical,
+  HardDrive,
   Library,
   ListMusic,
   Loader2,
   ListEnd,
+  Lock,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -93,6 +97,8 @@ import {
   sanitizeRelativeSubpath,
   SearchResultItem,
   searchSampleCatalog,
+  SMART_PLAYLISTS,
+  SmartPlaylistId,
   TelegramAccountItem,
   TelegramSearchItem,
   ThemePreference,
@@ -136,11 +142,12 @@ export function DevicePreview() {
   const [activeAccountId, setActiveAccountId] = useState<string>(INITIAL_ACCOUNTS[0].id);
   const [authPhase, setAuthPhase] = useState<AuthPhase>('ready');
   const [isAddingAccount, setIsAddingAccount] = useState(false);
-  const [phoneInput, setPhoneInput] = useState('+1 555 010 9988');
+  const [phoneInput, setPhoneInput] = useState('');
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '']);
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // 5-tab navigation
   const [activeTab, setActiveTab] = useState<BottomTab>('search');
@@ -159,7 +166,10 @@ export function DevicePreview() {
   const [engineUpdating, setEngineUpdating] = useState(false);
   const [selectedTgIds, setSelectedTgIds] = useState<string[]>([]);
   const [selectedYtIds, setSelectedYtIds] = useState<string[]>([]);
-  const [batchYtFmt, setBatchYtFmt] = useState<'mp3_320' | 'm4a' | 'mp4_720' | 'mp4_1080'>('mp3_320');
+  const [batchYtFmt, setBatchYtFmt] = useState<'flac' | 'opus' | 'mp3_320' | 'm4a' | 'mp4_720' | 'mp4_1080'>('mp3_320');
+  const [batchFilterKeyword, setBatchFilterKeyword] = useState('');
+  const [batchHideDownloaded, setBatchHideDownloaded] = useState(false);
+  const [batchMinDurSec, setBatchMinDurSec] = useState(0);
 
   // Preview & File Selection sheet
   const [previewTarget, setPreviewTarget] = useState<SearchResultItem | null>(null);
@@ -177,7 +187,10 @@ export function DevicePreview() {
   const [discographyFormat, setDiscographyFormat] = useState<'mp3_320' | 'm4a' | 'mp3_192'>('mp3_320');
 
   // Library state
-  const [libraryMode, setLibraryMode] = useState<LibraryViewMode>('FOLDERS');
+  const [libraryMode, setLibraryMode] = useState<LibraryViewMode | 'SMART' | 'INSIGHTS'>('FOLDERS');
+  const [selectedSmartPlaylist, setSelectedSmartPlaylist] = useState<SmartPlaylistId>('recent');
+  const [cloudLastSyncAt, setCloudLastSyncAt] = useState<number>(() => Date.now() - 120_000);
+  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [folders, setFolders] = useState<MediaFolder[]>(INITIAL_FOLDERS);
@@ -230,12 +243,18 @@ export function DevicePreview() {
   const [eqPresetKey, setEqPresetKey] = useState('FLAT');
   const [eqBands, setEqBands] = useState<number[]>([0, 0, 0, 0, 0]);
   const [bassBoost, setBassBoost] = useState(0);
+  const [gaplessEnabled, setGaplessEnabled] = useState(true);
+  const [crossfadeSec, setCrossfadeSec] = useState(0);
+  const [skipSilenceEnabled, setSkipSilenceEnabled] = useState(false);
+  const [normalizeLoudnessEnabled, setNormalizeLoudnessEnabled] = useState(false);
   const [videoHud, setVideoHud] = useState<{ label: string; pct: number } | null>(null);
   const [videoBrightness, setVideoBrightness] = useState(85);
   const [videoVolume, setVideoVolume] = useState(70);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
   const [queueDragIdx, setQueueDragIdx] = useState<number | null>(null);
+  const miniSwipeStartX = useRef<number | null>(null);
+  const queueSwipeStartX = useRef<Record<string, number>>({});
 
   // Settings
   const [autoUpload, setAutoUpload] = useState(true);
@@ -243,9 +262,16 @@ export function DevicePreview() {
   const [retention, setRetention] = useState<LocalRetentionPolicy>('KEEP_LOCAL');
   const [cacheLimitMb, setCacheLimitMb] = useState(500);
   const [cacheUsedMb, setCacheUsedMb] = useState(142);
+  const [artLyricsCacheMb, setArtLyricsCacheMb] = useState(28);
+  const [stagingTempMb, setStagingTempMb] = useState(14);
   const [wifiOnly, setWifiOnly] = useState(false);
   const [maxConcurrent, setMaxConcurrent] = useState(3);
   const [defaultPresetId, setDefaultPresetId] = useState('audio_mp3_320');
+  const [sponsorBlockEnabled, setSponsorBlockEnabled] = useState(true);
+  const [embedLyricsEnabled, setEmbedLyricsEnabled] = useState(true);
+  const [autoSplitEnabled, setAutoSplitEnabled] = useState(true);
+  const [encryptCloudDefault, setEncryptCloudDefault] = useState(false);
+  const [encryptPassphrase, setEncryptPassphrase] = useState('');
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updatePhase, setUpdatePhase] = useState<
     | 'idle'
@@ -798,6 +824,64 @@ export function DevicePreview() {
     ? buildFormatOptions(previewTarget.durationSeconds)
     : [];
 
+  const smartPlaylistItems = useMemo(() => {
+    switch (selectedSmartPlaylist) {
+      case 'recent':
+        return [...items].sort((a, b) => (b.lastPlayedAt || b.addedAt || 0) - (a.lastPlayedAt || a.addedAt || 0));
+      case 'most_played':
+        return [...items].sort((a, b) => (b.playCount || 0) - (a.playCount || 0));
+      case 'lossless':
+        return items.filter((i) => i.extension === 'flac' || i.extension === 'opus');
+      case 'cloud_only':
+        return items.filter((i) => i.isCloudOnly || i.inSavedMessages);
+      case 'encrypted':
+        return items.filter((i) => Boolean(i.isEncrypted));
+      default:
+        return items;
+    }
+  }, [items, selectedSmartPlaylist]);
+
+  const storageAnalytics = useMemo(() => {
+    const localDownloadsBytes = items
+      .filter((i) => !i.isCloudOnly)
+      .reduce((sum, i) => sum + i.sizeBytes, 0);
+    const cloudTotalBytes = items
+      .filter((i) => i.inSavedMessages || i.isCloudOnly)
+      .reduce((sum, i) => sum + i.sizeBytes, 0);
+    const encryptedCloudBytes = items
+      .filter((i) => i.isEncrypted)
+      .reduce((sum, i) => sum + i.sizeBytes, 0);
+    const splitItemsCount = items.filter((i) => (i.splitPartCount || 0) > 1).length;
+    const totalPlays = items.reduce((sum, i) => sum + (i.playCount || 0), 0);
+    const totalListenSec = items.reduce(
+      (sum, i) => sum + (i.playCount || 0) * Math.min(i.durationSeconds || 180, 240),
+      0
+    );
+    const topTracks = [...items]
+      .sort((a, b) => (b.playCount || 0) - (a.playCount || 0))
+      .slice(0, 4);
+    return {
+      localDownloadsBytes,
+      cloudTotalBytes,
+      encryptedCloudBytes,
+      splitItemsCount,
+      totalPlays,
+      totalListenSec,
+      topTracks,
+      totalCacheMb: cacheUsedMb + artLyricsCacheMb + stagingTempMb,
+    };
+  }, [items, cacheUsedMb, artLyricsCacheMb, stagingTempMb]);
+
+  const triggerCloudSync = () => {
+    if (isCloudSyncing) return;
+    setIsCloudSyncing(true);
+    window.setTimeout(() => {
+      setIsCloudSyncing(false);
+      setCloudLastSyncAt(Date.now());
+      showToast(`Cloud Index synced · ${items.filter((i) => i.inSavedMessages || i.isCloudOnly).length} items indexed`);
+    }, 650);
+  };
+
   // --- Handlers ---
 
   const submitPhone = () => {
@@ -860,7 +944,19 @@ export function DevicePreview() {
   const openPreview = (res: SearchResultItem) => {
     setPreviewTarget(res);
     setPreviewLoading(true);
-    setSelectedFormatId(defaultPresetId === 'video_1080p' ? 'fmt_mp4_1080' : 'fmt_mp3_320');
+    const presetToFmt: Record<string, string> = {
+      audio_flac: 'fmt_flac',
+      audio_opus_160: 'fmt_opus_160',
+      audio_mp3_320: 'fmt_mp3_320',
+      audio_m4a: 'fmt_m4a',
+      video_1080p: 'fmt_mp4_1080',
+      video_720p: 'fmt_mp4_720',
+      video_480p: 'fmt_mp4_480',
+    };
+    setSelectedFormatId(presetToFmt[defaultPresetId] || 'fmt_mp3_320');
+    setBatchFilterKeyword('');
+    setBatchHideDownloaded(false);
+    setBatchMinDurSec(0);
     setSelectedEntryIds(res.playlistEntries ? res.playlistEntries.map((e) => e.id) : []);
     setPreviewFolderId(currentFolderId);
     setPreviewPlaylistId(null);
@@ -871,28 +967,42 @@ export function DevicePreview() {
     const chosen = webMatches.filter((w) => selectedYtIds.includes(w.id));
     if (chosen.length === 0) return;
     const isVideo = batchYtFmt === 'mp4_720' || batchYtFmt === 'mp4_1080';
-    const ext = isVideo ? 'mp4' : batchYtFmt === 'm4a' ? 'm4a' : 'mp3';
+    const ext: DownloadJob['extension'] = isVideo
+      ? 'mp4'
+      : batchYtFmt === 'flac'
+      ? 'flac'
+      : batchYtFmt === 'opus'
+      ? 'opus'
+      : batchYtFmt === 'm4a'
+      ? 'm4a'
+      : 'mp3';
     const newJobs: DownloadJob[] = chosen.map((w, i) => ({
       id: `ytb_${Date.now()}_${i}`,
       source: 'YOUTUBE_LINK',
       title: w.title,
       isVideo,
       extension: ext,
-      sizeBytes: Math.max(4_500_000, w.durationSeconds * (isVideo ? 220_000 : 40_000)),
+      sizeBytes: Math.max(
+        4_500_000,
+        w.durationSeconds * (isVideo ? 220_000 : ext === 'flac' ? 140_000 : ext === 'opus' ? 21_000 : 40_000)
+      ),
       bytesDownloaded: 0,
       bytesPerSec: 0,
       etaSeconds: 4,
       progress: 4,
       status: 'RUNNING',
-      statusLine: 'Downloading… 4%',
+      statusLine: sponsorBlockEnabled ? 'Skipping sponsors · 4%' : 'Downloading… 4%',
       thumbnail: w.thumbnail,
       targetFolderId: currentFolderId,
       targetPlaylistId: null,
+      sponsorBlockEnabled,
+      embedLyricsEnabled,
+      isEncrypted: encryptCloudDefault,
     }));
     setJobs((prev) => [...newJobs, ...prev]);
     setSelectedYtIds([]);
     setActiveTab('downloads');
-    showToast(`Queued ${chosen.length} YouTube download${chosen.length === 1 ? '' : 's'}`);
+    showToast(`Queued ${chosen.length} ${ext.toUpperCase()} download${chosen.length === 1 ? '' : 's'}`);
   };
 
   const submitOmnibox = () => {
@@ -909,8 +1019,15 @@ export function DevicePreview() {
   };
 
   const playMedia = (item: LibraryFileItem, list?: LibraryFileItem[]) => {
-    setCurrentItem(item);
-    setQueue(list && list.length > 0 ? list : [item]);
+    const now = Date.now();
+    const updatedItem = { ...item, playCount: (item.playCount || 0) + 1, lastPlayedAt: now };
+    setItems((prev) =>
+      prev.map((x) =>
+        x.id === item.id ? { ...x, playCount: (x.playCount || 0) + 1, lastPlayedAt: now } : x
+      )
+    );
+    setCurrentItem(updatedItem);
+    setQueue(list && list.length > 0 ? list : [updatedItem]);
     setProgressSec(0);
     setIsPlaying(true);
     setIsPip(false);
@@ -941,29 +1058,39 @@ export function DevicePreview() {
       }
     }
 
+    const splitThresholdBytes = 1_900 * 1024 * 1024;
     const newJobs: DownloadJob[] =
       entries && entries.length > 0
         ? entries.map((e, i) => {
             const pad = entries.length >= 100 ? 3 : 2;
             const numberedTitle = `${String(i + 1).padStart(pad, '0')} - ${e.title}`;
+            const partSize = Math.round(fmt.approxBytes / entries.length);
+            const parts = autoSplitEnabled && partSize > splitThresholdBytes
+              ? Math.ceil(partSize / splitThresholdBytes)
+              : undefined;
             return {
               id: `yt_${Date.now()}_${i}`,
               source: 'YOUTUBE_LINK',
               title: numberedTitle,
               isVideo: fmt.isVideo,
               extension: fmt.extension,
-              sizeBytes: Math.round(fmt.approxBytes / entries.length),
+              sizeBytes: partSize,
               bytesDownloaded: 0,
               bytesPerSec: 0,
               etaSeconds: 4,
               progress: 0,
               status: 'RUNNING',
-              statusLine: 'Connecting…',
+              statusLine: sponsorBlockEnabled ? 'Connecting (SponsorBlock)…' : 'Connecting…',
               thumbnail: previewTarget.thumbnail,
               targetFolderId: effectiveFolderId,
               targetPlaylistId: previewPlaylistId,
               subfolderName: sanitizedAlbum,
               albumName: previewTarget.title.trim(),
+              sponsorBlockEnabled,
+              embedLyricsEnabled,
+              isEncrypted: encryptCloudDefault,
+              splitPartCount: parts,
+              splitPartIndex: parts ? 1 : undefined,
             };
           })
         : [
@@ -979,10 +1106,18 @@ export function DevicePreview() {
               etaSeconds: 5,
               progress: 0,
               status: 'RUNNING',
-              statusLine: 'Connecting…',
+              statusLine: sponsorBlockEnabled ? 'Connecting (SponsorBlock)…' : 'Connecting…',
               thumbnail: previewTarget.thumbnail,
               targetFolderId: previewFolderId,
               targetPlaylistId: previewPlaylistId,
+              sponsorBlockEnabled,
+              embedLyricsEnabled,
+              isEncrypted: encryptCloudDefault,
+              splitPartCount:
+                autoSplitEnabled && fmt.approxBytes > splitThresholdBytes
+                  ? Math.ceil(fmt.approxBytes / splitThresholdBytes)
+                  : undefined,
+              splitPartIndex: autoSplitEnabled && fmt.approxBytes > splitThresholdBytes ? 1 : undefined,
             },
           ];
 
@@ -1349,9 +1484,10 @@ export function DevicePreview() {
                     </div>
                     <input
                       type="tel"
+                      autoComplete="off"
                       value={phoneInput}
                       onChange={(e) => setPhoneInput(e.target.value)}
-                      placeholder="+1 555 010 9988"
+                      placeholder="Phone number with country code"
                       className={`w-full rounded-xl border ${borderCol} ${surfaceSubtle} px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-[#1DB954]/50`}
                     />
                     {authError && <p className="text-[11px] text-rose-500">{authError}</p>}
@@ -1501,6 +1637,7 @@ export function DevicePreview() {
                     >
                       <Search className={`h-4 w-4 shrink-0 ${mutedText}`} />
                       <input
+                        ref={searchInputRef}
                         name="teletube_search_query"
                         autoComplete="off"
                         autoCorrect="off"
@@ -1508,7 +1645,17 @@ export function DevicePreview() {
                         spellCheck={false}
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
-                        placeholder="Artist, album, song, Telegram, or link"
+                        placeholder={
+                          searchFilter === 'TELEGRAM'
+                            ? 'Paste t.me/ link or search Telegram'
+                            : searchFilter === 'ARTISTS'
+                            ? 'Type an artist name'
+                            : searchFilter === 'TRACKS'
+                            ? 'Type a song or archive query'
+                            : searchFilter === 'YOUTUBE'
+                            ? 'Paste a YouTube link or search'
+                            : 'Artist, album, song, Telegram, or link'
+                        }
                         className="w-full bg-transparent text-xs outline-none placeholder:text-[#787886]"
                       />
                       {query ? (
@@ -1531,9 +1678,10 @@ export function DevicePreview() {
                                 return;
                               }
                             } catch {
-                              // fallback demo link in sandbox
+                              // clipboard unavailable in sandbox
                             }
-                            setQuery('https://t.me/savatageband_heavymetal');
+                            showToast('Clipboard is empty — paste a link manually');
+                            searchInputRef.current?.focus();
                           }}
                           className={`shrink-0 rounded-lg px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer ${accentText}`}
                         >
@@ -1581,7 +1729,10 @@ export function DevicePreview() {
                           </div>
                           <button
                             type="button"
-                            onClick={() => setQuery('Savatage')}
+                            onClick={() => {
+                              setSearchFilter('ARTISTS');
+                              searchInputRef.current?.focus();
+                            }}
                             className={`shrink-0 rounded-xl px-3 py-2 text-[11px] font-semibold cursor-pointer ${primaryBtn}`}
                           >
                             Explore
@@ -1597,7 +1748,6 @@ export function DevicePreview() {
                               {
                                 title: 'Telegram Channels',
                                 sub: 'Search t.me/ links, public & joined chats',
-                                q: 'https://t.me/savatageband_heavymetal',
                                 f: 'TELEGRAM' as UnifiedSearchFilter,
                                 icon: Send,
                                 tint: 'bg-[#FF1A40]/15 text-[#FF1A40]',
@@ -1605,7 +1755,6 @@ export function DevicePreview() {
                               {
                                 title: 'Artist Discographies',
                                 sub: 'Albums, EPs & singles from Deezer + Apple',
-                                q: 'Savatage',
                                 f: 'ARTISTS' as UnifiedSearchFilter,
                                 icon: Music2,
                                 tint: 'bg-sky-500/15 text-sky-400',
@@ -1613,16 +1762,14 @@ export function DevicePreview() {
                               {
                                 title: 'Open Music Archives',
                                 sub: 'Jamendo & Archive.org direct audio',
-                                q: 'The Midnight Drift',
                                 f: 'TRACKS' as UnifiedSearchFilter,
                                 icon: Radio,
                                 tint: isDark ? 'bg-[#1DB954]/15 text-[#1DB954]' : 'bg-[#15803D]/15 text-[#15803D]',
                               },
                               {
                                 title: 'YouTube & Playlists',
-                                sub: 'Multi-select batch download in MP3 / MP4',
-                                q: 'https://youtube.com/playlist?list=demo',
-                                f: 'ALL' as UnifiedSearchFilter,
+                                sub: 'Batch download in FLAC, Opus, MP3 & MP4',
+                                f: 'YOUTUBE' as UnifiedSearchFilter,
                                 icon: PlayCircle,
                                 tint: 'bg-rose-500/15 text-rose-400',
                               },
@@ -1634,7 +1781,8 @@ export function DevicePreview() {
                                   type="button"
                                   onClick={() => {
                                     setSearchFilter(row.f);
-                                    setQuery(row.q);
+                                    setQuery('');
+                                    searchInputRef.current?.focus();
                                   }}
                                   className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-white/[0.03] cursor-pointer"
                                 >
@@ -1649,6 +1797,24 @@ export function DevicePreview() {
                                 </button>
                               );
                             })}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const shared = buildYoutubeSearchResults('https://youtube.com/watch?v=demo_share');
+                                openPreview(shared[0]);
+                                showToast('Received shared link · choose codec');
+                              }}
+                              className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-white/[0.03] cursor-pointer"
+                            >
+                              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+                                <Share2 className="h-4 w-4" />
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-[12px] font-semibold">Simulate Share-to-TeleTube</p>
+                                <p className={`truncate text-[10px] ${mutedText}`}>Instant sheet with FLAC, Opus & SponsorBlock</p>
+                              </div>
+                              <ChevronRight className={`h-4 w-4 shrink-0 ${mutedText}`} />
+                            </button>
                           </div>
                         </div>
 
@@ -2131,20 +2297,47 @@ export function DevicePreview() {
                       )}
                     </div>
 
+                    {/* Quiet Cloud Index Sync strip */}
+                    <div className={`mt-2 flex items-center justify-between gap-2 rounded-xl border ${borderCol} ${surface} px-3 py-1.5`}>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Cloud className={`h-3.5 w-3.5 shrink-0 ${accentText}`} />
+                        <p className={`truncate text-[10.5px] tabular-nums ${mutedText}`}>
+                          Cloud Index · {items.filter((i) => i.inSavedMessages || i.isCloudOnly).length} synced ·{' '}
+                          {Math.max(1, Math.round((Date.now() - cloudLastSyncAt) / 60000))}m ago
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={triggerCloudSync}
+                        disabled={isCloudSyncing}
+                        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10.5px] font-semibold cursor-pointer ${accentText} disabled:opacity-60`}
+                      >
+                        <RefreshCw className={`h-3 w-3 ${isCloudSyncing ? 'animate-spin' : ''}`} />
+                        {isCloudSyncing ? 'Syncing' : 'Sync'}
+                      </button>
+                    </div>
+
                     {/* Typographic switch */}
-                    <div className={`mt-3 flex gap-6 border-b ${borderCol}`}>
-                      {(['FOLDERS', 'PLAYLISTS'] as LibraryViewMode[]).map((mode) => {
-                        const active = libraryMode === mode;
+                    <div className={`mt-3 flex gap-5 border-b ${borderCol} overflow-x-auto`}>
+                      {(
+                        [
+                          { id: 'FOLDERS', label: 'Folders' },
+                          { id: 'PLAYLISTS', label: 'Playlists' },
+                          { id: 'SMART', label: 'Smart' },
+                          { id: 'INSIGHTS', label: 'Insights' },
+                        ] as const
+                      ).map((tab) => {
+                        const active = libraryMode === tab.id;
                         return (
                           <button
-                            key={mode}
+                            key={tab.id}
                             type="button"
-                            onClick={() => setLibraryMode(mode)}
-                            className={`relative pb-2 text-xs font-semibold cursor-pointer ${
+                            onClick={() => setLibraryMode(tab.id)}
+                            className={`relative shrink-0 whitespace-nowrap pb-2 text-xs font-semibold cursor-pointer ${
                               active ? '' : mutedText
                             }`}
                           >
-                            {mode === 'FOLDERS' ? 'Folders' : 'Playlists'}
+                            {tab.label}
                             {active && (
                               <span className={`absolute inset-x-0 bottom-0 h-[2.5px] rounded-full ${accentBg}`} />
                             )}
@@ -2264,12 +2457,14 @@ export function DevicePreview() {
                                   <p className="truncate text-[12px] font-medium">
                                     {item.name.replace(/\.[^.]+$/, '')}
                                   </p>
-                                  <p className={`truncate text-[10px] ${mutedText}`}>
+                                  <p className={`truncate text-[10px] tabular-nums ${mutedText}`}>
                                     {item.albumName ? `${item.albumName} · ` : ''}
                                     {item.extension.toUpperCase()} · {formatFileSize(item.sizeBytes)} ·{' '}
                                     {item.inSavedMessages
                                       ? item.cloudChannelTitle || 'TeleTube Cloud'
                                       : 'On Device'}
+                                    {item.isEncrypted ? ' · AES-256' : ''}
+                                    {(item.splitPartCount || 0) > 1 ? ` · ${item.splitPartCount} parts` : ''}
                                   </p>
                                 </div>
                               </button>
@@ -2423,7 +2618,7 @@ export function DevicePreview() {
                           ))}
                         </div>
                       </div>
-                    ) : (
+                    ) : libraryMode === 'PLAYLISTS' ? (
                       <div className="mt-3">
                         {activePlaylistId ? (
                           (() => {
@@ -2541,6 +2736,143 @@ export function DevicePreview() {
                             ))}
                           </div>
                         )}
+                      </div>
+                    ) : null}
+
+                    {libraryMode === 'SMART' && (
+                      <div className="mt-3 space-y-3">
+                        <div className="flex gap-1.5 overflow-x-auto pb-1">
+                          {SMART_PLAYLISTS.map((sp) => {
+                            const active = selectedSmartPlaylist === sp.id;
+                            return (
+                              <button
+                                key={sp.id}
+                                type="button"
+                                onClick={() => setSelectedSmartPlaylist(sp.id)}
+                                className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[10.5px] font-semibold cursor-pointer ${
+                                  active
+                                    ? `${accentBg} border-transparent text-black`
+                                    : `${borderCol} ${surface} ${mutedText}`
+                                }`}
+                              >
+                                {sp.title}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="text-xs font-semibold">
+                              {SMART_PLAYLISTS.find((s) => s.id === selectedSmartPlaylist)?.title}
+                            </p>
+                            <p className={`text-[10px] tabular-nums ${mutedText}`}>
+                              {SMART_PLAYLISTS.find((s) => s.id === selectedSmartPlaylist)?.subtitle} ·{' '}
+                              {smartPlaylistItems.length} tracks
+                            </p>
+                          </div>
+                          {smartPlaylistItems.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => playMedia(smartPlaylistItems[0], smartPlaylistItems)}
+                              className={`inline-flex items-center gap-1 whitespace-nowrap text-xs font-semibold cursor-pointer ${accentText}`}
+                            >
+                              <Play className="h-3.5 w-3.5" /> Play All
+                            </button>
+                          )}
+                        </div>
+                        <div className={`divide-y ${dividerCol}`}>
+                          {smartPlaylistItems.length === 0 ? (
+                            <p className={`py-8 text-center text-xs ${mutedText}`}>
+                              No items match this smart playlist yet.
+                            </p>
+                          ) : (
+                            smartPlaylistItems.map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => playMedia(item, smartPlaylistItems)}
+                                className="flex w-full items-center gap-2.5 py-2.5 text-left cursor-pointer"
+                              >
+                                <img
+                                  src={item.thumbnail}
+                                  alt=""
+                                  className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-[12px] font-medium">
+                                    {item.name.replace(/\.[^.]+$/, '')}
+                                  </p>
+                                  <p className={`truncate text-[10px] tabular-nums ${mutedText}`}>
+                                    {item.extension.toUpperCase()} · {formatFileSize(item.sizeBytes)}
+                                    {item.playCount ? ` · ${item.playCount} plays` : ''}
+                                    {item.isEncrypted ? ' · AES-256' : ''}
+                                    {(item.splitPartCount || 0) > 1 ? ` · ${item.splitPartCount} parts` : ''}
+                                  </p>
+                                </div>
+                                <Play className={`h-3.5 w-3.5 shrink-0 ${mutedText}`} />
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {libraryMode === 'INSIGHTS' && (
+                      <div className="mt-3 space-y-3">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className={`rounded-2xl border ${borderCol} ${surface} p-3`}>
+                            <p className={`text-[10px] font-medium ${mutedText}`}>Listening Time</p>
+                            <p className="mt-0.5 font-display text-xl font-bold tabular-nums">
+                              {Math.max(1, Math.round(storageAnalytics.totalListenSec / 60))}m
+                            </p>
+                            <p className={`text-[10px] tabular-nums ${mutedText}`}>
+                              {storageAnalytics.totalPlays} total plays
+                            </p>
+                          </div>
+                          <div className={`rounded-2xl border ${borderCol} ${surface} p-3`}>
+                            <p className={`text-[10px] font-medium ${mutedText}`}>Cloud Vault</p>
+                            <p className="mt-0.5 font-display text-xl font-bold tabular-nums">
+                              {formatFileSize(storageAnalytics.cloudTotalBytes)}
+                            </p>
+                            <p className={`text-[10px] tabular-nums ${mutedText}`}>
+                              {storageAnalytics.splitItemsCount} split ·{' '}
+                              {formatFileSize(storageAnalytics.encryptedCloudBytes)} enc
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className={`rounded-2xl border ${borderCol} ${surface} p-3`}>
+                          <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold">
+                            <BarChart3 className={`h-3.5 w-3.5 ${accentText}`} /> Top Played
+                          </p>
+                          <div className={`divide-y ${dividerCol}`}>
+                            {storageAnalytics.topTracks.map((tr, idx) => (
+                              <button
+                                key={tr.id}
+                                type="button"
+                                onClick={() => playMedia(tr, storageAnalytics.topTracks)}
+                                className="flex w-full items-center gap-2.5 py-2 text-left cursor-pointer"
+                              >
+                                <span className={`w-4 text-[11px] font-bold tabular-nums ${mutedText}`}>
+                                  {idx + 1}
+                                </span>
+                                <img
+                                  src={tr.thumbnail}
+                                  alt=""
+                                  className="h-8 w-8 shrink-0 rounded-md object-cover"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-[11.5px] font-medium">
+                                    {tr.name.replace(/\.[^.]+$/, '')}
+                                  </p>
+                                  <p className={`text-[10px] tabular-nums ${mutedText}`}>
+                                    {tr.extension.toUpperCase()} · {tr.playCount || 0} plays
+                                  </p>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -3217,6 +3549,64 @@ export function DevicePreview() {
                                   />
                                   <span className="w-8 text-right">{Math.round(bassBoost * 100)}%</span>
                                 </label>
+                                <div className={`mt-1.5 space-y-1.5 border-t ${borderCol} pt-1.5`}>
+                                  <label className="flex items-center gap-1.5 text-[10px] tabular-nums">
+                                    <span className={`w-12 ${mutedText}`}>Fade</span>
+                                    <input
+                                      type="range"
+                                      min={0}
+                                      max={12}
+                                      step={1}
+                                      value={crossfadeSec}
+                                      onChange={(e) => {
+                                        const v = Number(e.target.value);
+                                        setCrossfadeSec(v);
+                                        showToast(v === 0 ? 'Crossfade off' : `Crossfade set to ${v}s`);
+                                      }}
+                                      className="flex-1 accent-[#1DB954]"
+                                    />
+                                    <span className="w-7 text-right font-semibold">
+                                      {crossfadeSec === 0 ? 'Off' : `${crossfadeSec}s`}
+                                    </span>
+                                  </label>
+                                  <div className="grid grid-cols-3 gap-1">
+                                    {(
+                                      [
+                                        {
+                                          label: 'Gapless',
+                                          active: gaplessEnabled,
+                                          toggle: () => setGaplessEnabled((v) => !v),
+                                        },
+                                        {
+                                          label: 'Skip Sil.',
+                                          active: skipSilenceEnabled,
+                                          toggle: () => setSkipSilenceEnabled((v) => !v),
+                                        },
+                                        {
+                                          label: 'Normalize',
+                                          active: normalizeLoudnessEnabled,
+                                          toggle: () => setNormalizeLoudnessEnabled((v) => !v),
+                                        },
+                                      ] as const
+                                    ).map((opt) => (
+                                      <button
+                                        key={opt.label}
+                                        type="button"
+                                        onClick={() => {
+                                          opt.toggle();
+                                          showToast(`${opt.label} ${opt.active ? 'off' : 'enabled'}`);
+                                        }}
+                                        className={`rounded-md py-1 text-[9.5px] font-semibold cursor-pointer ${
+                                          opt.active
+                                            ? `${accentBg} text-black`
+                                            : `${surfaceSubtle} ${mutedText}`
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
                               </div>
                             )}
                           </div>
@@ -3507,6 +3897,17 @@ export function DevicePreview() {
                                     if (queueDragIdx !== null) reorderQueue(queueDragIdx, idx);
                                     setQueueDragIdx(null);
                                   }}
+                                  onPointerDown={(e) => {
+                                    queueSwipeStartX.current[`${q.id}_${idx}`] = e.clientX;
+                                  }}
+                                  onPointerUp={(e) => {
+                                    const startX = queueSwipeStartX.current[`${q.id}_${idx}`];
+                                    delete queueSwipeStartX.current[`${q.id}_${idx}`];
+                                    if (!isCur && startX !== undefined && startX - e.clientX > 56) {
+                                      setQueue((prev) => prev.filter((_, i) => i !== idx));
+                                      showToast('Removed from queue');
+                                    }
+                                  }}
                                   className={`flex items-center gap-2 rounded-xl px-2 py-1.5 ${
                                     isCur ? (isDark ? 'bg-white/[0.08]' : 'bg-black/[0.06]') : ''
                                   }`}
@@ -3550,6 +3951,19 @@ export function DevicePreview() {
                                       <ListEnd className="h-3 w-3" />
                                     </button>
                                   )}
+                                  {!isCur && (
+                                    <button
+                                      type="button"
+                                      title="Remove from queue"
+                                      onClick={() => {
+                                        setQueue((prev) => prev.filter((_, i) => i !== idx));
+                                        showToast('Removed from queue');
+                                      }}
+                                      className={`p-0.5 ${mutedText} cursor-pointer`}
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  )}
                                 </div>
                               );
                             })}
@@ -3576,7 +3990,7 @@ export function DevicePreview() {
                           onClick={() => {
                             setIsAddingAccount(true);
                             setAuthPhase('phone');
-                            setPhoneInput('+1 555 019 4401');
+                            setPhoneInput('');
                             setAuthError('');
                           }}
                           className={`inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer ${accentText}`}
@@ -3729,33 +4143,85 @@ export function DevicePreview() {
                         )
                       )}
 
-                      {/* Playback Cache LRU Limit */}
-                      <div className={`rounded-2xl border ${borderCol} ${surface} p-3 space-y-2`}>
+                      {/* Storage Analytics & One-Tap Cleanup */}
+                      <div className={`rounded-2xl border ${borderCol} ${surface} p-3 space-y-2.5`}>
                         <div className="flex items-center justify-between gap-2">
                           <div>
-                            <p className="text-xs font-semibold">Playback Cache</p>
+                            <p className="flex items-center gap-1.5 text-xs font-semibold">
+                              <HardDrive className={`h-3.5 w-3.5 ${accentText}`} /> Storage Analytics
+                            </p>
                             <p className={`text-[10px] tabular-nums ${mutedText}`}>
-                              {cacheUsedMb} MB / {cacheLimitMb >= 1024 ? `${cacheLimitMb / 1024} GB` : `${cacheLimitMb} MB`} cached streams
+                              {storageAnalytics.totalCacheMb} MB cache /{' '}
+                              {cacheLimitMb >= 1024 ? `${cacheLimitMb / 1024} GB` : `${cacheLimitMb} MB`} limit ·{' '}
+                              {formatFileSize(storageAnalytics.cloudTotalBytes)} in Cloud
                             </p>
                           </div>
                           <button
                             type="button"
-                            disabled={cacheUsedMb === 0}
+                            disabled={storageAnalytics.totalCacheMb === 0}
                             onClick={() => {
                               setCacheUsedMb(0);
-                              showToast('Cleared temporary playback cache');
+                              setArtLyricsCacheMb(0);
+                              setStagingTempMb(0);
+                              showToast('Cleared all temporary caches');
                             }}
-                            className={`rounded-lg border ${borderCol} px-2.5 py-1 text-[10px] font-semibold cursor-pointer disabled:opacity-40`}
+                            className={`whitespace-nowrap shrink-0 rounded-lg border ${borderCol} px-2.5 py-1 text-[10px] font-semibold cursor-pointer disabled:opacity-40`}
                           >
-                            Clear
+                            Clear All
                           </button>
                         </div>
-                        <div className={`h-1.5 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
+
+                        <div className={`flex h-2 w-full overflow-hidden rounded-full ${surfaceSubtle}`}>
                           <div
-                            className={`h-full transition-all duration-300 ${accentBg}`}
+                            className="h-full bg-[#1DB954] transition-all duration-300"
                             style={{ width: `${Math.min(100, Math.round((cacheUsedMb / cacheLimitMb) * 100))}%` }}
                           />
+                          <div
+                            className="h-full bg-sky-400 transition-all duration-300"
+                            style={{ width: `${Math.min(100, Math.round((artLyricsCacheMb / cacheLimitMb) * 100))}%` }}
+                          />
+                          <div
+                            className="h-full bg-amber-400 transition-all duration-300"
+                            style={{ width: `${Math.min(100, Math.round((stagingTempMb / cacheLimitMb) * 100))}%` }}
+                          />
                         </div>
+
+                        <div className="grid grid-cols-3 gap-1.5 text-[9.5px] tabular-nums">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCacheUsedMb(0);
+                              showToast('Cleared stream cache');
+                            }}
+                            className={`rounded-lg border ${borderCol} px-2 py-1.5 text-left cursor-pointer`}
+                          >
+                            <span className="block font-semibold text-[#1DB954]">Streams</span>
+                            <span className={mutedText}>{cacheUsedMb} MB</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setArtLyricsCacheMb(0);
+                              showToast('Cleared artwork & lyrics cache');
+                            }}
+                            className={`rounded-lg border ${borderCol} px-2 py-1.5 text-left cursor-pointer`}
+                          >
+                            <span className="block font-semibold text-sky-400">Art/Lyrics</span>
+                            <span className={mutedText}>{artLyricsCacheMb} MB</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStagingTempMb(0);
+                              showToast('Cleared split/encrypt temp');
+                            }}
+                            className={`rounded-lg border ${borderCol} px-2 py-1.5 text-left cursor-pointer`}
+                          >
+                            <span className="block font-semibold text-amber-400">Temp</span>
+                            <span className={mutedText}>{stagingTempMb} MB</span>
+                          </button>
+                        </div>
+
                         <div className="flex items-center justify-between gap-1">
                           {CACHE_LIMIT_OPTIONS_MB.map((mb) => {
                             const active = cacheLimitMb === mb;
@@ -3782,11 +4248,69 @@ export function DevicePreview() {
                           })}
                         </div>
                       </div>
+
+                      {/* Cloud Encryption & Auto-Split */}
+                      <div className={`rounded-2xl border ${borderCol} ${surface} p-3 space-y-2.5`}>
+                        <p className="flex items-center gap-1.5 text-xs font-semibold">
+                          <Lock className={`h-3.5 w-3.5 ${accentText}`} /> Cloud Vault Protection
+                        </p>
+                        <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
+                          <span>Auto-split files above 1.9 GiB</span>
+                          <input
+                            type="checkbox"
+                            checked={autoSplitEnabled}
+                            onChange={(e) => setAutoSplitEnabled(e.target.checked)}
+                            className="h-4 w-4 accent-[#1DB954]"
+                          />
+                        </label>
+                        <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
+                          <span>Encrypt private uploads (AES-256)</span>
+                          <input
+                            type="checkbox"
+                            checked={encryptCloudDefault}
+                            onChange={(e) => setEncryptCloudDefault(e.target.checked)}
+                            className="h-4 w-4 accent-[#1DB954]"
+                          />
+                        </label>
+                        {encryptCloudDefault && (
+                          <div className="space-y-1">
+                            <input
+                              type="password"
+                              value={encryptPassphrase}
+                              onChange={(e) => setEncryptPassphrase(e.target.value)}
+                              placeholder="Local vault passphrase"
+                              autoComplete="off"
+                              className={`w-full rounded-lg border ${borderCol} ${surfaceSubtle} px-2.5 py-1.5 text-[11px] outline-none`}
+                            />
+                            <p className={`text-[9.5px] ${mutedText}`}>
+                              Encrypted locally before Telegram upload (.ttenc). Cannot be recovered if forgotten.
+                            </p>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {/* Downloads */}
                     <div className="space-y-2">
-                      <p className={`text-[11px] font-semibold ${mutedText}`}>Downloads</p>
+                      <p className={`text-[11px] font-semibold ${mutedText}`}>Downloads & Engine</p>
+                      <label className="flex items-center justify-between text-xs cursor-pointer">
+                        <span>SponsorBlock removal</span>
+                        <input
+                          type="checkbox"
+                          checked={sponsorBlockEnabled}
+                          onChange={(e) => setSponsorBlockEnabled(e.target.checked)}
+                          className="h-4 w-4 accent-[#1DB954]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between text-xs cursor-pointer">
+                        <span>Embed ID3, cover art & lyrics</span>
+                        <input
+                          type="checkbox"
+                          checked={embedLyricsEnabled}
+                          onChange={(e) => setEmbedLyricsEnabled(e.target.checked)}
+                          className="h-4 w-4 accent-[#1DB954]"
+                        />
+                      </label>
                       <label className="flex items-center justify-between text-xs cursor-pointer">
                         <span>Wi-Fi only</span>
                         <input
@@ -3813,13 +4337,17 @@ export function DevicePreview() {
                           ))}
                         </div>
                       </div>
+                      <p className={`pt-0.5 text-[10px] font-medium ${mutedText}`}>Default Quality</p>
                       <div className="flex flex-wrap gap-1.5">
-                        {OUTPUT_PRESETS.slice(0, 3).map((p) => (
+                        {OUTPUT_PRESETS.slice(0, 6).map((p) => (
                           <button
                             key={p.id}
                             type="button"
-                            onClick={() => setDefaultPresetId(p.id)}
-                            className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                            onClick={() => {
+                              setDefaultPresetId(p.id);
+                              showToast(`Default quality: ${p.label}`);
+                            }}
+                            className={`whitespace-nowrap rounded-lg border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
                               defaultPresetId === p.id
                                 ? `${accentBg} text-black border-transparent`
                                 : `${borderCol} ${mutedText}`
@@ -4043,9 +4571,11 @@ export function DevicePreview() {
                       <div className="flex gap-1 overflow-x-auto">
                         {(
                           [
+                            { id: 'flac', label: 'FLAC' },
+                            { id: 'opus', label: 'Opus' },
                             { id: 'mp3_320', label: 'MP3 320' },
                             { id: 'm4a', label: 'M4A' },
-                            { id: 'mp4_720', label: '720p MP4' },
+                            { id: 'mp4_720', label: '720p' },
                             { id: 'mp4_1080', label: '1080p' },
                           ] as const
                         ).map((p) => (
@@ -4053,7 +4583,7 @@ export function DevicePreview() {
                             key={p.id}
                             type="button"
                             onClick={() => setBatchYtFmt(p.id)}
-                            className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                            className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
                               batchYtFmt === p.id
                                 ? `${accentBg} text-black`
                                 : `${surfaceSubtle} ${mutedText}`
@@ -4108,8 +4638,23 @@ export function DevicePreview() {
               {activeTab !== 'player' && currentItem && (
                 <div className="px-2 pb-1">
                   <div
+                    onPointerDown={(e) => {
+                      miniSwipeStartX.current = e.clientX;
+                    }}
+                    onPointerUp={(e) => {
+                      const start = miniSwipeStartX.current;
+                      miniSwipeStartX.current = null;
+                      if (start !== null && Math.abs(e.clientX - start) > 48 && queue.length > 1) {
+                        const idx = queue.findIndex((i) => i.id === currentItem.id);
+                        const delta = e.clientX - start < 0 ? 1 : -1;
+                        const nextIdx = (idx + delta + queue.length) % queue.length;
+                        playMedia(queue[nextIdx], queue);
+                        showToast(delta > 0 ? 'Skipped to next' : 'Previous track');
+                        return;
+                      }
+                    }}
                     onClick={() => setActiveTab('player')}
-                    className={`overflow-hidden rounded-xl border ${borderCol} ${surface} cursor-pointer`}
+                    className={`overflow-hidden rounded-xl border ${borderCol} ${surface} cursor-pointer touch-pan-y`}
                     style={{
                       background: `linear-gradient(90deg, ${currentAccent}44 0%, ${
                         isDark ? '#121218' : '#FFFFFF'
@@ -4546,60 +5091,136 @@ export function DevicePreview() {
                       </div>
                     </div>
 
-                    {/* Full scrollable playlist tracks (all 10 tracks!) */}
-                    {previewTarget.playlistEntries && (
-                      <div className="mt-4">
-                        <div className="mb-1.5 flex items-center justify-between">
-                          <p className={`text-[11px] font-semibold ${mutedText}`}>
-                            Select Files ({selectedEntryIds.length}/
-                            {previewTarget.playlistEntries.length})
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSelectedEntryIds(
-                                selectedEntryIds.length < (previewTarget.playlistEntries?.length || 0)
-                                  ? previewTarget.playlistEntries?.map((e) => e.id) || []
-                                  : []
-                              )
-                            }
-                            className={`text-[11px] font-semibold cursor-pointer ${accentText}`}
-                          >
-                            {selectedEntryIds.length < previewTarget.playlistEntries.length
-                              ? 'Select All'
-                              : 'Clear'}
-                          </button>
+                    {/* Full scrollable playlist tracks with Smart Filters */}
+                    {previewTarget.playlistEntries && (() => {
+                      const existingLower = new Set(
+                        items.map((x) => x.name.replace(/\.[^.]+$/, '').toLowerCase())
+                      );
+                      const kw = batchFilterKeyword.trim().toLowerCase();
+                      const filteredEntries = previewTarget.playlistEntries.filter((entry) => {
+                        if (kw && !entry.title.toLowerCase().includes(kw)) return false;
+                        if (batchMinDurSec > 0 && entry.durationSeconds < batchMinDurSec) return false;
+                        if (batchHideDownloaded && existingLower.has(entry.title.toLowerCase())) return false;
+                        return true;
+                      });
+                      return (
+                        <div className="mt-4 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <p className={`flex items-center gap-1 text-[11px] font-semibold ${mutedText}`}>
+                              <Filter className="h-3 w-3" /> Smart Select ({selectedEntryIds.length}/{filteredEntries.length})
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedEntryIds(
+                                  selectedEntryIds.length < filteredEntries.length
+                                    ? filteredEntries.map((e) => e.id)
+                                    : []
+                                )
+                              }
+                              className={`text-[11px] font-semibold cursor-pointer ${accentText}`}
+                            >
+                              {selectedEntryIds.length < filteredEntries.length ? 'Select All' : 'Clear'}
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={batchFilterKeyword}
+                              onChange={(e) => setBatchFilterKeyword(e.target.value)}
+                              placeholder="Filter title…"
+                              autoComplete="off"
+                              className={`min-w-0 flex-1 rounded-lg border ${borderCol} ${surfaceSubtle} px-2 py-1 text-[10.5px] outline-none`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setBatchMinDurSec((v) => (v === 0 ? 120 : v === 120 ? 240 : 0))}
+                              className={`shrink-0 whitespace-nowrap rounded-lg border ${borderCol} px-2 py-1 text-[10px] font-semibold tabular-nums cursor-pointer ${
+                                batchMinDurSec > 0 ? accentText : mutedText
+                              }`}
+                            >
+                              {batchMinDurSec === 0 ? 'Any len' : `≥${batchMinDurSec / 60}m`}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBatchHideDownloaded((v) => !v)}
+                              className={`shrink-0 whitespace-nowrap rounded-lg border ${borderCol} px-2 py-1 text-[10px] font-semibold cursor-pointer ${
+                                batchHideDownloaded ? accentText : mutedText
+                              }`}
+                            >
+                              New only
+                            </button>
+                          </div>
+                          <div className={`studio-scroll max-h-40 overflow-y-auto rounded-xl border ${borderCol} p-1.5`}>
+                            {filteredEntries.map((entry) => {
+                              const checked = selectedEntryIds.includes(entry.id);
+                              return (
+                                <button
+                                  key={entry.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedEntryIds((prev) =>
+                                      prev.includes(entry.id)
+                                        ? prev.filter((id) => id !== entry.id)
+                                        : [...prev, entry.id]
+                                    )
+                                  }
+                                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] cursor-pointer"
+                                >
+                                  {checked ? (
+                                    <CheckSquare className={`h-3.5 w-3.5 shrink-0 ${accentText}`} />
+                                  ) : (
+                                    <Square className={`h-3.5 w-3.5 shrink-0 ${mutedText}`} />
+                                  )}
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {entry.index}. {entry.title}
+                                  </span>
+                                  <span className={`shrink-0 text-[10px] tabular-nums ${mutedText}`}>
+                                    {formatDuration(entry.durationSeconds)}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
-                        <div className={`studio-scroll max-h-40 overflow-y-auto rounded-xl border ${borderCol} p-1.5`}>
-                          {previewTarget.playlistEntries.map((entry) => {
-                            const checked = selectedEntryIds.includes(entry.id);
-                            return (
-                              <button
-                                key={entry.id}
-                                type="button"
-                                onClick={() =>
-                                  setSelectedEntryIds((prev) =>
-                                    prev.includes(entry.id)
-                                      ? prev.filter((id) => id !== entry.id)
-                                      : [...prev, entry.id]
-                                  )
-                                }
-                                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] cursor-pointer"
-                              >
-                                {checked ? (
-                                  <CheckSquare className={`h-3.5 w-3.5 shrink-0 ${accentText}`} />
-                                ) : (
-                                  <Square className={`h-3.5 w-3.5 shrink-0 ${mutedText}`} />
-                                )}
-                                <span className="truncate">
-                                  {entry.index}. {entry.title}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
+
+                    {/* Download Enhancements */}
+                    <div className={`mt-3 grid grid-cols-3 gap-1.5`}>
+                      {(
+                        [
+                          {
+                            label: 'SponsorBlock',
+                            active: sponsorBlockEnabled,
+                            toggle: () => setSponsorBlockEnabled((v) => !v),
+                          },
+                          {
+                            label: 'ID3 + Lyrics',
+                            active: embedLyricsEnabled,
+                            toggle: () => setEmbedLyricsEnabled((v) => !v),
+                          },
+                          {
+                            label: 'AES-256',
+                            active: encryptCloudDefault,
+                            toggle: () => setEncryptCloudDefault((v) => !v),
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={opt.toggle}
+                          className={`whitespace-nowrap rounded-lg border px-2 py-1.5 text-[10px] font-semibold cursor-pointer ${
+                            opt.active
+                              ? 'border-[#1DB954]/60 bg-[#1DB954]/15 text-[#1DB954]'
+                              : `${borderCol} ${mutedText}`
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
 
                     {/* All Folders Picker */}
                     <div className="mt-4">

@@ -189,6 +189,7 @@ class MainActivity : ComponentActivity() {
                                             state = playbackState,
                                             onTogglePlay = { viewModel.playerController.togglePlayPause() },
                                             onNext = { viewModel.playerController.skipNext() },
+                                            onPrev = { viewModel.playerController.skipPrevious() },
                                             onOpenPlayer = { currentTab = AppDestination.PLAYER }
                                         )
                                     }
@@ -426,7 +427,11 @@ class MainActivity : ComponentActivity() {
                                     onShareItem = viewModel::shareMediaItem,
                                     onToggleFullscreen = { viewModel.setVideoFullscreen(!playbackState.isFullscreenVideo) },
                                     onEnterPip = { enterVideoPipMode() },
-                                    onDismissError = { viewModel.playerController.clearError() }
+                                    onDismissError = { viewModel.playerController.clearError() },
+                                    onSetGaplessEnabled = { viewModel.playerController.setGaplessEnabled(it) },
+                                    onSetCrossfadeSeconds = { viewModel.playerController.setCrossfadeSeconds(it) },
+                                    onSetSkipSilenceEnabled = { viewModel.playerController.setSkipSilenceEnabled(it) },
+                                    onSetNormalizeLoudnessEnabled = { viewModel.playerController.setNormalizeLoudnessEnabled(it) }
                                 )
                                 AppDestination.SETTINGS -> SettingsScreen(
                                     uiState = uiState,

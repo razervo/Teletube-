@@ -10,7 +10,7 @@ enum class DownloadMode(val label: String) {
 
 enum class MediaCategory(val label: String) {
     VIDEO("Video (MP4)"),
-    AUDIO("Audio (MP3 / M4A)")
+    AUDIO("Audio (FLAC / Opus / MP3 / M4A)")
 }
 
 enum class MediaSourceType(val label: String) {
@@ -57,6 +57,22 @@ enum class OutputPreset(
         category = MediaCategory.VIDEO,
         extension = "mp4",
         formatSelector = "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]"
+    ),
+    AUDIO_FLAC(
+        id = "audio_flac",
+        label = "FLAC Lossless",
+        category = MediaCategory.AUDIO,
+        extension = "flac",
+        audioFormat = "flac",
+        audioQuality = "0"
+    ),
+    AUDIO_OPUS_160(
+        id = "audio_opus_160",
+        label = "Opus 160",
+        category = MediaCategory.AUDIO,
+        extension = "opus",
+        audioFormat = "opus",
+        audioQuality = "160K"
     ),
     AUDIO_MP3_320(
         id = "audio_mp3_320",
@@ -289,7 +305,13 @@ data class TelegramIndexRecord(
     val folderId: String? = null,
     val tags: List<String> = emptyList(),
     val cachedLocalPath: String? = null,
-    val accountId: String? = null
+    val accountId: String? = null,
+    val isEncrypted: Boolean = false,
+    val encryptionMode: EncryptionMode = EncryptionMode.NONE,
+    val splitPartCount: Int = 1,
+    val splitPartMessageIds: List<Long> = emptyList(),
+    val splitPartChecksums: List<String> = emptyList(),
+    val updatedAt: Long = uploadedAt
 )
 
 data class TelegramMediaResult(
@@ -516,7 +538,13 @@ data class DownloadJob(
     val status: DownloadJobStatus = DownloadJobStatus.QUEUED,
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    val sponsorBlockEnabled: Boolean = true,
+    val embedLyricsEnabled: Boolean = true,
+    val encryptionMode: EncryptionMode = EncryptionMode.NONE,
+    val splitPartIndex: Int = 0,
+    val splitPartCount: Int = 1,
+    val isRetryableError: Boolean = true
 )
 
 data class MediaFolder(
@@ -653,7 +681,12 @@ data class PlaybackUiState(
     val accentColorHex: Long = 0xFF1E3A5F,
     val isFullscreenVideo: Boolean = false,
     val inPipMode: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val gaplessEnabled: Boolean = true,
+    val crossfadeSeconds: Int = 0,
+    val skipSilenceEnabled: Boolean = false,
+    val normalizeLoudnessEnabled: Boolean = false,
+    val targetLoudnessMb: Int = 0
 )
 
 enum class ThemePreference(val label: String) {
@@ -661,3 +694,102 @@ enum class ThemePreference(val label: String) {
     LIGHT("Light"),
     DARK("Dark")
 }
+
+enum class EncryptionMode(val label: String) {
+    NONE("Standard"),
+    AES_256_GCM("AES-256 Encrypted")
+}
+
+enum class SmartPlaylistKind(val id: String, val title: String, val subtitle: String) {
+    RECENTLY_PLAYED("smart_recent", "Recently Played", "Your latest listens"),
+    MOST_PLAYED("smart_most_played", "Most Played", "Top tracks by play count"),
+    HEAVY_ROTATION("smart_heavy_rotation", "Heavy Rotation", "Played frequently this week"),
+    CLOUD_ONLY("smart_cloud_only", "Cloud Drive Only", "Streamed from Telegram Cloud"),
+    LOSSLESS_HD("smart_lossless", "Lossless & HD", "FLAC, Opus & high-bitrate audio"),
+    LONG_TRACKS("smart_long", "Long Sessions", "Tracks over 10 minutes")
+}
+
+enum class BatchMediaTypeFilter(val label: String) {
+    ALL("All"),
+    AUDIO("Audio"),
+    VIDEO("Video")
+}
+
+data class BatchFilterOptions(
+    val mediaType: BatchMediaTypeFilter = BatchMediaTypeFilter.ALL,
+    val minDurationSeconds: Long = 0L,
+    val maxDurationSeconds: Long = 0L,
+    val includeKeyword: String = "",
+    val excludeKeyword: String = "",
+    val hideAlreadyDownloaded: Boolean = false
+)
+
+data class SplitPartInfo(
+    val partIndex: Int,
+    val partCount: Int,
+    val sizeBytes: Long,
+    val sha256: String,
+    val telegramMessageId: Long = 0L,
+    val uploadedBytes: Long = 0L
+)
+
+data class SplitFileManifest(
+    val originalFileName: String,
+    val totalSizeBytes: Long,
+    val chunkSizeBytes: Long,
+    val parts: List<SplitPartInfo>,
+    val encrypted: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class CloudIndexManifest(
+    val schemaVersion: Int = 2,
+    val deviceId: String,
+    val updatedAt: Long,
+    val folders: List<MediaFolder> = emptyList(),
+    val playlists: List<CustomPlaylist> = emptyList(),
+    val records: List<TelegramIndexRecord> = emptyList(),
+    val deletedIds: Set<String> = emptySet()
+)
+
+data class TrackInsight(
+    val itemId: String,
+    val title: String,
+    val artist: String = "",
+    val playCount: Int = 0,
+    val skipCount: Int = 0,
+    val totalListenMs: Long = 0L,
+    val lastPlayedAt: Long = 0L
+)
+
+data class ListeningSummary(
+    val totalPlays: Int = 0,
+    val totalListenMinutes: Long = 0L,
+    val topTracks: List<TrackInsight> = emptyList(),
+    val recentTracks: List<TrackInsight> = emptyList(),
+    val topArtists: List<Pair<String, Int>> = emptyList()
+)
+
+data class StorageBreakdown(
+    val localDownloadsBytes: Long = 0L,
+    val streamCacheBytes: Long = 0L,
+    val artworkLyricsCacheBytes: Long = 0L,
+    val stagingTempBytes: Long = 0L,
+    val cloudTotalBytes: Long = 0L,
+    val encryptedCloudBytes: Long = 0L,
+    val deviceFreeBytes: Long = 0L,
+    val cacheLimitMb: Int = 500
+)
+
+data class AudioDspSettings(
+    val gaplessEnabled: Boolean = true,
+    val crossfadeSeconds: Int = 0,
+    val skipSilenceEnabled: Boolean = false,
+    val normalizeLoudnessEnabled: Boolean = false,
+    val targetLoudnessMb: Int = 0,
+    val eqEnabled: Boolean = false,
+    val eqPreset: AudioEqPreset = AudioEqPreset.FLAT,
+    val eqBands: List<Float> = AudioEqPreset.FLAT.bands,
+    val bassBoost: Float = 0f
+)
+

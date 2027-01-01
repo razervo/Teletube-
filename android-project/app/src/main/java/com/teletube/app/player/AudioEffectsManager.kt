@@ -2,10 +2,11 @@ package com.teletube.app.player
 
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import com.teletube.app.model.AudioEqPreset
 
 /**
- * Safely wraps Android's hardware/software Equalizer & BassBoost audio effects
+ * Safely wraps Android's hardware/software Equalizer, BassBoost & LoudnessEnhancer audio effects
  * attached to ExoPlayer's audio session ID. Only allocates native AudioEffect handles
  * once playback is ready and effects are actively enabled, preventing OEM AudioFlinger crashes.
  */
@@ -15,55 +16,84 @@ class AudioEffectsManager {
     private var attachedSessionId: Int = 0
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
 
     private var currentEnabled: Boolean = false
     private var currentBands: List<Float> = AudioEqPreset.FLAT.bands
     private var currentBassStrength: Float = 0f
+    private var currentNormalizeEnabled: Boolean = false
+    private var currentTargetLoudnessMb: Int = 0
 
     fun attachToSession(audioSessionId: Int) {
         if (audioSessionId <= 0) return
         lastKnownSessionId = audioSessionId
-        if (!currentEnabled) {
-            // Do not instantiate hardware/AudioFlinger effects when EQ/Bass is off
+        if (!currentEnabled && !currentNormalizeEnabled) {
             if (attachedSessionId != 0) releaseEffectsOnly()
             return
         }
-        if (audioSessionId == attachedSessionId && (equalizer != null || bassBoost != null)) {
+        if (audioSessionId == attachedSessionId &&
+            (equalizer != null || bassBoost != null || loudnessEnhancer != null)
+        ) {
             applyAll()
             return
         }
         releaseEffectsOnly()
         attachedSessionId = audioSessionId
-        try {
-            equalizer = Equalizer(0, audioSessionId).apply {
-                enabled = true
+        if (currentEnabled) {
+            try {
+                equalizer = Equalizer(0, audioSessionId).apply {
+                    enabled = true
+                }
+            } catch (_: Throwable) {
+                runCatching { equalizer?.release() }
+                equalizer = null
             }
-        } catch (_: Throwable) {
-            runCatching { equalizer?.release() }
-            equalizer = null
+            try {
+                bassBoost = BassBoost(0, audioSessionId).apply {
+                    enabled = currentBassStrength > 0.02f
+                }
+            } catch (_: Throwable) {
+                runCatching { bassBoost?.release() }
+                bassBoost = null
+            }
         }
-        try {
-            bassBoost = BassBoost(0, audioSessionId).apply {
-                enabled = currentBassStrength > 0.02f
+        if (currentNormalizeEnabled) {
+            try {
+                loudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
+                    enabled = true
+                }
+            } catch (_: Throwable) {
+                runCatching { loudnessEnhancer?.release() }
+                loudnessEnhancer = null
             }
-        } catch (_: Throwable) {
-            runCatching { bassBoost?.release() }
-            bassBoost = null
         }
         applyAll()
     }
 
-    fun applySettings(enabled: Boolean, bands: List<Float>, bassBoostAmount: Float) {
+    fun applySettings(
+        enabled: Boolean,
+        bands: List<Float>,
+        bassBoostAmount: Float,
+        normalizeLoudnessEnabled: Boolean = currentNormalizeEnabled,
+        targetLoudnessMb: Int = currentTargetLoudnessMb
+    ) {
         currentEnabled = enabled
         currentBands = if (bands.size >= 5) bands.take(5) else AudioEqPreset.FLAT.bands
         currentBassStrength = bassBoostAmount.coerceIn(0f, 1f)
+        currentNormalizeEnabled = normalizeLoudnessEnabled
+        currentTargetLoudnessMb = targetLoudnessMb.coerceIn(-600, 1200)
 
-        if (!currentEnabled) {
+        if (!currentEnabled && !currentNormalizeEnabled) {
             releaseEffectsOnly()
             return
         }
 
-        if (lastKnownSessionId > 0 && (equalizer == null || attachedSessionId != lastKnownSessionId)) {
+        val needsReattach = lastKnownSessionId > 0 && (
+            attachedSessionId != lastKnownSessionId ||
+                (currentEnabled && equalizer == null) ||
+                (currentNormalizeEnabled && loudnessEnhancer == null)
+            )
+        if (needsReattach) {
             attachToSession(lastKnownSessionId)
         } else {
             applyAll()
@@ -108,6 +138,20 @@ class AudioEffectsManager {
             runCatching { bassBoost?.release() }
             bassBoost = null
         }
+
+        try {
+            val enhancer = loudnessEnhancer
+            if (enhancer != null) {
+                enhancer.enabled = currentNormalizeEnabled
+                if (currentNormalizeEnabled) {
+                    val effectiveGainMb = if (currentTargetLoudnessMb != 0) currentTargetLoudnessMb else 350
+                    enhancer.setTargetGain(effectiveGainMb.coerceIn(-600, 1200))
+                }
+            }
+        } catch (_: Throwable) {
+            runCatching { loudnessEnhancer?.release() }
+            loudnessEnhancer = null
+        }
     }
 
     private fun releaseEffectsOnly() {
@@ -119,8 +163,13 @@ class AudioEffectsManager {
             bassBoost?.release()
         } catch (_: Throwable) {
         }
+        try {
+            loudnessEnhancer?.release()
+        } catch (_: Throwable) {
+        }
         equalizer = null
         bassBoost = null
+        loudnessEnhancer = null
         attachedSessionId = 0
     }
 

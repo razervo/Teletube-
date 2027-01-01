@@ -1,6 +1,9 @@
 package com.teletube.app.engine
 
 import android.content.Context
+import com.teletube.app.data.TeleTubePreferences
+import com.teletube.app.model.BatchFilterOptions
+import com.teletube.app.model.BatchMediaTypeFilter
 import com.teletube.app.model.DownloadJob
 import com.teletube.app.model.EngineState
 import com.teletube.app.model.EngineUpdateState
@@ -857,13 +860,26 @@ object DownloadEngine {
             addOption("--buffer-size", "32K")
             addOption("--socket-timeout", "15")
             addOption("--no-check-certificates")
-            addOption(
-                "--extractor-args",
-                if (useFallbackProfile) "youtube:player_client=tv,web_embedded,mweb"
-                else "youtube:player_client=android_vr,mweb,web_safari"
-            )
+            val poToken = appContext?.let { runCatching { TeleTubePreferences(it).getYoutubePoToken() }.getOrNull() }
+                ?.takeIf { it.isNotBlank() }
+            val baseClientArg = if (useFallbackProfile) {
+                "youtube:player_client=tv,web_embedded,mweb"
+            } else {
+                "youtube:player_client=android_vr,mweb,web_safari"
+            }
+            val extractorArgs = if (poToken != null) "$baseClientArg;po_token=web+$poToken" else baseClientArg
+            addOption("--extractor-args", extractorArgs)
             addOption("--retries", "3")
             addOption("--fragment-retries", "3")
+            if (job.sponsorBlockEnabled) {
+                addOption("--sponsorblock-remove", "sponsor,selfpromo,interaction")
+            }
+            if (job.embedLyricsEnabled) {
+                addOption("--write-auto-subs")
+                addOption("--sub-langs", "en.*,hi.*")
+                addOption("--embed-subs")
+                addOption("--embed-metadata")
+            }
             addOption("-o", outputTemplate)
 
             if (useFallbackProfile) {
@@ -1129,6 +1145,26 @@ object DownloadEngine {
         val dur = (durationSeconds ?: 210L).coerceAtLeast(30L)
         return listOf(
             MediaFormatOption(
+                formatId = "preset_flac",
+                label = "FLAC Lossless",
+                extension = "flac",
+                isVideo = false,
+                resolution = "Lossless",
+                approxSizeBytes = dur * 115_000L,
+                streamUrl = null,
+                preset = OutputPreset.AUDIO_FLAC
+            ),
+            MediaFormatOption(
+                formatId = "preset_opus_160",
+                label = "Opus 160 kbps",
+                extension = "opus",
+                isVideo = false,
+                resolution = "Audio",
+                approxSizeBytes = dur * 20_000L,
+                streamUrl = null,
+                preset = OutputPreset.AUDIO_OPUS_160
+            ),
+            MediaFormatOption(
                 formatId = "preset_mp3_320",
                 label = "MP3 320 kbps",
                 extension = "mp3",
@@ -1224,12 +1260,35 @@ object DownloadEngine {
         }
 
         val dur = (durationSeconds ?: 210L).coerceAtLeast(30L)
+        picked += MediaFormatOption("preset_flac", "FLAC Lossless", "flac", false, "Lossless", dur * 115_000L, bestAudioUrl, OutputPreset.AUDIO_FLAC)
+        picked += MediaFormatOption("preset_opus_160", "Opus 160 kbps", "opus", false, "Audio", dur * 20_000L, bestAudioUrl, OutputPreset.AUDIO_OPUS_160)
         picked += MediaFormatOption("preset_mp3_320", "MP3 320 kbps", "mp3", false, "Audio", dur * 40_000L, bestAudioUrl, OutputPreset.AUDIO_MP3_320)
         picked += MediaFormatOption("preset_m4a", "M4A Best Audio", "m4a", false, "Audio", audioSize ?: dur * 24_000L, bestAudioUrl, OutputPreset.AUDIO_M4A)
         picked += MediaFormatOption("preset_mp4_1080", "MP4 1080p HD", "mp4", true, "1080p", size1080 ?: dur * 420_000L, best1080Url, OutputPreset.VIDEO_1080P)
         picked += MediaFormatOption("preset_mp4_720", "MP4 720p", "mp4", true, "720p", size720 ?: dur * 210_000L, best720Url, OutputPreset.VIDEO_720P)
         picked += MediaFormatOption("preset_mp4_480", "MP4 480p Saver", "mp4", true, "480p", size480 ?: dur * 95_000L, best480Url, OutputPreset.VIDEO_480P)
         return picked
+    }
+
+    fun filterPlaylistEntries(
+        entries: List<PlaylistEntryPreview>,
+        options: BatchFilterOptions,
+        existingTitlesLower: Set<String> = emptySet()
+    ): List<PlaylistEntryPreview> {
+        val include = options.includeKeyword.trim().lowercase()
+        val exclude = options.excludeKeyword.trim().lowercase()
+        return entries.filter { entry ->
+            val titleLower = entry.title.lowercase()
+            val channelLower = entry.channel.lowercase()
+            val dur = entry.durationSeconds
+            if (options.minDurationSeconds > 0L && dur != null && dur < options.minDurationSeconds) return@filter false
+            if (options.maxDurationSeconds > 0L && dur != null && dur > options.maxDurationSeconds) return@filter false
+            if (include.isNotBlank() && !titleLower.contains(include) && !channelLower.contains(include)) return@filter false
+            if (exclude.isNotBlank() && (titleLower.contains(exclude) || channelLower.contains(exclude))) return@filter false
+            if (options.hideAlreadyDownloaded && existingTitlesLower.any { it.contains(titleLower) || titleLower.contains(it) }) return@filter false
+            if (options.mediaType == BatchMediaTypeFilter.AUDIO && titleLower.contains("4k video")) return@filter true
+            true
+        }
     }
 
     private fun parsePlaylistEntries(entries: JSONArray): List<PlaylistEntryPreview> = buildList {

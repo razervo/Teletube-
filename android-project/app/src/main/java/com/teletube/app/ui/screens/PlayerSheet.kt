@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -154,7 +155,8 @@ fun MiniPlayerBar(
     state: PlaybackUiState,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
-    onOpenPlayer: () -> Unit
+    onOpenPlayer: () -> Unit,
+    onPrev: () -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val item = state.currentItem ?: return
@@ -165,12 +167,40 @@ fun MiniPlayerBar(
     val progress = if (state.durationMs > 0L) {
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    var dragAccumX by remember { mutableFloatStateOf(0f) }
+    var dragAccumY by remember { mutableFloatStateOf(0f) }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(14.dp))
+            .pointerInput(item.id) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragAccumX = 0f },
+                    onHorizontalDrag = { _, dragAmount -> dragAccumX += dragAmount },
+                    onDragEnd = {
+                        if (dragAccumX < -80f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onNext()
+                        } else if (dragAccumX > 80f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPrev()
+                        }
+                        dragAccumX = 0f
+                    }
+                )
+            }
+            .pointerInput(item.id) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragAccumY = 0f },
+                    onVerticalDrag = { _, dragAmount -> dragAccumY += dragAmount },
+                    onDragEnd = {
+                        if (dragAccumY < -55f) onOpenPlayer()
+                        dragAccumY = 0f
+                    }
+                )
+            }
             .clickable { onOpenPlayer() },
         color = surface,
         tonalElevation = 4.dp
@@ -291,7 +321,11 @@ fun PlayerTabScreen(
     onShareItem: (LibraryEntry.MediaFile) -> Unit,
     onToggleFullscreen: () -> Unit,
     onEnterPip: () -> Unit,
-    onDismissError: () -> Unit
+    onDismissError: () -> Unit,
+    onSetGaplessEnabled: (Boolean) -> Unit = {},
+    onSetCrossfadeSeconds: (Int) -> Unit = {},
+    onSetSkipSilenceEnabled: (Boolean) -> Unit = {},
+    onSetNormalizeLoudnessEnabled: (Boolean) -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val item = state.currentItem
@@ -785,7 +819,11 @@ fun PlayerTabScreen(
                                         onSelectEqPreset(preset)
                                     },
                                     onBandChange = onSetEqBand,
-                                    onBassBoostChange = onSetBassBoost
+                                    onBassBoostChange = onSetBassBoost,
+                                    onSetGaplessEnabled = onSetGaplessEnabled,
+                                    onSetCrossfadeSeconds = onSetCrossfadeSeconds,
+                                    onSetSkipSilenceEnabled = onSetSkipSilenceEnabled,
+                                    onSetNormalizeLoudnessEnabled = onSetNormalizeLoudnessEnabled
                                 )
                             }
                         }
@@ -1116,10 +1154,30 @@ fun PlayerTabScreen(
             itemsIndexed(state.queue, key = { idx, q -> "${q.id}_$idx" }) { idx, q ->
                 val isCurrent = idx == state.currentIndex
                 val isDragging = dragState.draggingIndex == idx
+                var rowSwipeX by remember(q.id, idx) { mutableFloatStateOf(0f) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .dragReorderItem(idx, dragState)
+                        .pointerInput(q.id, idx, isCurrent) {
+                            if (!isCurrent) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { rowSwipeX = 0f },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        if (dragAmount < 0f || rowSwipeX < 0f) {
+                                            rowSwipeX = (rowSwipeX + dragAmount).coerceAtMost(0f)
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (rowSwipeX < -110f) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onRemoveFromQueue(idx)
+                                        }
+                                        rowSwipeX = 0f
+                                    }
+                                )
+                            }
+                        }
                         .clip(RoundedCornerShape(10.dp))
                         .background(
                             when {
@@ -1523,7 +1581,11 @@ private fun EqualizerStagePanel(
     onToggleEnabled: (Boolean) -> Unit,
     onSelectPreset: (AudioEqPreset) -> Unit,
     onBandChange: (Int, Float) -> Unit,
-    onBassBoostChange: (Float) -> Unit
+    onBassBoostChange: (Float) -> Unit,
+    onSetGaplessEnabled: (Boolean) -> Unit = {},
+    onSetCrossfadeSeconds: (Int) -> Unit = {},
+    onSetSkipSilenceEnabled: (Boolean) -> Unit = {},
+    onSetNormalizeLoudnessEnabled: (Boolean) -> Unit = {}
 ) {
     val onBg = MaterialTheme.colorScheme.onBackground
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1535,20 +1597,19 @@ private fun EqualizerStagePanel(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
-            .aspectRatio(1f)
             .shadow(14.dp, RoundedCornerShape(22.dp))
             .clip(RoundedCornerShape(22.dp))
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
             .padding(14.dp)
     ) {
-        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Text("Equalizer & Bass", style = MaterialTheme.typography.titleSmall, color = onBg, fontWeight = FontWeight.Bold)
+                    Text("Audio DSP & Equalizer", style = MaterialTheme.typography.titleSmall, color = onBg, fontWeight = FontWeight.Bold)
                     Text(
                         if (state.eqEnabled) "Active · ${state.eqPreset.label}" else "Bypassed",
                         style = MaterialTheme.typography.labelSmall,
@@ -1642,6 +1703,65 @@ private fun EqualizerStagePanel(
                     modifier = Modifier.width(40.dp)
                 )
             }
+
+            HorizontalDivider(color = onBg.copy(alpha = 0.08f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth().height(30.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Fade", style = numStyle, color = muted, modifier = Modifier.width(44.dp))
+                Slider(
+                    value = state.crossfadeSeconds.toFloat(),
+                    onValueChange = { onSetCrossfadeSeconds(it.roundToInt()) },
+                    valueRange = 0f..12f,
+                    steps = 11,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = secondary,
+                        activeTrackColor = secondary,
+                        inactiveTrackColor = onBg.copy(alpha = 0.12f)
+                    )
+                )
+                Text(
+                    text = if (state.crossfadeSeconds == 0) "Off" else "${state.crossfadeSeconds}s",
+                    style = numStyle,
+                    color = onBg,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(40.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Triple("Gapless", state.gaplessEnabled, onSetGaplessEnabled),
+                    Triple("Skip Silence", state.skipSilenceEnabled, onSetSkipSilenceEnabled),
+                    Triple("Normalize", state.normalizeLoudnessEnabled, onSetNormalizeLoudnessEnabled)
+                ).forEach { (label, active, onToggle) ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) secondary.copy(alpha = 0.2f) else onBg.copy(alpha = 0.06f))
+                            .clickable { onToggle(!active) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) secondary else muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
     }
 }
+

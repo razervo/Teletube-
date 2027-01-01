@@ -7,10 +7,13 @@ import com.teletube.app.data.TeleTubePreferences
 import com.teletube.app.model.DownloadJob
 import com.teletube.app.model.DownloadJobSource
 import com.teletube.app.model.DownloadJobStatus
+import com.teletube.app.model.EncryptionMode
 import com.teletube.app.model.LocalRetentionPolicy
 import com.teletube.app.model.TelegramAuthState
 import com.teletube.app.model.TransferPhase
 import com.teletube.app.model.TransferTelemetry
+import com.teletube.app.storage.CloudEncryptionManager
+import com.teletube.app.storage.FileSplitter
 import com.teletube.app.storage.MediaStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -576,6 +579,11 @@ object DownloadQueueManager {
                             thumbnailUrl = job.thumbnailUrl,
                             totalBytes = exported.sizeBytes,
                             phase = TransferPhase.QUEUED,
+                            encryptionMode = if (prefs.getEncryptionDefaultEnabled() && !prefs.getEncryptionPassphrase().isNullOrBlank()) {
+                                EncryptionMode.AES_256_GCM
+                            } else {
+                                job.encryptionMode
+                            },
                             statusLine = "Queued for ${prefs.getCloudChannelTitle()}..."
                         )
                     }
@@ -826,11 +834,94 @@ object DownloadQueueManager {
         var lastSampleTime = System.currentTimeMillis()
         var lastBytes = 0L
         var smoothedSpeed = 0L
+        var uploadFile = localFile
+        var uploadFileName = fileName
+        var tempEncryptedFile: File? = null
+        val tempSplitDir = File(context.cacheDir, "split_staging/${job.id}")
+
+        if (uploadFile != null && job.encryptionMode == EncryptionMode.AES_256_GCM) {
+            val passphrase = prefs.getEncryptionPassphrase()
+            if (!passphrase.isNullOrBlank()) {
+                updateJob(job.id) {
+                    it.copy(statusLine = "Encrypting with AES-256-GCM…")
+                }
+                val encDir = File(context.cacheDir, "decrypt_staging").apply { mkdirs() }
+                val encTarget = File(encDir, "${uploadFile.name}.ttenc")
+                val encRes = CloudEncryptionManager.encryptFile(uploadFile, encTarget, passphrase)
+                if (encRes.isSuccess) {
+                    tempEncryptedFile = encTarget
+                    uploadFile = encTarget
+                    uploadFileName = "$fileName.ttenc"
+                }
+            }
+        }
+
+        if (uploadFile != null && prefs.getAutoSplitEnabled() && FileSplitter.needsSplitting(uploadFile)) {
+            updateJob(job.id) {
+                it.copy(statusLine = "Splitting into 1.9 GiB parts…")
+            }
+            val splitRes = runCatching {
+                FileSplitter.splitFile(
+                    source = uploadFile,
+                    outputDir = tempSplitDir,
+                    encrypted = job.encryptionMode == EncryptionMode.AES_256_GCM
+                ) { partIdx, partCount, _ ->
+                    updateJob(job.id) {
+                        it.copy(
+                            splitPartIndex = partIdx,
+                            splitPartCount = partCount,
+                            statusLine = "Splitting part $partIdx of $partCount…"
+                        )
+                    }
+                }
+            }.getOrNull()
+            if (splitRes != null && splitRes.second.size > 1) {
+                val (manifest, parts) = splitRes
+                parts.forEachIndexed { idx, partFile ->
+                    updateJob(job.id) {
+                        it.copy(
+                            splitPartIndex = idx + 1,
+                            splitPartCount = parts.size,
+                            statusLine = "Uploading part ${idx + 1} of ${parts.size} to $targetLabel…"
+                        )
+                    }
+                    TdLibManager.copyOrUploadToCloudChannel(
+                        localFile = partFile,
+                        fileName = "$uploadFileName.part${(idx + 1).toString().padStart(3, '0')}",
+                        isVideo = false,
+                        sizeBytes = partFile.length(),
+                        sourceChatId = null,
+                        sourceMessageId = null,
+                        folderId = job.targetFolderId,
+                        trackingKey = "${job.id}_p${idx + 1}"
+                    ) { _, _ -> }
+                }
+                tempEncryptedFile?.delete()
+                tempSplitDir.deleteRecursively()
+                updateJob(job.id, persist = true) {
+                    it.copy(
+                        status = DownloadJobStatus.COMPLETED,
+                        phase = TransferPhase.DONE,
+                        progressPercent = 100f,
+                        bytesDownloaded = manifest.totalSizeBytes,
+                        totalBytes = manifest.totalSizeBytes,
+                        splitPartIndex = manifest.parts.size,
+                        splitPartCount = manifest.parts.size,
+                        cloudChannelTitle = targetLabel,
+                        completedAt = System.currentTimeMillis(),
+                        statusLine = "Saved ${manifest.parts.size} parts to $targetLabel"
+                    )
+                }
+                _events.value = "Uploaded ${manifest.parts.size}-part archive to $targetLabel"
+                return
+            }
+        }
+
         val result = TdLibManager.copyOrUploadToCloudChannel(
-            localFile = localFile,
-            fileName = fileName,
-            isVideo = job.isVideo,
-            sizeBytes = job.totalBytes.takeIf { it > 0L } ?: localFile?.length() ?: 0L,
+            localFile = uploadFile,
+            fileName = uploadFileName,
+            isVideo = if (job.encryptionMode == EncryptionMode.AES_256_GCM) false else job.isVideo,
+            sizeBytes = job.totalBytes.takeIf { it > 0L } ?: uploadFile?.length() ?: 0L,
             sourceChatId = job.telegramChatId,
             sourceMessageId = job.telegramMessageId,
             folderId = job.targetFolderId,

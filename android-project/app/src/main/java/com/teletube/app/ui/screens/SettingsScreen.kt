@@ -56,8 +56,18 @@ import com.teletube.app.model.TelegramAccountRecord
 import com.teletube.app.model.TelegramAuthState
 import com.teletube.app.model.TelegramCloudChannelInfo
 import com.teletube.app.model.ThemePreference
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.teletube.app.data.TeleTubePreferences
 import com.teletube.app.storage.PlaybackCacheManager
 import com.teletube.app.ui.MainUiState
 import com.teletube.app.ui.components.formatFileBytes
@@ -89,6 +99,14 @@ fun SettingsScreen(
     onUpdateExtractor: () -> Unit
 ) {
     val profile = (telegramAuth as? TelegramAuthState.Ready)?.profile
+    val context = LocalContext.current
+    val localPrefs = remember { TeleTubePreferences(context) }
+    var sponsorBlockEnabled by remember { mutableStateOf(localPrefs.getSponsorBlockEnabled()) }
+    var embedLyricsEnabled by remember { mutableStateOf(localPrefs.getEmbedLyricsEnabled()) }
+    var autoSplitEnabled by remember { mutableStateOf(localPrefs.getAutoSplitEnabled()) }
+    var encryptDefault by remember { mutableStateOf(localPrefs.getEncryptionDefaultEnabled()) }
+    var passphraseDraft by remember { mutableStateOf(localPrefs.getEncryptionPassphrase().orEmpty()) }
+    var showPassphraseEditor by remember { mutableStateOf(false) }
     val onBg = MaterialTheme.colorScheme.onBackground
     val surface = MaterialTheme.colorScheme.surface
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -502,15 +520,160 @@ fun SettingsScreen(
         }
 
         Text("Default quality", style = MaterialTheme.typography.bodySmall, color = muted)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(OutputPreset.AUDIO_MP3_320, OutputPreset.VIDEO_1080P, OutputPreset.VIDEO_720P).forEach { preset ->
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                OutputPreset.AUDIO_FLAC,
+                OutputPreset.AUDIO_OPUS_160,
+                OutputPreset.AUDIO_MP3_320,
+                OutputPreset.AUDIO_M4A,
+                OutputPreset.VIDEO_1080P,
+                OutputPreset.VIDEO_720P
+            ).forEach { preset ->
                 val active = uiState.defaultPreset == preset
-                TextButton(onClick = { onDefaultPresetChanged(preset) }) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (active) accent.copy(alpha = 0.2f) else surface)
+                        .clickable { onDefaultPresetChanged(preset) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
                     Text(
                         preset.label,
+                        style = MaterialTheme.typography.labelMedium,
                         color = if (active) accent else muted,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1
                     )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("SponsorBlock removal", style = MaterialTheme.typography.bodyMedium, color = onBg)
+                Text("Skip sponsors, promos and filler intros", style = MaterialTheme.typography.bodySmall, color = muted)
+            }
+            Switch(
+                checked = sponsorBlockEnabled,
+                onCheckedChange = {
+                    sponsorBlockEnabled = it
+                    localPrefs.setSponsorBlockEnabled(it)
+                },
+                colors = SwitchDefaults.colors(checkedThumbColor = onPrimary, checkedTrackColor = primary)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Embed ID3, cover art & lyrics", style = MaterialTheme.typography.bodyMedium, color = onBg)
+                Text("Keep metadata self-contained inside downloaded files", style = MaterialTheme.typography.bodySmall, color = muted)
+            }
+            Switch(
+                checked = embedLyricsEnabled,
+                onCheckedChange = {
+                    embedLyricsEnabled = it
+                    localPrefs.setEmbedLyricsEnabled(it)
+                },
+                colors = SwitchDefaults.colors(checkedThumbColor = onPrimary, checkedTrackColor = primary)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Auto-split files above 1.9 GiB", style = MaterialTheme.typography.bodyMedium, color = onBg)
+                Text("Split large archives for Telegram's 2 GB limit with resume", style = MaterialTheme.typography.bodySmall, color = muted)
+            }
+            Switch(
+                checked = autoSplitEnabled,
+                onCheckedChange = {
+                    autoSplitEnabled = it
+                    localPrefs.setAutoSplitEnabled(it)
+                },
+                colors = SwitchDefaults.colors(checkedThumbColor = onPrimary, checkedTrackColor = primary)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Encrypt private cloud uploads", style = MaterialTheme.typography.bodyMedium, color = onBg)
+                Text("Client-side AES-256-GCM (.ttenc) before Telegram upload", style = MaterialTheme.typography.bodySmall, color = muted)
+            }
+            Switch(
+                checked = encryptDefault,
+                onCheckedChange = {
+                    encryptDefault = it
+                    localPrefs.setEncryptionDefaultEnabled(it)
+                    if (it && passphraseDraft.isBlank()) showPassphraseEditor = true
+                },
+                colors = SwitchDefaults.colors(checkedThumbColor = onPrimary, checkedTrackColor = primary)
+            )
+        }
+
+        if (encryptDefault || showPassphraseEditor) {
+            Spacer(Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Lock, null, tint = accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Encryption passphrase (stored locally)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = onBg
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Telegram cannot recover a forgotten passphrase.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = muted
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = passphraseDraft,
+                        onValueChange = { passphraseDraft = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        placeholder = { Text("Minimum 6 characters") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = {
+                            localPrefs.setEncryptionPassphrase(passphraseDraft.takeIf { it.length >= 6 })
+                            showPassphraseEditor = false
+                        }) {
+                            Text("Save Passphrase", color = primary)
+                        }
+                    }
                 }
             }
         }

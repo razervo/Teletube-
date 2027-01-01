@@ -50,10 +50,11 @@ class TeleTubePlayerController(context: Context) {
 
     val player: ExoPlayer = TeleTubePlayerHolder.getOrCreate(appContext)
 
-    private val initialEqEnabled = prefs.getEqEnabled()
-    private val initialEqPreset = prefs.getEqPreset()
-    private val initialEqBands = prefs.getEqBands()
-    private val initialBassBoost = prefs.getBassBoost()
+    private val initialDsp = prefs.getAudioDspSettings()
+    private val initialEqEnabled = initialDsp.eqEnabled
+    private val initialEqPreset = initialDsp.eqPreset
+    private val initialEqBands = initialDsp.eqBands
+    private val initialBassBoost = initialDsp.bassBoost
     private val initialAutoRadio = prefs.getAutoRadioEnabled()
 
     private val _state = MutableStateFlow(
@@ -62,7 +63,12 @@ class TeleTubePlayerController(context: Context) {
             eqEnabled = initialEqEnabled,
             eqPreset = initialEqPreset,
             eqBands = initialEqBands,
-            bassBoost = initialBassBoost
+            bassBoost = initialBassBoost,
+            gaplessEnabled = initialDsp.gaplessEnabled,
+            crossfadeSeconds = initialDsp.crossfadeSeconds,
+            skipSilenceEnabled = initialDsp.skipSilenceEnabled,
+            normalizeLoudnessEnabled = initialDsp.normalizeLoudnessEnabled,
+            targetLoudnessMb = initialDsp.targetLoudnessMb
         )
     )
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -112,7 +118,14 @@ class TeleTubePlayerController(context: Context) {
     }
 
     init {
-        audioEffects.applySettings(initialEqEnabled, initialEqBands, initialBassBoost)
+        audioEffects.applySettings(
+            enabled = initialEqEnabled,
+            bands = initialEqBands,
+            bassBoostAmount = initialBassBoost,
+            normalizeLoudnessEnabled = initialDsp.normalizeLoudnessEnabled,
+            targetLoudnessMb = initialDsp.targetLoudnessMb
+        )
+        runCatching { player.skipSilenceEnabled = initialDsp.skipSilenceEnabled }
 
         TeleTubePlayerHolder.onSkipNext = { skipNext() }
         TeleTubePlayerHolder.onSkipPrevious = { skipPrevious() }
@@ -138,11 +151,26 @@ class TeleTubePlayerController(context: Context) {
                 }
                 runCatching {
                     if (player.isPlaying || _state.value.isBuffering) {
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        val dur = player.duration.coerceAtLeast(0L)
+                        val xfadeSec = _state.value.crossfadeSeconds
+                        if (xfadeSec > 0 && dur > xfadeSec * 1000L + 2000L) {
+                            val remainingMs = dur - pos
+                            val xfadeMs = xfadeSec * 1000L
+                            val targetVol = when {
+                                remainingMs in 1..xfadeMs -> (remainingMs.toFloat() / xfadeMs).coerceIn(0.08f, 1f)
+                                pos in 0..minOf(xfadeMs, 2500L) -> (pos.toFloat() / minOf(xfadeMs, 2500L).coerceAtLeast(1L)).coerceIn(0.25f, 1f)
+                                else -> 1f
+                            }
+                            player.volume = targetVol
+                        } else if (player.volume != 1f) {
+                            player.volume = 1f
+                        }
                         _state.update {
                             it.copy(
-                                positionMs = player.currentPosition.coerceAtLeast(0L),
+                                positionMs = pos,
                                 bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
-                                durationMs = player.duration.coerceAtLeast(0L)
+                                durationMs = dur
                             )
                         }
                     }
@@ -277,6 +305,17 @@ class TeleTubePlayerController(context: Context) {
             return
         }
 
+        if (trackChanged) {
+            scope.launch(Dispatchers.IO) {
+                prefs.recordTrackPlay(
+                    itemId = item.id,
+                    title = cleanTitle,
+                    artist = item.sourceChannelTitle ?: item.albumName.orEmpty(),
+                    listenedMs = (item.durationSeconds ?: 0L) * 1000L
+                )
+            }
+        }
+
         if (trackChanged && !item.isVideo) {
             loadLyricsForCurrent()
         } else if (trackChanged) {
@@ -391,6 +430,11 @@ class TeleTubePlayerController(context: Context) {
     fun skipNext() {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
+        cur.currentItem?.let { current ->
+            if (cur.positionMs < 20_000L) {
+                scope.launch(Dispatchers.IO) { prefs.recordTrackSkip(current.id) }
+            }
+        }
         if (cur.shuffleEnabled && cur.queue.size > 1) {
             val nextIndex = cur.queue.indices.filter { it != cur.currentIndex }.random()
             playItem(cur.queue[nextIndex], cur.queue)
@@ -455,12 +499,54 @@ class TeleTubePlayerController(context: Context) {
         }
     }
 
-    // --- Equalizer & Bass Boost ---
+    // --- Audio DSP: Gapless, Crossfade, Skip Silence, Loudness, Equalizer & Bass Boost ---
+
+    fun setGaplessEnabled(enabled: Boolean) {
+        _state.update { cur ->
+            val updated = cur.copy(gaplessEnabled = enabled)
+            persistDsp(updated)
+            updated
+        }
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(0, 12)
+        if (clamped == 0) runCatching { player.volume = 1f }
+        _state.update { cur ->
+            val updated = cur.copy(crossfadeSeconds = clamped)
+            persistDsp(updated)
+            updated
+        }
+    }
+
+    fun setSkipSilenceEnabled(enabled: Boolean) {
+        runCatching { player.skipSilenceEnabled = enabled }
+        _state.update { cur ->
+            val updated = cur.copy(skipSilenceEnabled = enabled)
+            persistDsp(updated)
+            updated
+        }
+    }
+
+    fun setNormalizeLoudnessEnabled(enabled: Boolean) {
+        _state.update { cur ->
+            audioEffects.applySettings(
+                enabled = cur.eqEnabled,
+                bands = cur.eqBands,
+                bassBoostAmount = cur.bassBoost,
+                normalizeLoudnessEnabled = enabled,
+                targetLoudnessMb = cur.targetLoudnessMb
+            )
+            val updated = cur.copy(normalizeLoudnessEnabled = enabled)
+            persistDsp(updated)
+            updated
+        }
+    }
 
     fun setEqEnabled(enabled: Boolean) {
         prefs.setEqEnabled(enabled)
         _state.update { cur ->
-            audioEffects.applySettings(enabled, cur.eqBands, cur.bassBoost)
+            audioEffects.applySettings(enabled, cur.eqBands, cur.bassBoost, cur.normalizeLoudnessEnabled, cur.targetLoudnessMb)
             cur.copy(eqEnabled = enabled)
         }
     }
@@ -474,7 +560,7 @@ class TeleTubePlayerController(context: Context) {
         _state.update { cur ->
             val enableEq = if (preset != AudioEqPreset.FLAT) true else cur.eqEnabled
             if (enableEq != cur.eqEnabled) prefs.setEqEnabled(enableEq)
-            audioEffects.applySettings(enableEq, nextBands, nextBass)
+            audioEffects.applySettings(enableEq, nextBands, nextBass, cur.normalizeLoudnessEnabled, cur.targetLoudnessMb)
             cur.copy(eqEnabled = enableEq, eqPreset = preset, eqBands = nextBands, bassBoost = nextBass)
         }
     }
@@ -490,7 +576,7 @@ class TeleTubePlayerController(context: Context) {
             prefs.setEqPreset(AudioEqPreset.CUSTOM)
             prefs.setEqBands(nextBands)
             if (!cur.eqEnabled) prefs.setEqEnabled(true)
-            audioEffects.applySettings(true, nextBands, cur.bassBoost)
+            audioEffects.applySettings(true, nextBands, cur.bassBoost, cur.normalizeLoudnessEnabled, cur.targetLoudnessMb)
             cur.copy(eqEnabled = true, eqPreset = AudioEqPreset.CUSTOM, eqBands = nextBands)
         }
     }
@@ -501,9 +587,25 @@ class TeleTubePlayerController(context: Context) {
         _state.update { cur ->
             val enableEq = if (clamped > 0.02f) true else cur.eqEnabled
             if (enableEq != cur.eqEnabled) prefs.setEqEnabled(enableEq)
-            audioEffects.applySettings(enableEq, cur.eqBands, clamped)
+            audioEffects.applySettings(enableEq, cur.eqBands, clamped, cur.normalizeLoudnessEnabled, cur.targetLoudnessMb)
             cur.copy(eqEnabled = enableEq, bassBoost = clamped)
         }
+    }
+
+    private fun persistDsp(cur: PlaybackUiState) {
+        prefs.saveAudioDspSettings(
+            com.teletube.app.model.AudioDspSettings(
+                gaplessEnabled = cur.gaplessEnabled,
+                crossfadeSeconds = cur.crossfadeSeconds,
+                skipSilenceEnabled = cur.skipSilenceEnabled,
+                normalizeLoudnessEnabled = cur.normalizeLoudnessEnabled,
+                targetLoudnessMb = cur.targetLoudnessMb,
+                eqEnabled = cur.eqEnabled,
+                eqPreset = cur.eqPreset,
+                eqBands = cur.eqBands,
+                bassBoost = cur.bassBoost
+            )
+        )
     }
 
     fun updateItemAfterRename(oldId: String, updated: LibraryEntry.MediaFile) {
