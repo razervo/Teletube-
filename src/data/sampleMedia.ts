@@ -711,7 +711,7 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
       { id: 'tr_nh_3', trackNumber: 3, title: 'Analog Coastline', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 268, artworkUrl: STUDIO_THUMB, source: 'Deezer' },
       { id: 'tr_nh_4', trackNumber: 4, title: 'Midnight Overpass', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 249, artworkUrl: STUDIO_THUMB, source: 'Deezer' },
       { id: 'tr_nh_5', trackNumber: 5, title: 'Sodium Vapor Rain', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 215, artworkUrl: STUDIO_THUMB, source: 'Jamendo' },
-      { id: 'tr_nh_6', trackNumber: 6, title: 'Last Ferry Out', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 281, artworkUrl: STUDIO_THUMB, source: 'Archive.org' },
+      { id: 'tr_nh_6', trackNumber: 6, title: 'Last Ferry Out', artist: 'The Midnight Drift', albumTitle: 'Neon Harbor', releaseYear: '2025', durationSeconds: 281, artworkUrl: STUDIO_THUMB, source: 'Jamendo' },
     ],
   },
   {
@@ -725,7 +725,7 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     tracks: [
       { id: 'tr_te_1', trackNumber: 1, title: 'Cassette Warmth', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 204, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
       { id: 'tr_te_2', trackNumber: 2, title: 'Velvet Delay', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 229, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
-      { id: 'tr_te_3', trackNumber: 3, title: 'Rhodes at 2AM', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 256, artworkUrl: URBAN_THUMB, source: 'Archive.org' },
+      { id: 'tr_te_3', trackNumber: 3, title: 'Rhodes at 2AM', artist: 'The Midnight Drift', albumTitle: 'Tape Echo Sessions', releaseYear: '2024', durationSeconds: 256, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
     ],
   },
   {
@@ -749,10 +749,10 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     releaseYear: '2025',
     artworkUrl: URBAN_THUMB,
     tracks: [
-      { id: 'tr_gr_1', trackNumber: 1, title: 'Platform 4 Drizzle', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 238, artworkUrl: URBAN_THUMB, source: 'Archive.org' },
-      { id: 'tr_gr_2', trackNumber: 2, title: 'Quiet Alley Lanterns', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 261, artworkUrl: URBAN_THUMB, source: 'Archive.org' },
+      { id: 'tr_gr_1', trackNumber: 1, title: 'Platform 4 Drizzle', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 238, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
+      { id: 'tr_gr_2', trackNumber: 2, title: 'Quiet Alley Lanterns', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 261, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
       { id: 'tr_gr_3', trackNumber: 3, title: 'Wet Asphalt Lo-Fi', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 207, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
-      { id: 'tr_gr_4', trackNumber: 4, title: 'First Train Dawn', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 274, artworkUrl: URBAN_THUMB, source: 'Archive.org' },
+      { id: 'tr_gr_4', trackNumber: 4, title: 'First Train Dawn', artist: 'Kyoto Sound Archive', albumTitle: 'Glass Rain in Shinjuku', releaseYear: '2025', durationSeconds: 274, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
     ],
   },
   {
@@ -778,7 +778,7 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     tracks: [
       { id: 'tr_as_1', trackNumber: 1, title: 'Ridge Line', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 245, artworkUrl: SAMPLE_DRONE_THUMB, source: 'Deezer' },
       { id: 'tr_as_2', trackNumber: 2, title: 'Misty Pine Valley', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 224, artworkUrl: SAMPLE_DRONE_THUMB, source: 'Apple Music' },
-      { id: 'tr_as_3', trackNumber: 3, title: 'Timberline Echo', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 258, artworkUrl: SAMPLE_DRONE_THUMB, source: 'Archive.org' },
+      { id: 'tr_as_3', trackNumber: 3, title: 'Timberline Echo', artist: 'Northline', albumTitle: 'Alpine Signal', releaseYear: '2025', durationSeconds: 258, artworkUrl: SAMPLE_DRONE_THUMB, source: 'Jamendo' },
     ],
   },
   {

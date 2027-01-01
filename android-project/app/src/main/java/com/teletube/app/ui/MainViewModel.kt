@@ -397,7 +397,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        if (isUrl(trimmed)) return
+        val detectedUrl = DownloadEngine.extractWebMediaUrl(trimmed)
+        if (detectedUrl != null) {
+            searchJob = viewModelScope.launch {
+                delay(200L)
+                resolveDetectedUrlInSearch(trimmed, detectedUrl)
+            }
+            return
+        }
         searchJob = viewModelScope.launch {
             delay(280L)
             runUnifiedSearch(trimmed)
@@ -410,11 +417,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         if (extractTelegramHandleFromInput(trimmed) != null) {
             viewModelScope.launch { runUnifiedSearch(trimmed) }
-        } else if (isUrl(trimmed)) {
-            openFormatPreview(trimmed)
         } else {
-            viewModelScope.launch { runUnifiedSearch(trimmed) }
+            val detectedUrl = DownloadEngine.extractWebMediaUrl(trimmed)
+            if (detectedUrl != null) {
+                openFormatPreview(detectedUrl)
+            } else {
+                viewModelScope.launch { runUnifiedSearch(trimmed) }
+            }
         }
+    }
+
+    private suspend fun resolveDetectedUrlInSearch(rawQuery: String, normalizedUrl: String) {
+        _uiState.update {
+            it.copy(
+                isSearching = true,
+                isCatalogLoading = false,
+                savedResults = emptyList(),
+                catalogResult = CatalogSearchResult(),
+                telegramResults = emptyList(),
+                telegramSearchState = TelegramSearchState(),
+                errorMessage = null,
+                engineOutdatedPrompt = null
+            )
+        }
+        DownloadEngine.analyzeUrl(normalizedUrl)
+            .onSuccess { preview ->
+                if (!_uiState.value.query.trim().equals(rawQuery, ignoreCase = true)) return@onSuccess
+                val item = SearchResult(
+                    id = "url_${normalizedUrl.hashCode()}",
+                    title = preview.title,
+                    channel = preview.uploader,
+                    durationSeconds = preview.durationSeconds,
+                    thumbnailUrl = preview.thumbnailUrl,
+                    url = normalizedUrl
+                )
+                val ytEntry = UnifiedSearchEntry.YoutubeItem("web_${item.id}", 500, item)
+                _uiState.update {
+                    it.copy(
+                        isSearching = false,
+                        webResults = listOf(item),
+                        rankedResults = listOf(ytEntry),
+                        errorMessage = null
+                    )
+                }
+            }
+            .onFailure { err ->
+                if (!_uiState.value.query.trim().equals(rawQuery, ignoreCase = true)) return@onFailure
+                if (DownloadEngine.isCancelledOrDestroyedError(err)) {
+                    _uiState.update { it.copy(isSearching = false) }
+                    return@onFailure
+                }
+                val fallbackItem = SearchResult(
+                    id = "url_${normalizedUrl.hashCode()}",
+                    title = if (DownloadEngine.isYoutubeUrl(normalizedUrl)) "YouTube Media Link" else "Web Media Link",
+                    channel = normalizedUrl,
+                    durationSeconds = null,
+                    thumbnailUrl = null,
+                    url = normalizedUrl
+                )
+                _uiState.update {
+                    it.copy(
+                        isSearching = false,
+                        webResults = listOf(fallbackItem),
+                        rankedResults = listOf(UnifiedSearchEntry.YoutubeItem("web_${fallbackItem.id}", 500, fallbackItem)),
+                        errorMessage = null
+                    )
+                }
+            }
     }
 
     fun retryTelegramSearch() {
@@ -656,7 +725,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val base = DownloadEngine.scoreYoutubeCandidate(query, yt)
             merged += UnifiedSearchEntry.YoutubeItem("web_${yt.id}", base, yt)
         }
-        return merged.sortedByDescending { it.score }
+        return merged.distinctBy { it.key }.sortedByDescending { it.score }
     }
 
     // --- Artist Discography & Nested Album/Single Batch Queue ---
@@ -2383,7 +2452,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun isUrl(text: String): Boolean =
-        text.startsWith("http://", true) || text.startsWith("https://", true)
+        DownloadEngine.extractWebMediaUrl(text) != null
 
     private fun extractTelegramHandleFromInput(raw: String): String? {
         val trimmed = raw.trim()

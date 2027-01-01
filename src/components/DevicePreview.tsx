@@ -362,15 +362,27 @@ export function DevicePreview() {
     return h;
   };
 
+  const extractWebMediaUrl = (raw: string): string | null => {
+    const t = raw.trim();
+    if (!t) return null;
+    const full = t.match(/https?:\/\/[^\s<>'"]+/i);
+    if (full) return full[0].replace(/[.,)\];]+$/, '');
+    const shortMatch = t.match(
+      /(?:^|\s)((?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be|open\.spotify\.com|soundcloud\.com|instagram\.com|tiktok\.com)\/[^\s<>'"]+)/i
+    );
+    return shortMatch ? `https://${shortMatch[1].replace(/[.,)\];]+$/, '')}` : null;
+  };
+
   // Simulated real-time Telegram channel search status (supports t.me/ channel links!)
   useEffect(() => {
     const trimmed = query.trim();
     const tgHandle = extractTelegramHandle(trimmed);
+    const webUrl = extractWebMediaUrl(trimmed);
     setSelectedTgIds([]);
     setSelectedYtIds([]);
     setSelectedSearchCatalogIds([]);
     setOpenSearchMenuKey(null);
-    if (!trimmed || (/^https?:\/\//i.test(trimmed) && !tgHandle)) {
+    if (!trimmed || (webUrl && !tgHandle)) {
       setIsSearching(false);
       setTgSearchError(null);
       setPublicChannelsScanned(0);
@@ -652,10 +664,13 @@ export function DevicePreview() {
     return query.trim();
   }, [query]);
 
-  const isNonTelegramUrl = useMemo(() => {
+  const detectedWebUrl = useMemo(() => {
     const trimmed = query.trim();
-    return /^https?:\/\//i.test(trimmed) && !extractTelegramHandle(trimmed);
+    if (extractTelegramHandle(trimmed)) return null;
+    return extractWebMediaUrl(trimmed);
   }, [query]);
+
+  const isNonTelegramUrl = Boolean(detectedWebUrl);
 
   const savedMatches = useMemo(() => {
     const q = effectiveSearchKeyword.toLowerCase();
@@ -685,10 +700,14 @@ export function DevicePreview() {
   const tgHasMore = tgVisibleCount < tgAllMatches.length;
 
   const webMatches = useMemo(() => {
+    if (detectedWebUrl) {
+      const list = buildYoutubeSearchResults(detectedWebUrl);
+      return [{ ...list[0], id: `url_${detectedWebUrl.length}_${detectedWebUrl.slice(-8)}`, url: detectedWebUrl }];
+    }
     const q = effectiveSearchKeyword;
-    if (!q || isNonTelegramUrl) return [];
+    if (!q) return [];
     return buildYoutubeSearchResults(q);
-  }, [effectiveSearchKeyword, isNonTelegramUrl]);
+  }, [detectedWebUrl, effectiveSearchKeyword]);
 
   const catalogMatches = useMemo(() => {
     const q = effectiveSearchKeyword;
@@ -706,7 +725,7 @@ export function DevicePreview() {
 
   const rankedEntries = useMemo<RankedEntry[]>(() => {
     const q = effectiveSearchKeyword.toLowerCase();
-    if (!q || isNonTelegramUrl) return [];
+    if (!q) return [];
     const tokens = q.split(/\s+/).filter(Boolean);
     const scoreText = (title: string, extra = '', boost = 0) => {
       const t = title.toLowerCase();
@@ -1266,9 +1285,10 @@ export function DevicePreview() {
       setSearchFilter('ALL');
       return;
     }
-    if (/^https?:\/\//i.test(trimmed)) {
-      const list = buildYoutubeSearchResults(trimmed);
-      openPreview({ ...list[0], url: trimmed });
+    const webUrl = extractWebMediaUrl(trimmed);
+    if (webUrl) {
+      const list = buildYoutubeSearchResults(webUrl);
+      openPreview({ ...list[0], url: webUrl });
     }
   };
 

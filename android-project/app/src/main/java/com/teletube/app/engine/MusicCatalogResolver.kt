@@ -54,12 +54,10 @@ object MusicCatalogResolver {
         val deezerDef = async { runCatching { searchDeezer(trimmed) }.getOrNull() }
         val itunesDef = async { runCatching { searchItunes(trimmed) }.getOrNull() }
         val jamendoDef = async { runCatching { searchJamendo(trimmed) }.getOrNull() }
-        val archiveDef = async { runCatching { searchArchiveOrg(trimmed) }.getOrNull() }
 
         val deezer = deezerDef.await()
         val itunes = itunesDef.await()
         val jamendo = jamendoDef.await()
-        val archive = archiveDef.await()
 
         val artists = (
             deezer?.artists.orEmpty() +
@@ -70,15 +68,13 @@ object MusicCatalogResolver {
         val rawTracks = (
             deezer?.tracks.orEmpty() +
                 itunes?.tracks.orEmpty() +
-                jamendo?.tracks.orEmpty() +
-                archive?.tracks.orEmpty()
+                jamendo?.tracks.orEmpty()
             ).distinctBy { "${it.artist.lowercase()}:${it.title.lowercase()}" }
 
         val rawAlbums = (
             deezer?.albums.orEmpty() +
                 itunes?.albums.orEmpty() +
-                jamendo?.albums.orEmpty() +
-                archive?.albums.orEmpty()
+                jamendo?.albums.orEmpty()
             ).toMutableList()
 
         // Ensure artists matched by tracks also expose synthesized albums if catalog album lists missed them
@@ -112,7 +108,7 @@ object MusicCatalogResolver {
             artists = finalArtists,
             albums = dedupeAndSortReleases(rawAlbums),
             tracks = rawTracks,
-            sourceLabel = "Deezer · iTunes · Jamendo · Archive.org"
+            sourceLabel = "Deezer · iTunes · Jamendo"
         )
 
         if (searchCache.size > 40) searchCache.clear()
@@ -155,12 +151,9 @@ object MusicCatalogResolver {
                     val jamendoDef = async {
                         runCatching { searchJamendo(artist.name).albums }.getOrDefault(emptyList())
                     }
-                    val archiveDef = async {
-                        runCatching { searchArchiveOrg(artist.name).albums }.getOrDefault(emptyList())
-                    }
 
                     val combined = dedupeAndSortReleases(
-                        deezerDef.await() + itunesDef.await() + jamendoDef.await() + archiveDef.await()
+                        deezerDef.await() + itunesDef.await() + jamendoDef.await()
                     )
 
                     if (combined.isNotEmpty()) {

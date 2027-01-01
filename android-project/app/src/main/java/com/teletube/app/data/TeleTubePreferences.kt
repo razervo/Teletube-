@@ -426,10 +426,10 @@ class TeleTubePreferences(context: Context) {
         val current = getTelegramIndex()
         val remoteByMsgId = remoteRecords.associateBy { it.messageId }
         val keptOtherChats = current.filterNot {
-            it.chatId == chatId && (it.accountId.isBlank() || it.accountId == accountId)
+            it.chatId == chatId && (it.accountId.isNullOrBlank() || it.accountId == accountId)
         }
         val existingForChat = current.filter {
-            it.chatId == chatId && (it.accountId.isBlank() || it.accountId == accountId)
+            it.chatId == chatId && (it.accountId.isNullOrBlank() || it.accountId == accountId)
         }
         val existingByMsgId = existingForChat.associateBy { it.messageId }
         val existingByName = existingForChat.associateBy { it.fileName.lowercase() }

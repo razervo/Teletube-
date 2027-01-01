@@ -581,7 +581,7 @@ fun ConverterScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = PaddingValues(bottom = 14.dp)
                         ) {
-                            items(uiState.catalogResult.artists.take(8), key = { "ca_${it.id}" }) { artist ->
+                            items(uiState.catalogResult.artists.take(8), key = { "ca_${it.source.name}_${it.id}" }) { artist ->
                                 CatalogArtistCard(
                                     artist = artist,
                                     onClick = { onOpenArtistDiscography(artist) }
@@ -614,7 +614,7 @@ fun ConverterScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = PaddingValues(bottom = 14.dp)
                         ) {
-                            items(uiState.catalogResult.albums.take(10), key = { "calb_${it.id}" }) { release ->
+                            items(uiState.catalogResult.albums.take(10), key = { "calb_${it.source.name}_${it.id}" }) { release ->
                                 CatalogAlbumCard(
                                     release = release,
                                     onClick = { onOpenAlbumDiscography(release) }

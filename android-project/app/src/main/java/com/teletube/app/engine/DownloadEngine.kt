@@ -49,7 +49,9 @@ object DownloadEngine {
 
     private data class CacheEntry<T>(val value: T, val expiresAtMs: Long)
 
-    private const val ACTIVE_SEARCH_PROCESS_ID = "teletube_active_search"
+    private val searchProcessSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var activeSearchProcessId: String? = null
     private const val SEARCH_CACHE_TTL_MS = 5 * 60 * 1000L
     private const val STREAM_CACHE_TTL_MS = 10 * 60 * 1000L
 
@@ -154,6 +156,14 @@ object DownloadEngine {
             msg.contains("interrupted") ||
             msg.contains("sigkill") ||
             msg.contains("exit code 137")
+    }
+
+    fun isProcessIdConflictError(t: Throwable?): Boolean {
+        val msg = generateSequence(t) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase()
+        return msg.contains("process id") && msg.contains("already exist")
     }
 
     fun isNotInitializedError(t: Throwable?): Boolean {
@@ -352,9 +362,35 @@ object DownloadEngine {
         }
     }
 
+    fun extractWebMediaUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+
+        Regex("https?://[^\\s<>\"']+", RegexOption.IGNORE_CASE).find(trimmed)?.value?.let { found ->
+            return found.trimEnd('.', ',', ')', ']', ';')
+        }
+
+        val schemeLess = Regex(
+            "(?:^|\\s)((?:www\\.|m\\.|music\\.)?(?:youtube\\.com|youtu\\.be|open\\.spotify\\.com|soundcloud\\.com|instagram\\.com|tiktok\\.com)/[^\\s<>\"']+)",
+            RegexOption.IGNORE_CASE
+        ).find(trimmed)?.groupValues?.getOrNull(1)?.trimEnd('.', ',', ')', ']', ';')
+
+        return schemeLess?.let { "https://$it" }
+    }
+
+    fun isYoutubeUrl(raw: String): Boolean {
+        val url = extractWebMediaUrl(raw) ?: return false
+        return url.contains("youtube.com", ignoreCase = true) ||
+            url.contains("youtu.be/", ignoreCase = true)
+    }
+
     fun cancelActiveSearch() {
-        runCatching {
-            YoutubeDL.getInstance().destroyProcessById(ACTIVE_SEARCH_PROCESS_ID)
+        val prevId = activeSearchProcessId
+        activeSearchProcessId = null
+        if (!prevId.isNullOrBlank()) {
+            runCatching {
+                YoutubeDL.getInstance().destroyProcessById(prevId)
+            }
         }
     }
 
@@ -613,13 +649,17 @@ object DownloadEngine {
     private fun searchYoutubeHttpFast(query: String, limit: Int): List<SearchResult> {
         return runCatching {
             val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-            val url = "https://www.youtube.com/results?search_query=$encoded&sp=EgIQAQ%253D%253D"
+            val url = "https://www.youtube.com/results?search_query=$encoded&sp=EgIQAQ%3D%3D&hl=en&gl=US"
             val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
-                connectTimeout = 7_000
-                readTimeout = 8_000
+                connectTimeout = 7_500
+                readTimeout = 8_500
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+                )
                 setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                setRequestProperty("Cookie", "SOCS=CAI; PREF=hl=en&gl=US")
             }
             val html = try {
                 if (conn.responseCode !in 200..299) return emptyList()
@@ -627,9 +667,10 @@ object DownloadEngine {
             } finally {
                 conn.disconnect()
             }
-            val marker = "ytInitialData = "
-            val start = html.indexOf(marker).takeIf { it >= 0 }
+            val start = html.indexOf("var ytInitialData = ").takeIf { it >= 0 }
+                ?: html.indexOf("ytInitialData = ").takeIf { it >= 0 }
                 ?: html.indexOf("ytInitialData=").takeIf { it >= 0 }
+                ?: html.indexOf("window[\"ytInitialData\"]").takeIf { it >= 0 }
                 ?: return emptyList()
             val jsonOffset = html.indexOf('{', start)
             if (jsonOffset < 0) return emptyList()
@@ -675,6 +716,7 @@ object DownloadEngine {
             is JSONObject -> {
                 val vr = node.optJSONObject("videoRenderer")
                     ?: node.optJSONObject("videoWithContextRenderer")
+                    ?: node.optJSONObject("compactVideoRenderer")
                 if (vr != null) {
                     val id = vr.optString("videoId")
                     if (id.length >= 6) {
@@ -766,11 +808,27 @@ object DownloadEngine {
                     addOption("--no-check-certificates")
                     addOption("--socket-timeout", "8")
                 }
-                val response = executeWithInitRetry {
-                    if (applySmartRanking) {
-                        YoutubeDL.getInstance().execute(request, ACTIVE_SEARCH_PROCESS_ID)
+                val procId = "teletube_search_${searchProcessSeq.incrementAndGet()}"
+                if (applySmartRanking) {
+                    activeSearchProcessId = procId
+                }
+                val response = try {
+                    executeWithInitRetry {
+                        YoutubeDL.getInstance().execute(request, procId)
+                    }
+                } catch (err: Throwable) {
+                    if (isProcessIdConflictError(err)) {
+                        val retryId = "teletube_search_${searchProcessSeq.incrementAndGet()}"
+                        if (applySmartRanking) activeSearchProcessId = retryId
+                        executeWithInitRetry {
+                            YoutubeDL.getInstance().execute(request, retryId)
+                        }
                     } else {
-                        YoutubeDL.getInstance().execute(request)
+                        throw err
+                    }
+                } finally {
+                    if (activeSearchProcessId == procId) {
+                        activeSearchProcessId = null
                     }
                 }
                 val raw = response.out.trim()
