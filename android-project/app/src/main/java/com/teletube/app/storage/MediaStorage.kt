@@ -38,6 +38,19 @@ object MediaStorage {
         val localFile: File?
     )
 
+    data class ScannedTreeMedia(
+        val uri: Uri,
+        val name: String,
+        val mimeType: String,
+        val sizeBytes: Long,
+        val relativeSubpath: String
+    )
+
+    data class ScannedTreeFolderResult(
+        val rootFolderName: String,
+        val files: List<ScannedTreeMedia>
+    )
+
     fun createStagingDir(context: Context): File {
         val root = File(context.cacheDir, "MediaStaging").apply { mkdirs() }
         return File(root, "job_${System.currentTimeMillis()}_${(1000..9999).random()}").apply {
@@ -636,14 +649,103 @@ object MediaStorage {
         return realDeleted
     }
 
-    fun openFile(context: Context, uriString: String?, mimeType: String?, filePath: String? = null): Boolean {
-        val uri = when {
-            !uriString.isNullOrBlank() -> Uri.parse(uriString)
-            !filePath.isNullOrBlank() && File(filePath).exists() -> contentUriFor(context, File(filePath))
-            else -> return false
+    fun scanDocumentTreeMedia(
+        context: Context,
+        treeUri: Uri,
+        maxDepth: Int = 3,
+        maxFiles: Int = 300
+    ): ScannedTreeFolderResult {
+        val resolver = context.contentResolver
+        val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+            ?: return ScannedTreeFolderResult("Imported Folder", emptyList())
+
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+        val rawRootName = runCatching {
+            resolver.query(rootUri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+        val rootFolderName = sanitizeFolderName(
+            rawRootName?.takeIf { it.isNotBlank() }
+                ?: treeDocId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Imported Folder" }
+        )
+
+        val collected = mutableListOf<ScannedTreeMedia>()
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+
+        fun walk(parentDocId: String, currentSubpath: String, depth: Int) {
+            if (depth > maxDepth || collected.size >= maxFiles) return
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            runCatching {
+                resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    while (cursor.moveToNext() && collected.size < maxFiles) {
+                        val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
+                        val name = (if (nameIdx >= 0) cursor.getString(nameIdx) else null).orEmpty()
+                        if (name.isBlank() || name.startsWith(".")) continue
+                        val mime = (if (mimeIdx >= 0) cursor.getString(mimeIdx) else null).orEmpty()
+                        val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            val nextSub = if (currentSubpath.isBlank()) {
+                                sanitizeFolderName(name)
+                            } else {
+                                "$currentSubpath/${sanitizeFolderName(name)}"
+                            }
+                            walk(docId, nextSub, depth + 1)
+                        } else {
+                            val ext = name.substringAfterLast('.', "").lowercase()
+                            val isSupported = ext in SUPPORTED_EXTENSIONS ||
+                                ext == "aac" || ext == "mov" ||
+                                mime.startsWith("audio/") || mime.startsWith("video/")
+                            if (!isSupported) continue
+                            val itemUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            val resolvedMime = mime.takeIf { it.isNotBlank() } ?: mimeTypeFor(ext)
+                            collected += ScannedTreeMedia(
+                                uri = itemUri,
+                                name = name,
+                                mimeType = resolvedMime,
+                                sizeBytes = size,
+                                relativeSubpath = currentSubpath
+                            )
+                        }
+                    }
+                }
+            }
         }
+
+        walk(treeDocId, "", 0)
+        return ScannedTreeFolderResult(rootFolderName = rootFolderName, files = collected)
+    }
+
+    fun openFile(context: Context, uriString: String?, mimeType: String?, filePath: String? = null): Boolean {
+        val rawUri = when {
+            !uriString.isNullOrBlank() -> runCatching { Uri.parse(uriString) }.getOrNull()
+            !filePath.isNullOrBlank() && File(filePath).exists() -> contentUriFor(context, File(filePath))
+            else -> null
+        } ?: return false
+
+        val safeUri = if (rawUri.scheme == "file") {
+            val f = rawUri.path?.let { File(it) }?.takeIf { it.exists() } ?: return false
+            contentUriFor(context, f)
+        } else {
+            rawUri
+        }
+
+        val resolvedMime = mimeType?.takeIf { it.isNotBlank() }
+            ?: runCatching { context.contentResolver.getType(safeUri) }.getOrNull()
+            ?: "*/*"
+
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType ?: "*/*")
+            setDataAndType(safeUri, resolvedMime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {
@@ -652,19 +754,36 @@ object MediaStorage {
         }.getOrDefault(false)
     }
 
-    fun openDownloadsFolder(context: Context): Boolean {
-        // 1. Primary: system Downloads viewer (most reliable on Android 11-15)
+    fun openFolder(context: Context, subfolderPath: String? = null): Boolean {
+        val cleanSub = subfolderPath?.takeIf { it.isNotBlank() }?.let { sanitizeRelativeSubpath(it) }?.takeIf { it.isNotBlank() }
+        val docPath = if (cleanSub != null) {
+            "primary:Download/$PUBLIC_FOLDER_NAME/$cleanSub"
+        } else {
+            "primary:Download/$PUBLIC_FOLDER_NAME"
+        }
+        val initialUri = DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            docPath
+        )
+
+        // 1. Try opening the exact directory directly in Android's DocumentsUI / system file manager
+        val viewDirIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(initialUri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(viewDirIntent) }.isSuccess) {
+            return true
+        }
+
+        // 2. Fallback: system Downloads viewer (reliable on Android 11-15 OEM ROMs)
         val downloadsIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         if (runCatching { context.startActivity(downloadsIntent) }.isSuccess) {
             return true
         }
-        // 2. Fallback: SAF picker hinted to primary:Download
-        val initialUri = DocumentsContract.buildDocumentUri(
-            "com.android.externalstorage.documents",
-            "primary:Download"
-        )
+
+        // 3. Final fallback: SAF document browser hinted at the target folder
         val safIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -676,6 +795,8 @@ object MediaStorage {
             true
         }.getOrDefault(false)
     }
+
+    fun openDownloadsFolder(context: Context): Boolean = openFolder(context, null)
 
     fun copyStoragePath(context: Context, path: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
@@ -705,6 +826,27 @@ object MediaStorage {
             title = item.name,
             filePath = item.file?.absolutePath
         )
+    }
+
+    fun shareItems(context: Context, items: List<LibraryEntry.MediaFile>): Int {
+        val uris = ArrayList<Uri>()
+        items.forEach { item ->
+            val u = item.contentUri ?: item.file?.takeIf { it.exists() }?.let { contentUriFor(context, it) }
+            if (u != null) uris += u
+        }
+        if (uris.isEmpty()) return 0
+        if (uris.size == 1) {
+            shareItem(context, items.first { (it.contentUri ?: it.file) != null })
+            return 1
+        }
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Share ${uris.size} files").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(chooser) }
+        return uris.size
     }
 
     private fun contentUriFor(context: Context, file: File): Uri =

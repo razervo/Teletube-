@@ -23,6 +23,7 @@ import {
   GripVertical,
   HardDrive,
   Headphones,
+  Info,
   Library,
   ListMusic,
   Loader2,
@@ -240,7 +241,18 @@ export function DevicePreview() {
   const [createName, setCreateName] = useState('');
   const [showLibraryAddMenu, setShowLibraryAddMenu] = useState(false);
   const [externalCloudSynced, setExternalCloudSynced] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [folderMenuId, setFolderMenuId] = useState<string | null>(null);
+  const [renameFolderTarget, setRenameFolderTarget] = useState<MediaFolder | null>(null);
+  const [renameFolderText, setRenameFolderText] = useState('');
+  const [fileDetailsItem, setFileDetailsItem] = useState<LibraryFileItem | null>(null);
+  const [bulkMoveIds, setBulkMoveIds] = useState<string[] | null>(null);
+  const [bulkPlaylistIds, setBulkPlaylistIds] = useState<string[] | null>(null);
+  const [bulkDeleteIds, setBulkDeleteIds] = useState<string[] | null>(null);
+  const [openFolderModal, setOpenFolderModal] = useState<{ name: string; path: string; itemCount: number } | null>(null);
   const addFileInputRef = useRef<HTMLInputElement | null>(null);
+  const addFolderInputRef = useRef<HTMLInputElement | null>(null);
   const uploadCloudInputRef = useRef<HTMLInputElement | null>(null);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
 
@@ -1093,6 +1105,106 @@ export function DevicePreview() {
     } else {
       showToast(`Added ${file.name} to Library`);
     }
+  };
+
+  const handleLocalFolderPicked = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const supportedExts = new Set(['mp3', 'm4a', 'flac', 'opus', 'ogg', 'wav', 'mp4', 'mkv', 'webm']);
+    const filesArr = Array.from(fileList).filter((f) => {
+      const ext = f.name.split('.').pop()?.toLowerCase() || '';
+      return supportedExts.has(ext) || f.type.startsWith('audio/') || f.type.startsWith('video/');
+    });
+    if (filesArr.length === 0) {
+      showToast('No supported audio or video files found in that folder');
+      return;
+    }
+
+    const updatedFolders = [...folders];
+    const ensureFolder = (name: string, parentId: string | null): string => {
+      const clean = sanitizeFolderName(name);
+      const existing = updatedFolders.find(
+        (f) => f.parentId === parentId && f.name.toLowerCase() === clean.toLowerCase()
+      );
+      if (existing) return existing.id;
+      const id = `fld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      updatedFolders.push({
+        id,
+        name: clean,
+        parentId,
+        sortMode: 'MANUAL',
+        manualOrder: [],
+      });
+      return id;
+    };
+
+    let rootLabel = 'Imported Folder';
+    const importedItems: LibraryFileItem[] = [];
+    filesArr.forEach((f, idx) => {
+      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+      const parts = rel.split('/').filter(Boolean);
+      const dirParts = parts.length > 1 ? parts.slice(0, -1) : ['Imported Folder'];
+      if (idx === 0) rootLabel = sanitizeFolderName(dirParts[0] || 'Imported Folder');
+
+      let targetFolderId = currentFolderId;
+      dirParts.forEach((seg) => {
+        targetFolderId = ensureFolder(seg, targetFolderId);
+      });
+
+      const rawExt = f.name.split('.').pop()?.toLowerCase() || 'mp3';
+      const ext: LibraryFileItem['extension'] =
+        rawExt === 'mp4' || rawExt === 'm4a' || rawExt === 'flac' || rawExt === 'opus'
+          ? rawExt
+          : 'mp3';
+
+      importedItems.push({
+        id: `local_${Date.now()}_${idx}`,
+        name: f.name,
+        extension: ext,
+        sizeBytes: f.size || 3_800_000,
+        durationSeconds: 205,
+        thumbnail: INITIAL_ITEMS[0]?.thumbnail,
+        folderId: targetFolderId,
+        albumName: dirParts[dirParts.length - 1],
+        inSavedMessages: false,
+        isCloudOnly: false,
+        displayPath: `Downloads/TeleTube/${rel}`,
+        addedAt: Date.now() + idx,
+      });
+    });
+
+    setFolders(updatedFolders);
+    setItems((prev) => [...importedItems, ...prev]);
+    showToast(`Imported ${importedItems.length} file${importedItems.length === 1 ? '' : 's'} into "${rootLabel}"`);
+  };
+
+  const toggleSelectItem = (itemId: string) => {
+    setSelectionMode(true);
+    setSelectedItemIds((prev) =>
+      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
+    );
+  };
+
+  const openLibraryFolderDialog = (folderId: string | null) => {
+    const f = folderId ? folders.find((x) => x.id === folderId) : null;
+    const pathTrail = (() => {
+      const chain: string[] = [];
+      let cur = folderId;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        const found = folders.find((x) => x.id === cur);
+        if (!found) break;
+        chain.unshift(found.name);
+        cur = found.parentId;
+      }
+      return chain.length ? `Downloads/TeleTube/${chain.join('/')}` : 'Downloads/TeleTube';
+    })();
+    const count = items.filter((i) => i.folderId === folderId).length;
+    setOpenFolderModal({
+      name: f?.name || 'Downloads Root',
+      path: pathTrail,
+      itemCount: count,
+    });
   };
 
   const renderSourceDotBadge = (item: LibraryFileItem) => {
@@ -3044,9 +3156,34 @@ export function DevicePreview() {
                         e.target.value = '';
                       }}
                     />
+                    <input
+                      ref={addFolderInputRef}
+                      type="file"
+                      {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        handleLocalFolderPicked(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
                     <div className="flex items-center justify-between">
                       <h1 className="font-display text-2xl font-bold tracking-[-0.03em]">Library</h1>
                       <div className="relative flex items-center gap-0.5">
+                        {libraryMode === 'FOLDERS' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectionMode((cur) => !cur);
+                              setSelectedItemIds([]);
+                            }}
+                            className={`rounded-lg p-1.5 cursor-pointer ${selectionMode ? accentText : mutedText}`}
+                            aria-label="Multi-select files"
+                            title="Multi-select files"
+                          >
+                            <CheckSquare className="h-4 w-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => triggerCloudSync(false)}
@@ -3080,6 +3217,18 @@ export function DevicePreview() {
                               }`}
                             >
                               <FileAudio className="h-3.5 w-3.5" /> Add File
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowLibraryAddMenu(false);
+                                addFolderInputRef.current?.click();
+                              }}
+                              className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left cursor-pointer ${
+                                isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                              }`}
+                            >
+                              <FolderOpen className="h-3.5 w-3.5" /> Add Local Folder…
                             </button>
                             <button
                               type="button"
@@ -3206,10 +3355,10 @@ export function DevicePreview() {
                     </div>
 
                     {libraryMode === 'FOLDERS' ? (
-                      <div className="mt-2.5">
-                        {/* Breadcrumbs + Sort selector */}
-                        <div className="mb-2 flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1 text-[11px] truncate">
+                      <div className="mt-2.5 pb-14">
+                        {/* Breadcrumbs + Open Folder + Select All + Sort selector */}
+                        <div className="mb-2 flex items-center justify-between gap-1.5">
+                          <div className="flex min-w-0 flex-1 items-center gap-1 text-[11px] truncate">
                             <button
                               type="button"
                               onClick={() => setCurrentFolderId(null)}
@@ -3232,6 +3381,28 @@ export function DevicePreview() {
                               </React.Fragment>
                             ))}
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => openLibraryFolderDialog(currentFolderId)}
+                            className={`rounded-lg p-1 cursor-pointer ${mutedText}`}
+                            title="Open Folder"
+                            aria-label="Open Folder"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                          </button>
+                          {selectionMode && currentFolderItems.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const visibleIds = currentFolderItems.map((i) => i.id);
+                                const allSel = visibleIds.every((id) => selectedItemIds.includes(id));
+                                setSelectedItemIds(allSel ? [] : visibleIds);
+                              }}
+                              className={`px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer ${accentText}`}
+                            >
+                              {currentFolderItems.every((i) => selectedItemIds.includes(i.id)) ? 'Clear' : 'All'}
+                            </button>
+                          )}
                           <select
                             value={activeSortMode}
                             onChange={(e) => {
@@ -3255,56 +3426,157 @@ export function DevicePreview() {
                         </div>
 
                         <div className={`divide-y ${dividerCol}`}>
-                          {childFolders.map((folder) => (
-                            <div
-                              key={folder.id}
-                              className="flex items-center gap-3 py-2.5"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => setCurrentFolderId(folder.id)}
-                                className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                          {childFolders.map((folder) => {
+                            const folderItems = items.filter((i) => i.folderId === folder.id);
+                            const folderBytes = folderItems.reduce((acc, i) => acc + (i.sizeBytes || 0), 0);
+                            return (
+                              <div
+                                key={folder.id}
+                                className="relative flex items-center gap-3 py-2.5"
                               >
-                                <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${surfaceSubtle}`}>
-                                  <Folder className="h-5 w-5" />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <p className="truncate text-[13px] font-medium">{folder.name}</p>
-                                  <p className={`text-[10px] ${mutedText}`}>
-                                    {items.filter((i) => i.folderId === folder.id).length} items
-                                  </p>
-                                </div>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setFolders((prev) => prev.filter((f) => f.id !== folder.id))
-                                }
-                                className={`p-1.5 ${mutedText} cursor-pointer`}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ))}
+                                <button
+                                  type="button"
+                                  onClick={() => setCurrentFolderId(folder.id)}
+                                  className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                                >
+                                  <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${surfaceSubtle}`}>
+                                    <Folder className="h-5 w-5" />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-[13px] font-medium">{folder.name}</p>
+                                    <p className={`text-[10px] tabular-nums ${mutedText}`}>
+                                      {folderItems.length} item{folderItems.length === 1 ? '' : 's'}
+                                      {folderBytes > 0 ? ` · ${formatFileSize(folderBytes)}` : ''}
+                                    </p>
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFolderMenuId((cur) => (cur === folder.id ? null : folder.id))
+                                  }
+                                  className={`p-1.5 ${mutedText} cursor-pointer`}
+                                  aria-label="Folder options"
+                                >
+                                  <MoreVertical className="h-4 w-4" />
+                                </button>
+                                {folderMenuId === folder.id && (
+                                  <div
+                                    className={`absolute right-0 top-11 z-30 w-44 rounded-2xl border ${borderCol} ${surface} p-1.5 shadow-2xl text-xs`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFolderMenuId(null);
+                                        openLibraryFolderDialog(folder.id);
+                                      }}
+                                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                        isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                      }`}
+                                    >
+                                      <FolderOpen className="h-3.5 w-3.5" /> Open Folder
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFolderMenuId(null);
+                                        setItems((prev) =>
+                                          prev.map((x) =>
+                                            x.folderId === folder.id
+                                              ? {
+                                                  ...x,
+                                                  inSavedMessages: true,
+                                                  cloudChannelTitle: 'TeleTube Cloud',
+                                                }
+                                              : x
+                                          )
+                                        );
+                                        showToast(`Synced "${folder.name}" to TeleTube Cloud`);
+                                      }}
+                                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                        isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                      }`}
+                                    >
+                                      <CloudUpload className="h-3.5 w-3.5 text-[#2AABEE]" /> Sync Folder
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFolderMenuId(null);
+                                        setRenameFolderTarget(folder);
+                                        setRenameFolderText(folder.name);
+                                      }}
+                                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                        isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                      }`}
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" /> Rename Folder…
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFolderMenuId(null);
+                                        setFolders((prev) => prev.filter((f) => f.id !== folder.id));
+                                        showToast(`Removed "${folder.name}"`);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-rose-500 cursor-pointer hover:bg-rose-500/10"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" /> Delete Folder
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
 
-                          {currentFolderItems.map((item, idx) => (
+                          {currentFolderItems.map((item, idx) => {
+                            const isSelected = selectedItemIds.includes(item.id);
+                            return (
                             <div
                               key={item.id}
-                              draggable
+                              draggable={!selectionMode}
                               onDragStart={() => setDragIdx(idx)}
                               onDragOver={(e) => e.preventDefault()}
                               onDrop={() => {
                                 if (dragIdx !== null) reorderFolderList(dragIdx, idx);
                                 setDragIdx(null);
                               }}
-                              className={`relative flex items-center gap-2 py-2.5 ${
-                                dragIdx === idx ? surfaceSubtle : ''
+                              className={`relative flex items-center gap-2 rounded-xl py-2.5 px-1 ${
+                                isSelected
+                                  ? isDark
+                                    ? 'bg-[#2AABEE]/14'
+                                    : 'bg-[#2AABEE]/10'
+                                  : dragIdx === idx
+                                  ? surfaceSubtle
+                                  : ''
                               }`}
                             >
-                              <GripVertical className={`h-4 w-4 shrink-0 cursor-grab ${mutedText}`} />
+                              {selectionMode ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleSelectItem(item.id)}
+                                  className={`p-0.5 cursor-pointer ${isSelected ? accentText : mutedText}`}
+                                >
+                                  {isSelected ? (
+                                    <CheckSquare className="h-4 w-4" />
+                                  ) : (
+                                    <Square className="h-4 w-4" />
+                                  )}
+                                </button>
+                              ) : (
+                                <GripVertical className={`h-4 w-4 shrink-0 cursor-grab ${mutedText}`} />
+                              )}
                               <button
                                 type="button"
-                                onClick={() => playMedia(item, currentFolderItems)}
+                                onClick={() =>
+                                  selectionMode
+                                    ? toggleSelectItem(item.id)
+                                    : playMedia(item, currentFolderItems)
+                                }
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  toggleSelectItem(item.id);
+                                }}
                                 className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                               >
                                 <img
@@ -3339,8 +3611,68 @@ export function DevicePreview() {
 
                               {menuItemId === item.id && (
                                 <div
-                                  className={`absolute right-0 top-11 z-30 w-44 rounded-2xl border ${borderCol} ${surface} p-1.5 shadow-2xl text-xs`}
+                                  className={`absolute right-0 top-11 z-30 w-48 rounded-2xl border ${borderCol} ${surface} p-1.5 shadow-2xl text-xs`}
                                 >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMenuItemId(null);
+                                      if (item.isCloudOnly) {
+                                        playMedia(item, currentFolderItems);
+                                        showToast('Opening Cloud file in TeleTube Player…');
+                                      } else {
+                                        setOpenFileModal({
+                                          id: item.id,
+                                          source: item.inSavedMessages ? 'TELEGRAM_MEDIA' : 'YOUTUBE_LINK',
+                                          title: item.name.replace(/\.[^.]+$/, ''),
+                                          isVideo: item.extension === 'mp4',
+                                          extension: item.extension,
+                                          sizeBytes: item.sizeBytes,
+                                          bytesDownloaded: item.sizeBytes,
+                                          bytesPerSec: 0,
+                                          etaSeconds: 0,
+                                          progress: 100,
+                                          status: 'COMPLETED',
+                                          phase: 'DONE',
+                                          statusLine: 'Ready in Downloads/TeleTube',
+                                          displayPath: item.displayPath || `Downloads/TeleTube/${item.name}`,
+                                          contentUri: `content://media/external/downloads/${item.id}`,
+                                          targetFolderId: item.folderId,
+                                          targetPlaylistId: null,
+                                        });
+                                      }
+                                    }}
+                                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                      isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                    }`}
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" /> Open File
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMenuItemId(null);
+                                      openLibraryFolderDialog(item.folderId);
+                                    }}
+                                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                      isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                    }`}
+                                  >
+                                    <FolderOpen className="h-3.5 w-3.5" /> Open Containing Folder
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMenuItemId(null);
+                                      setFileDetailsItem(item);
+                                    }}
+                                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer ${
+                                      isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                    }`}
+                                  >
+                                    <Info className="h-3.5 w-3.5" /> File Info &amp; Details…
+                                  </button>
+                                  <div className={`my-1 border-t ${dividerCol}`} />
                                   {idx > 0 && (
                                     <button
                                       type="button"
@@ -3474,8 +3806,102 @@ export function DevicePreview() {
                                 </div>
                               )}
                             </div>
-                          ))}
+                          );})}
                         </div>
+
+                        {selectionMode && selectedItemIds.length > 0 && (
+                          <div
+                            className={`mt-3 rounded-2xl border ${borderCol} ${surface} p-2.5 shadow-xl space-y-1.5`}
+                          >
+                            <div className="flex items-center justify-between text-[10.5px]">
+                              <span className="font-semibold tabular-nums">
+                                {selectedItemIds.length} selected ·{' '}
+                                {formatFileSize(
+                                  items
+                                    .filter((x) => selectedItemIds.includes(x.id))
+                                    .reduce((s, x) => s + (x.sizeBytes || 0), 0)
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectionMode(false);
+                                  setSelectedItemIds([]);
+                                }}
+                                className={`font-semibold cursor-pointer ${accentText}`}
+                              >
+                                Done
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-5 gap-1 pt-0.5 text-[10px]">
+                              <button
+                                type="button"
+                                onClick={() => setBulkMoveIds(selectedItemIds)}
+                                className={`flex flex-col items-center gap-1 rounded-xl py-1.5 cursor-pointer ${
+                                  isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                }`}
+                              >
+                                <Folder className="h-3.5 w-3.5" />
+                                <span>Move</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setBulkPlaylistIds(selectedItemIds)}
+                                className={`flex flex-col items-center gap-1 rounded-xl py-1.5 cursor-pointer ${
+                                  isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                }`}
+                              >
+                                <ListMusic className="h-3.5 w-3.5" />
+                                <span>Playlist</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setItems((prev) =>
+                                    prev.map((x) =>
+                                      selectedItemIds.includes(x.id)
+                                        ? {
+                                            ...x,
+                                            inSavedMessages: true,
+                                            cloudChannelTitle: 'TeleTube Cloud',
+                                          }
+                                        : x
+                                    )
+                                  );
+                                  showToast(`Queued ${selectedItemIds.length} files for TeleTube Cloud`);
+                                  setSelectionMode(false);
+                                  setSelectedItemIds([]);
+                                }}
+                                className={`flex flex-col items-center gap-1 rounded-xl py-1.5 text-[#2AABEE] cursor-pointer ${
+                                  isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                }`}
+                              >
+                                <CloudUpload className="h-3.5 w-3.5" />
+                                <span>Cloud</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  showToast(`Sharing ${selectedItemIds.length} selected files`);
+                                }}
+                                className={`flex flex-col items-center gap-1 rounded-xl py-1.5 cursor-pointer ${
+                                  isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                                }`}
+                              >
+                                <Share2 className="h-3.5 w-3.5" />
+                                <span>Share</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setBulkDeleteIds(selectedItemIds)}
+                                className="flex flex-col items-center gap-1 rounded-xl py-1.5 text-rose-500 cursor-pointer hover:bg-rose-500/10"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>Delete</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ) : libraryMode === 'PLAYLISTS' ? (
                       <div className="mt-3">
@@ -5401,8 +5827,10 @@ export function DevicePreview() {
                       <div className={`rounded-2xl border ${borderCol} ${surface} p-3 space-y-2`}>
                         <div className="flex items-center justify-between">
                           <div>
-                            <p className="text-[11px] font-semibold">Auto-update engines on Wi-Fi</p>
-                            <p className={`text-[9.5px] ${mutedText}`}>Check &amp; repair yt-dlp on launch</p>
+                            <p className="text-[11px] font-semibold">Auto-update extraction engine</p>
+                            <p className={`text-[9.5px] ${mutedText}`}>
+                              Update on launch (any network) &amp; auto-fix errors
+                            </p>
                           </div>
                           <input
                             type="checkbox"
@@ -6490,6 +6918,306 @@ export function DevicePreview() {
                         className={`flex-1 rounded-xl py-2 text-xs font-semibold cursor-pointer ${primaryBtn}`}
                       >
                         Open
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Open Folder Storage Modal */}
+              {openFolderModal && (
+                <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 p-5">
+                  <div className={`w-full rounded-2xl border ${borderCol} ${surface} p-4 shadow-2xl space-y-3`}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-bold">Open Folder</span>
+                      <button
+                        type="button"
+                        onClick={() => setOpenFolderModal(null)}
+                        className="cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className={`rounded-xl ${surfaceSubtle} p-3 text-[11px] space-y-1`}>
+                      <p className="font-semibold">{openFolderModal.name}</p>
+                      <p className={`font-mono break-all text-[10px] ${mutedText}`}>
+                        {openFolderModal.path}
+                      </p>
+                      <p className={`text-[10px] tabular-nums ${accentText}`}>
+                        {openFolderModal.itemCount} item{openFolderModal.itemCount === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          copyText(openFolderModal.path);
+                          setOpenFolderModal(null);
+                        }}
+                        className={`flex-1 rounded-xl border ${borderCol} py-2 text-xs font-semibold cursor-pointer`}
+                      >
+                        Copy Path
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenFolderModal(null);
+                          showToast('Opened folder in system Files app');
+                        }}
+                        className={`flex-1 rounded-xl py-2 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                      >
+                        Open Files
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* File Info & Details Modal */}
+              {fileDetailsItem && (
+                <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/55">
+                  <div className={`rounded-t-3xl border-t ${borderCol} ${surface} p-4 pb-7 space-y-3`}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-bold">File Info &amp; Storage</span>
+                      <button
+                        type="button"
+                        onClick={() => setFileDetailsItem(null)}
+                        className="cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <p className="truncate text-xs font-semibold">{fileDetailsItem.name}</p>
+                    <div className={`space-y-1.5 rounded-xl border ${borderCol} p-3 text-[11px]`}>
+                      <div className="flex justify-between">
+                        <span className={mutedText}>Source</span>
+                        <span className="font-medium">
+                          {!fileDetailsItem.isCloudOnly && fileDetailsItem.inSavedMessages
+                            ? 'Synced (Device + Cloud)'
+                            : fileDetailsItem.isCloudOnly
+                            ? 'Telegram Cloud Only'
+                            : 'Device Storage Only'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className={mutedText}>Format</span>
+                        <span className="font-medium">{fileDetailsItem.extension.toUpperCase()}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className={mutedText}>Size</span>
+                        <span className="font-medium tabular-nums">
+                          {formatFileSize(fileDetailsItem.sizeBytes)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className={mutedText}>Folder</span>
+                        <span className="font-medium">
+                          {folders.find((f) => f.id === fileDetailsItem.folderId)?.name || 'Downloads Root'}
+                        </span>
+                      </div>
+                      <div className="pt-1 border-t border-white/10">
+                        <p className={`text-[10px] ${mutedText}`}>Path</p>
+                        <p className="truncate font-mono text-[10px]">
+                          {fileDetailsItem.displayPath || `Downloads/TeleTube/${fileDetailsItem.name}`}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = fileDetailsItem;
+                          setFileDetailsItem(null);
+                          playMedia(target, items);
+                        }}
+                        className={`flex-1 rounded-xl py-2 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                      >
+                        Open File
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const fId = fileDetailsItem.folderId;
+                          setFileDetailsItem(null);
+                          openLibraryFolderDialog(fId);
+                        }}
+                        className={`flex-1 rounded-xl border ${borderCol} py-2 text-xs font-semibold cursor-pointer`}
+                      >
+                        Open Folder
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Rename Folder Modal */}
+              {renameFolderTarget && (
+                <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 p-5">
+                  <div className={`w-full rounded-2xl border ${borderCol} ${surface} p-4 shadow-2xl space-y-3`}>
+                    <h3 className="text-sm font-bold">Rename Folder</h3>
+                    <input
+                      value={renameFolderText}
+                      onChange={(e) => setRenameFolderText(e.target.value)}
+                      className={`w-full rounded-xl border ${borderCol} ${surfaceSubtle} px-3 py-2 text-xs outline-none`}
+                      placeholder="Folder name"
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRenameFolderTarget(null)}
+                        className={`flex-1 rounded-xl border ${borderCol} py-2 text-xs cursor-pointer`}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clean = renameFolderText.trim();
+                          if (clean) {
+                            setFolders((prev) =>
+                              prev.map((f) =>
+                                f.id === renameFolderTarget.id ? { ...f, name: clean } : f
+                              )
+                            );
+                            showToast(`Folder renamed to "${clean}"`);
+                          }
+                          setRenameFolderTarget(null);
+                        }}
+                        className={`flex-1 rounded-xl py-2 text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                      >
+                        Rename
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Bulk Move to Folder Sheet */}
+              {bulkMoveIds && (
+                <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/55">
+                  <div className={`rounded-t-3xl border-t ${borderCol} ${surface} p-4 pb-7`}>
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-sm font-bold">Move {bulkMoveIds.length} Files</span>
+                      <button type="button" onClick={() => setBulkMoveIds(null)} className="cursor-pointer">
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="max-h-56 space-y-1 overflow-y-auto">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setItems((prev) =>
+                            prev.map((x) => (bulkMoveIds.includes(x.id) ? { ...x, folderId: null } : x))
+                          );
+                          showToast(`Moved ${bulkMoveIds.length} files to Root`);
+                          setBulkMoveIds(null);
+                          setSelectionMode(false);
+                          setSelectedItemIds([]);
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs cursor-pointer"
+                      >
+                        <span>Downloads Root</span>
+                      </button>
+                      {folders.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            setItems((prev) =>
+                              prev.map((x) =>
+                                bulkMoveIds.includes(x.id) ? { ...x, folderId: f.id } : x
+                              )
+                            );
+                            showToast(`Moved ${bulkMoveIds.length} files to ${f.name}`);
+                            setBulkMoveIds(null);
+                            setSelectionMode(false);
+                            setSelectedItemIds([]);
+                          }}
+                          className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs cursor-pointer"
+                        >
+                          <span>{f.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Bulk Add to Playlist Sheet */}
+              {bulkPlaylistIds && (
+                <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/55">
+                  <div className={`rounded-t-3xl border-t ${borderCol} ${surface} p-4 pb-7`}>
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-sm font-bold">Add {bulkPlaylistIds.length} Files to Playlist</span>
+                      <button type="button" onClick={() => setBulkPlaylistIds(null)} className="cursor-pointer">
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="max-h-56 space-y-1 overflow-y-auto">
+                      {playlists.map((pl) => (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => {
+                            setPlaylists((prev) =>
+                              prev.map((p) =>
+                                p.id === pl.id
+                                  ? {
+                                      ...p,
+                                      trackIds: [
+                                        ...p.trackIds,
+                                        ...bulkPlaylistIds.filter((id) => !p.trackIds.includes(id)),
+                                      ],
+                                    }
+                                  : p
+                              )
+                            );
+                            showToast(`Added ${bulkPlaylistIds.length} tracks to ${pl.name}`);
+                            setBulkPlaylistIds(null);
+                            setSelectionMode(false);
+                            setSelectedItemIds([]);
+                          }}
+                          className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs cursor-pointer"
+                        >
+                          <span>
+                            {pl.name} ({pl.trackIds.length})
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Bulk Delete Confirmation Dialog */}
+              {bulkDeleteIds && (
+                <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 p-5">
+                  <div className={`w-full rounded-2xl border ${borderCol} ${surface} p-4 shadow-2xl space-y-3`}>
+                    <h3 className="text-sm font-bold">Delete {bulkDeleteIds.length} Selected Files?</h3>
+                    <p className={`text-[11px] ${mutedText}`}>
+                      Removes selected items from your Library view cleanly.
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setBulkDeleteIds(null)}
+                        className={`flex-1 rounded-xl border ${borderCol} py-2 text-xs cursor-pointer`}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const removedSet = new Set(bulkDeleteIds);
+                          setItems((prev) => prev.filter((x) => !removedSet.has(x.id)));
+                          showToast(`Deleted ${bulkDeleteIds.length} files`);
+                          setBulkDeleteIds(null);
+                          setSelectionMode(false);
+                          setSelectedItemIds([]);
+                        }}
+                        className="flex-1 rounded-xl bg-rose-600 py-2 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        Delete All
                       </button>
                     </div>
                   </div>

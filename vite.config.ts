@@ -4,6 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const rootDir = import.meta.dirname ?? process.cwd();
+
 export default defineConfig(() => {
   return {
     plugins: [
@@ -19,8 +21,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -36,13 +38,14 @@ export default defineConfig(() => {
         },
         load(id: string) {
           if (id !== '\0virtual:android-project-files') return;
-          const baseDir = path.resolve(__dirname, 'android-project');
+          const baseDir = path.resolve(rootDir, 'android-project');
           const files: Record<string, string> = {};
           const walk = (dir: string) => {
             if (!fs.existsSync(dir)) return;
             for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
               const full = path.join(dir, entry.name);
               if (entry.isDirectory()) {
+                if (entry.name === 'build' || entry.name === '.gradle' || entry.name === '.idea') continue;
                 walk(full);
               } else if (entry.isFile()) {
                 const rel = path.relative(baseDir, full).replace(/\\/g, '/');
@@ -63,7 +66,7 @@ export default defineConfig(() => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(rootDir, '.'),
       },
     },
     server: {

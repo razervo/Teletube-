@@ -1,28 +1,39 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Subtle grounded shadow beneath paper airplane -->
+    <!-- Subtle soft studio shadow under centered ruby paper airplane -->
     <path
-        android:pathData="M26.5,56.5 L77.5,35.8 C79.8,34.9 81.8,36.7 81.0,39.2 L72.2,74.8 C71.6,77.2 69.2,78.4 67.1,76.8 L53.4,66.6 L46.2,73.2 C45.0,74.3 43.2,73.8 42.8,72.1 L40.5,60.4 L26.9,57.5 C25.0,57.1 24.9,57.0 26.5,56.5 Z"
-        android:fillColor="#0D4E78"
-        android:fillAlpha="0.30" />
-    <!-- Primary vivid red Telegram paper airplane -->
+        android:pathData="M31.6,55.8 L72.4,39.2 C74.4,38.4 76.2,39.9 75.5,42.0 L68.1,70.2 C67.6,72.2 65.6,73.1 63.9,71.8 L52.8,63.7 L47.1,69.1 C46.2,69.9 44.7,69.5 44.3,68.1 L42.5,58.8 L31.9,56.6 C30.4,56.2 30.3,56.1 31.6,55.8 Z"
+        android:fillColor="#0F4C81"
+        android:fillAlpha="0.16" />
+    <!-- Primary crisp ruby-red origami paper airplane -->
+    <path android:pathData="M31.6,53.8 L72.4,37.2 C74.4,36.4 76.2,37.9 75.5,40.0 L68.1,68.2 C67.6,70.2 65.6,71.1 63.9,69.8 L52.8,61.7 L47.1,67.1 C46.2,67.9 44.7,67.5 44.3,66.1 L42.5,56.8 L31.9,54.6 C30.4,54.2 30.3,54.1 31.6,53.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="33"
+                android:startY="38"
+                android:endX="74"
+                android:endY="70">
+                <item android:offset="0" android:color="#FF3554" />
+                <item android:offset="1" android:color="#D90429" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crisp inner origami fold channel -->
     <path
-        android:pathData="M26.2,54.0 L77.5,33.5 C79.9,32.6 81.9,34.4 81.2,37.0 L72.2,72.6 C71.6,75.1 69.1,76.2 67.0,74.6 L53.2,64.4 L46.0,71.1 C44.8,72.2 42.9,71.6 42.5,69.9 L40.2,58.2 L26.6,55.2 C24.6,54.7 24.6,54.6 26.2,54.0 Z"
-        android:fillColor="#FF1A40" />
-    <!-- Deeper crimson origami center fold -->
+        android:pathData="M42.5,56.8 L69.8,40.7 L48.5,59.5 L46.9,66.9 C46.3,67.5 45.1,67.4 44.6,66.3 Z"
+        android:fillColor="#B00622" />
+    <!-- Deep lower fold triangle -->
     <path
-        android:pathData="M40.2,58.2 L74.2,38.0 L47.8,61.6 L45.7,70.9 C45.0,71.6 43.5,71.5 42.9,70.2 Z"
-        android:fillColor="#B50522" />
-    <!-- Under-wing shadow crease -->
+        android:pathData="M48.5,59.5 L52.8,61.7 L47.1,67.1 C46.7,67.4 46.5,67.2 46.9,66.9 Z"
+        android:fillColor="#7D0318" />
+    <!-- Clean upper wing specular edge -->
     <path
-        android:pathData="M47.8,61.6 L53.2,64.4 L46.0,71.1 C45.5,71.5 45.2,71.3 45.7,70.9 Z"
-        android:fillColor="#820317" />
-    <!-- Crisp upper wing highlight -->
-    <path
-        android:pathData="M26.2,54.0 L77.5,33.5 C79.0,32.9 80.3,33.5 80.9,34.6 L40.2,58.2 L26.6,55.2 C25.0,54.8 24.8,54.5 26.2,54.0 Z"
-        android:fillColor="#FF5C77"
-        android:fillAlpha="0.52" />
+        android:pathData="M31.6,53.8 L72.4,37.2 C73.7,36.7 74.8,37.2 75.2,38.1 L42.5,56.8 L31.9,54.6 C30.7,54.3 30.6,54.1 31.6,53.8 Z"
+        android:fillColor="#FF6B84"
+        android:fillAlpha="0.45" />
 </vector>

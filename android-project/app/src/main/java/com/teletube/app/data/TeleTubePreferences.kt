@@ -412,18 +412,42 @@ class TeleTubePreferences(context: Context) {
         recordCloudTombstone(id)
     }
 
+    fun getCloudChannelRecords(accountId: String, chatId: Long): List<TelegramIndexRecord> =
+        getTelegramIndex().filter {
+            it.chatId == chatId && (it.accountId.isNullOrBlank() || it.accountId == accountId)
+        }
+
+    fun removeCloudMessagesByIds(accountId: String, chatId: Long, messageIds: Set<Long>): Int {
+        if (messageIds.isEmpty()) return 0
+        val current = getTelegramIndex()
+        val removedIds = mutableListOf<String>()
+        val remaining = current.filterNot { record ->
+            val belongsToChat = record.chatId == chatId && (record.accountId.isNullOrBlank() || record.accountId == accountId)
+            val matched = belongsToChat && record.messageId in messageIds
+            if (matched) removedIds += record.id
+            matched
+        }
+        if (removedIds.isNotEmpty()) {
+            saveTelegramIndex(remaining)
+            removedIds.forEach { recordCloudTombstone(it) }
+        }
+        return removedIds.size
+    }
+
     /**
      * Merges media records fetched directly from the TeleTube Cloud channel (including files
      * uploaded externally outside this app). Preserves existing folder/tag/cachedLocalPath
-     * metadata and prunes deleted messages only when pruneMissing is true.
+     * metadata and prunes deleted messages reliably on deletion updates or authoritative scans.
      */
     fun mergeCloudChannelRecords(
         accountId: String,
         chatId: Long,
         remoteRecords: List<TelegramIndexRecord>,
-        pruneMissing: Boolean
+        pruneMissing: Boolean,
+        confirmedDeletedMessageIds: Set<Long> = emptySet()
     ): Int {
         val current = getTelegramIndex()
+        val tombstones = getCloudTombstones()
         val remoteByMsgId = remoteRecords.associateBy { it.messageId }
         val keptOtherChats = current.filterNot {
             it.chatId == chatId && (it.accountId.isNullOrBlank() || it.accountId == accountId)
@@ -434,29 +458,39 @@ class TeleTubePreferences(context: Context) {
         val existingByMsgId = existingForChat.associateBy { it.messageId }
         val existingByName = existingForChat.associateBy { it.fileName.lowercase() }
 
-        val mergedForChat = remoteRecords.map { remote ->
-            val prev = existingByMsgId[remote.messageId] ?: existingByName[remote.fileName.lowercase()]
-            if (prev != null) {
-                remote.copy(
-                    cachedLocalPath = prev.cachedLocalPath ?: remote.cachedLocalPath,
-                    folderId = prev.folderId ?: remote.folderId,
-                    tags = prev.tags.ifEmpty { remote.tags },
-                    durationSeconds = remote.durationSeconds ?: prev.durationSeconds,
-                    verified = remote.verified || prev.verified
-                )
-            } else {
-                remote
+        val mergedForChat = remoteRecords
+            .filterNot { it.messageId in confirmedDeletedMessageIds || it.id in tombstones }
+            .map { remote ->
+                val prev = existingByMsgId[remote.messageId] ?: existingByName[remote.fileName.lowercase()]
+                if (prev != null) {
+                    remote.copy(
+                        cachedLocalPath = prev.cachedLocalPath ?: remote.cachedLocalPath,
+                        folderId = prev.folderId ?: remote.folderId,
+                        tags = prev.tags.ifEmpty { remote.tags },
+                        durationSeconds = remote.durationSeconds ?: prev.durationSeconds,
+                        verified = remote.verified || prev.verified
+                    )
+                } else {
+                    remote
+                }
             }
-        }.toMutableList()
+            .toMutableList()
 
         if (!pruneMissing) {
             existingForChat.forEach { prev ->
                 if (prev.messageId !in remoteByMsgId &&
+                    prev.messageId !in confirmedDeletedMessageIds &&
+                    prev.id !in tombstones &&
                     mergedForChat.none { it.fileName.equals(prev.fileName, ignoreCase = true) }
                 ) {
                     mergedForChat += prev
                 }
             }
+        } else {
+            // Record tombstones for messages removed directly in Telegram so sync payloads stay clean
+            existingForChat
+                .filter { prev -> prev.messageId > 0L && prev.messageId !in remoteByMsgId }
+                .forEach { removed -> recordCloudTombstone(removed.id) }
         }
 
         val combined = (mergedForChat.sortedByDescending { it.uploadedAt } + keptOtherChats)
@@ -828,11 +862,17 @@ class TeleTubePreferences(context: Context) {
         prefs.edit().putBoolean(KEY_ASK_BEFORE_DOWNLOAD, enabled).apply()
     }
 
-    fun getAutoUpdateEnginesOnWifi(): Boolean =
+    fun getAutoUpdateEnginesOnLaunch(): Boolean =
         prefs.getBoolean(KEY_AUTO_UPDATE_ENGINES_WIFI, true)
 
-    fun setAutoUpdateEnginesOnWifi(enabled: Boolean) {
+    fun setAutoUpdateEnginesOnLaunch(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_UPDATE_ENGINES_WIFI, enabled).apply()
+    }
+
+    fun getAutoUpdateEnginesOnWifi(): Boolean = getAutoUpdateEnginesOnLaunch()
+
+    fun setAutoUpdateEnginesOnWifi(enabled: Boolean) {
+        setAutoUpdateEnginesOnLaunch(enabled)
     }
 
     fun getLastEngineCheckAt(): Long =

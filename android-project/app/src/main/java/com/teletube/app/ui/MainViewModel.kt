@@ -137,6 +137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val playerController = TeleTubePlayerController(application)
     private var searchJob: Job? = null
     private var pendingEngineRetry: (() -> Unit)? = null
+    private var lastAutoEngineRepairMs: Long = 0L
     private var lastResumeUpdateCheckMs: Long = 0L
 
     private val _uiState = MutableStateFlow(
@@ -148,7 +149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             wifiOnlyDownloads = prefs.getWifiOnlyDownloads(),
             maxConcurrentDownloads = prefs.getMaxConcurrentDownloads(),
             askBeforeDownload = prefs.getAskBeforeDownload(),
-            autoUpdateEnginesOnWifi = prefs.getAutoUpdateEnginesOnWifi(),
+            autoUpdateEnginesOnWifi = prefs.getAutoUpdateEnginesOnLaunch(),
             engineComponents = buildDefaultEngineComponents(prefs.getLastEngineVersion()),
             themePreference = prefs.getThemePreference(),
             folders = prefs.getFolders(),
@@ -212,22 +213,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshLibrary()
         refreshPlaybackCacheUsage()
-        if (prefs.getAutoUpdateEnginesOnWifi() && isOnWifi()) {
+        if (prefs.getAutoUpdateEnginesOnLaunch()) {
             val lastCheck = prefs.getLastEngineCheckAt()
-            val twelveHoursMs = 12L * 60L * 60L * 1000L
-            if (System.currentTimeMillis() - lastCheck > twelveHoursMs) {
+            val sixHoursMs = 6L * 60L * 60L * 1000L
+            if (System.currentTimeMillis() - lastCheck > sixHoursMs) {
                 updateExtractorEngineInternal(retryPending = false, silent = true)
             }
         }
     }
 
-    private fun isOnWifi(): Boolean = runCatching {
-        val cm = getApplication<Application>()
-            .getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
-        val net = cm?.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(net) ?: return false
-        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-    }.getOrDefault(false)
+    private fun triggerAutoEngineRepairIfNeeded(message: String, retryAction: () -> Unit): Boolean {
+        pendingEngineRetry = retryAction
+        val now = System.currentTimeMillis()
+        if (!prefs.getAutoUpdateEnginesOnLaunch() ||
+            _uiState.value.engineUpdateState == EngineUpdateState.UPDATING ||
+            now - lastAutoEngineRepairMs < 90_000L
+        ) {
+            return false
+        }
+        lastAutoEngineRepairMs = now
+        _uiState.update {
+            it.copy(
+                engineOutdatedPrompt = null,
+                errorMessage = null,
+                toastMessage = "Engine outdated — updating & retrying automatically…"
+            )
+        }
+        updateExtractorEngineInternal(retryPending = true, silent = false)
+        return true
+    }
 
     private fun buildDefaultEngineComponents(
         ytdlpVersion: String,
@@ -300,7 +314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isLibrarySyncing = true) }
             val (cloudSyncedCount, snapshot) = withContext(Dispatchers.IO) {
                 val synced = if (TdLibManager.authState.value is TelegramAuthState.Ready) {
-                    TdLibManager.syncCloudChannelHistory(maxMessages = 200).getOrNull()
+                    TdLibManager.syncCloudChannelHistory(maxMessages = 500).getOrNull()
                 } else {
                     null
                 }
@@ -345,8 +359,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAutoUpdateEnginesOnWifi(enabled: Boolean) {
-        prefs.setAutoUpdateEnginesOnWifi(enabled)
+        prefs.setAutoUpdateEnginesOnLaunch(enabled)
         _uiState.update { it.copy(autoUpdateEnginesOnWifi = enabled) }
+        if (enabled && _uiState.value.engineUpdateState != EngineUpdateState.UPDATING) {
+            updateExtractorEngineInternal(retryPending = false, silent = true)
+        }
     }
 
     private data class LibrarySnapshot(
@@ -629,14 +646,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (!_uiState.value.query.trim().equals(trimmedQuery, ignoreCase = true)) return@onFailure
                     val info = DownloadEngine.classifyError(err)
                     if (info.likelyOutdated) {
-                        pendingEngineRetry = {
+                        val autoStarted = triggerAutoEngineRepairIfNeeded(info.message) {
                             viewModelScope.launch { runUnifiedSearch(trimmedQuery) }
                         }
-                        _uiState.update {
-                            it.copy(
-                                engineOutdatedPrompt = info.message,
-                                errorMessage = null
-                            )
+                        if (!autoStarted) {
+                            _uiState.update {
+                                it.copy(
+                                    engineOutdatedPrompt = info.message,
+                                    errorMessage = null
+                                )
+                            }
                         }
                     } else {
                         // Only show error banner if NO other search lane found matches
@@ -1175,15 +1194,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { err ->
                     val info = DownloadEngine.classifyError(err)
                     if (info.likelyOutdated) {
-                        pendingEngineRetry = {
+                        val autoStarted = triggerAutoEngineRepairIfNeeded(info.message) {
                             openFormatPreview(url, initialTitle, initialUploader, initialThumb, initialDurationSec)
                         }
-                        _uiState.update {
-                            it.copy(
-                                previewLoading = false,
-                                engineOutdatedPrompt = info.message,
-                                errorMessage = null
-                            )
+                        if (!autoStarted) {
+                            _uiState.update {
+                                it.copy(
+                                    previewLoading = false,
+                                    engineOutdatedPrompt = info.message,
+                                    errorMessage = null
+                                )
+                            }
+                        } else {
+                            _uiState.update { it.copy(previewLoading = false) }
                         }
                     } else {
                         _uiState.update {
@@ -1430,10 +1453,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val info = DownloadEngine.classifyError(err)
                     playerController.showPlaybackError(info.message)
                     if (info.likelyOutdated) {
-                        pendingEngineRetry = {
+                        val autoStarted = triggerAutoEngineRepairIfNeeded(info.message) {
                             previewOnlineYoutube(url, title, audioOnly, durationSec, thumbnailUrl)
                         }
-                        _uiState.update { it.copy(engineOutdatedPrompt = info.message, errorMessage = null) }
+                        if (!autoStarted) {
+                            _uiState.update { it.copy(engineOutdatedPrompt = info.message, errorMessage = null) }
+                        }
                     } else {
                         _uiState.update { it.copy(errorMessage = info.message, toastMessage = info.message) }
                     }
@@ -1725,6 +1750,149 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val opened = MediaStorage.openDownloadsFolder(getApplication())
         if (!opened) {
             _uiState.update { it.copy(toastMessage = "Open your Files app → Downloads/TeleTube") }
+        }
+    }
+
+    fun openFolderInSystemFiles(folderId: String?) {
+        val trail = buildFolderPathTrail(folderId, _uiState.value.folders)
+        val opened = MediaStorage.openFolder(getApplication(), trail)
+        if (!opened) {
+            val hint = trail?.let { "Downloads/TeleTube/$it" } ?: "Downloads/TeleTube"
+            _uiState.update { it.copy(toastMessage = "Files stored in $hint") }
+        }
+    }
+
+    fun openContainingFolder(item: LibraryEntry.MediaFile) {
+        val dp = item.displayPath.orEmpty()
+        val marker = "${MediaStorage.PUBLIC_FOLDER_NAME}/"
+        val subFromDisplay = if (dp.contains(marker)) {
+            dp.substringAfter(marker).substringBeforeLast('/', "").takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val folderTrail = subFromDisplay ?: buildFolderPathTrail(item.folderId, _uiState.value.folders)
+        val opened = MediaStorage.openFolder(getApplication(), folderTrail)
+        if (!opened) {
+            val hint = folderTrail?.let { "Downloads/TeleTube/$it" } ?: "Downloads/TeleTube"
+            _uiState.update { it.copy(toastMessage = "Files stored in $hint") }
+        }
+    }
+
+    private fun buildFolderPathTrail(folderId: String?, folders: List<MediaFolder>): String? {
+        if (folderId == null) return null
+        val byId = folders.associateBy { it.id }
+        val names = mutableListOf<String>()
+        var cursor = folderId
+        val visited = HashSet<String>()
+        while (cursor != null && visited.add(cursor)) {
+            val f = byId[cursor] ?: break
+            names.add(0, MediaStorage.sanitizeFolderName(f.name))
+            cursor = f.parentId
+        }
+        return names.takeIf { it.isNotEmpty() }?.joinToString("/")
+    }
+
+    fun renameFolder(folderId: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        val updated = prefs.getFolders().map {
+            if (it.id == folderId) it.copy(name = trimmed) else it
+        }
+        prefs.saveFolders(updated)
+        _uiState.update { it.copy(folders = updated, toastMessage = "Folder renamed to \"$trimmed\"") }
+    }
+
+    fun uploadFolderToCloud(folderId: String) {
+        val items = _uiState.value.allItems.filter {
+            it.folderId == folderId && (!it.isCloudOnly || it.file != null || it.contentUri != null)
+        }
+        if (items.isEmpty()) {
+            _uiState.update { it.copy(toastMessage = "No local files in this folder to sync.") }
+            return
+        }
+        uploadItemsToCloud(items.map { it.id }.toSet())
+    }
+
+    fun moveItemsToFolder(itemIds: Set<String>, targetFolderId: String?) {
+        if (itemIds.isEmpty()) return
+        itemIds.forEach { prefs.setItemFolder(it, targetFolderId) }
+        refreshLibrary()
+        val label = _uiState.value.folders.firstOrNull { it.id == targetFolderId }?.name ?: "Root"
+        _uiState.update { it.copy(toastMessage = "Moved ${itemIds.size} item${if (itemIds.size == 1) "" else "s"} to $label") }
+    }
+
+    fun addTracksToPlaylist(playlistId: String, itemIds: Set<String>) {
+        if (itemIds.isEmpty()) return
+        val updated = prefs.getPlaylists().map { p ->
+            if (p.id == playlistId) {
+                val merged = (p.trackIds + itemIds.filterNot { p.trackIds.contains(it) })
+                p.copy(trackIds = merged, updatedAt = System.currentTimeMillis())
+            } else {
+                p
+            }
+        }
+        prefs.savePlaylists(updated)
+        val plName = updated.firstOrNull { it.id == playlistId }?.name ?: "playlist"
+        _uiState.update { it.copy(playlists = updated, toastMessage = "Added ${itemIds.size} track${if (itemIds.size == 1) "" else "s"} to $plName") }
+    }
+
+    fun uploadItemsToCloud(itemIds: Set<String>) {
+        val items = _uiState.value.allItems.filter { it.id in itemIds }
+        var queued = 0
+        items.forEach { item ->
+            if (item.file != null || item.contentUri != null || item.telegramRecord != null) {
+                uploadItemToSavedMessages(item)
+                queued++
+            }
+        }
+        if (queued > 0) {
+            val channelTitle = prefs.getCloudChannelTitle()
+            _uiState.update { it.copy(toastMessage = "Queued $queued file${if (queued == 1) "" else "s"} for $channelTitle") }
+        }
+    }
+
+    fun shareMediaItems(itemIds: Set<String>) {
+        val items = _uiState.value.allItems.filter { it.id in itemIds }
+        val sharedCount = MediaStorage.shareItems(getApplication(), items)
+        if (sharedCount == 0) {
+            _uiState.update { it.copy(toastMessage = "Selected items are Cloud-only. Download or play to cache first.") }
+        }
+    }
+
+    fun deleteMediaItemsWithScope(itemIds: Set<String>, scope: DeleteScope) {
+        val targets = _uiState.value.allItems.filter { it.id in itemIds }
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                targets.forEach { item ->
+                    val tgRec = item.telegramRecord
+                    when (scope) {
+                        DeleteScope.LOCAL -> MediaStorage.deleteLocalOnly(getApplication(), item)
+                        DeleteScope.CLOUD -> {
+                            if (tgRec != null && tgRec.messageId != 0L) {
+                                TdLibManager.deleteCloudMessage(tgRec.chatId, tgRec.messageId)
+                            }
+                            MediaStorage.deleteCloudIndexOnly(getApplication(), item)
+                        }
+                        DeleteScope.BOTH -> {
+                            MediaStorage.deleteLocalOnly(getApplication(), item)
+                            if (tgRec != null && tgRec.messageId != 0L) {
+                                TdLibManager.deleteCloudMessage(tgRec.chatId, tgRec.messageId)
+                            }
+                            MediaStorage.deleteCloudIndexOnly(getApplication(), item)
+                            prefs.deleteItemMeta(item.id)
+                        }
+                    }
+                }
+            }
+            targets.forEach { item ->
+                val tgRec = item.telegramRecord
+                if (scope == DeleteScope.BOTH || (scope == DeleteScope.LOCAL && tgRec == null) || (scope == DeleteScope.CLOUD && item.isCloudOnly)) {
+                    playerController.removeItemFromState(item.id)
+                }
+            }
+            refreshLibrary()
+            _uiState.update { it.copy(toastMessage = "Deleted ${targets.size} item${if (targets.size == 1) "" else "s"}") }
         }
     }
 
@@ -2060,14 +2228,129 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun importLocalFolderToLibrary(treeUri: Uri, uploadToCloud: Boolean = false) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            _uiState.update { it.copy(toastMessage = "Scanning folder…") }
+            val currentParentId = _uiState.value.currentFolderId
+            val outcome = withContext(Dispatchers.IO) {
+                val scan = MediaStorage.scanDocumentTreeMedia(app, treeUri)
+                if (scan.files.isEmpty()) {
+                    return@withContext scan.rootFolderName to 0
+                }
+                val foldersMutable = prefs.getFolders().toMutableList()
+                fun ensureLinkedFolder(name: String, parentId: String?): String {
+                    val existing = foldersMutable.firstOrNull {
+                        it.parentId == parentId && it.name.equals(name, ignoreCase = true)
+                    }
+                    if (existing != null) return existing.id
+                    val created = MediaFolder(
+                        id = "fld_${UUID.randomUUID().toString().take(8)}",
+                        name = name,
+                        parentId = parentId
+                    )
+                    foldersMutable += created
+                    return created.id
+                }
+
+                val rootFolderId = ensureLinkedFolder(scan.rootFolderName, currentParentId)
+                val parentChain = buildFolderPathTrail(currentParentId, foldersMutable)
+                val rootSubpath = listOfNotNull(parentChain, scan.rootFolderName).joinToString("/")
+
+                var importedCount = 0
+                scan.files.forEach { entry ->
+                    val ext = entry.name.substringAfterLast('.', "").lowercase()
+                        .ifBlank { if (entry.mimeType.startsWith("video/")) "mp4" else "mp3" }
+                    val safeName = entry.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+                    val finalName = if (safeName.contains('.')) safeName else "$safeName.$ext"
+
+                    var targetFolderId = rootFolderId
+                    if (entry.relativeSubpath.isNotBlank()) {
+                        entry.relativeSubpath.split('/').filter { it.isNotBlank() }.forEach { seg ->
+                            targetFolderId = ensureLinkedFolder(seg, targetFolderId)
+                        }
+                    }
+                    val targetSubpath = if (entry.relativeSubpath.isNotBlank()) {
+                        "$rootSubpath/${entry.relativeSubpath}"
+                    } else {
+                        rootSubpath
+                    }
+
+                    val staging = MediaStorage.createStagingDir(app)
+                    val temp = File(staging, finalName)
+                    val copied = runCatching {
+                        app.contentResolver.openInputStream(entry.uri)?.use { inp ->
+                            temp.outputStream().use { out -> inp.copyTo(out, bufferSize = 256 * 1024) }
+                        } != null && temp.exists() && temp.length() > 0L
+                    }.getOrDefault(false)
+
+                    if (copied) {
+                        val exported = MediaStorage.exportStagingFiles(app, staging, targetSubpath).firstOrNull()
+                        if (exported != null) {
+                            prefs.setItemFolder("local_${exported.fileName}", targetFolderId)
+                            importedCount++
+                            if (uploadToCloud) {
+                                val uploadStage = MediaStorage.stageFileForUpload(app, temp, exported.fileName)
+                                if (uploadStage != null) {
+                                    val channelTitle = prefs.getCloudChannelTitle()
+                                    val job = DownloadJob(
+                                        id = "up_${UUID.randomUUID()}",
+                                        source = DownloadJobSource.TELEGRAM_UPLOAD,
+                                        title = exported.fileName.substringBeforeLast('.'),
+                                        urlOrRef = exported.displayPath,
+                                        isVideo = exported.mimeType.startsWith("video/"),
+                                        targetFolderId = targetFolderId,
+                                        cloudChannelTitle = channelTitle,
+                                        localFilePath = uploadStage.absolutePath,
+                                        contentUri = exported.contentUri.toString(),
+                                        displayPath = exported.displayPath,
+                                        mimeType = exported.mimeType,
+                                        fileName = exported.fileName,
+                                        totalBytes = exported.sizeBytes,
+                                        statusLine = "Queued for $channelTitle…"
+                                    )
+                                    DownloadQueueManager.enqueue(app, job)
+                                }
+                            }
+                        }
+                    }
+                    runCatching { staging.deleteRecursively() }
+                }
+
+                prefs.saveFolders(foldersMutable)
+                scan.rootFolderName to importedCount
+            }
+
+            val (folderName, count) = outcome
+            refreshLibrary()
+            _uiState.update {
+                it.copy(
+                    toastMessage = if (count > 0) {
+                        "Imported $count file${if (count == 1) "" else "s"} into \"$folderName\""
+                    } else {
+                        "No supported audio or video files found in \"$folderName\""
+                    }
+                )
+            }
+        }
+    }
+
     fun openMediaFile(item: LibraryEntry.MediaFile) {
+        if (item.file == null && item.contentUri == null && item.isCloudOnly) {
+            playerController.playItem(item, listOf(item))
+            _uiState.update { it.copy(toastMessage = "Opening Cloud file in TeleTube Player…") }
+            return
+        }
         val opened = MediaStorage.openFile(
             getApplication(),
             item.contentUri?.toString(),
             item.mimeType,
             item.file?.absolutePath
         )
-        if (!opened) _uiState.update { it.copy(toastMessage = "No app found to open this file.") }
+        if (!opened) {
+            playerController.playItem(item, listOf(item))
+            _uiState.update { it.copy(toastMessage = "No external app found — opened in TeleTube Player") }
+        }
     }
 
     fun copyMediaPath(item: LibraryEntry.MediaFile) {

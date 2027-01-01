@@ -20,19 +20,32 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -475,6 +488,281 @@ fun MoveToFolderSheet(
             dismissButton = {
                 TextButton(onClick = { showCreate = false }) { Text("Cancel", color = muted) }
             }
+        )
+    }
+}
+
+@Composable
+fun BulkDeleteMediaDialog(
+    selectedCount: Int,
+    hasLocalAny: Boolean,
+    hasCloudAny: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmDelete: (DeleteScope) -> Unit
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val errorColor = MaterialTheme.colorScheme.error
+    val onSurface = MaterialTheme.colorScheme.onSurface
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = "Delete $selectedCount Selected Item${if (selectedCount == 1) "" else "s"}",
+                fontWeight = FontWeight.Bold,
+                color = onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Choose where to remove the selected files:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted
+                )
+                Spacer(Modifier.height(2.dp))
+                DeleteOptionRow(
+                    icon = { Icon(Icons.Outlined.PhoneAndroid, null, tint = if (hasLocalAny) onSurface else muted.copy(alpha = 0.45f), modifier = Modifier.size(20.dp)) },
+                    title = "Delete local copies",
+                    subtitle = if (hasLocalAny) "Removes device copies only" else "None selected have local device files",
+                    enabled = hasLocalAny,
+                    destructive = false,
+                    onClick = {
+                        onConfirmDelete(DeleteScope.LOCAL)
+                        onDismiss()
+                    }
+                )
+                DeleteOptionRow(
+                    icon = { Icon(Icons.Outlined.CloudOff, null, tint = if (hasCloudAny) onSurface else muted.copy(alpha = 0.45f), modifier = Modifier.size(20.dp)) },
+                    title = "Delete from Telegram Cloud",
+                    subtitle = if (hasCloudAny) "Deletes synced posts in TeleTube Cloud" else "None selected are in Telegram Cloud",
+                    enabled = hasCloudAny,
+                    destructive = false,
+                    onClick = {
+                        onConfirmDelete(DeleteScope.CLOUD)
+                        onDismiss()
+                    }
+                )
+                DeleteOptionRow(
+                    icon = { Icon(Icons.Outlined.DeleteForever, null, tint = errorColor, modifier = Modifier.size(20.dp)) },
+                    title = "Delete everywhere",
+                    subtitle = "Removes from device and Telegram Cloud",
+                    enabled = true,
+                    destructive = true,
+                    onClick = {
+                        onConfirmDelete(DeleteScope.BOTH)
+                        onDismiss()
+                    }
+                )
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = muted)
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FileDetailsSheet(
+    item: LibraryEntry.MediaFile,
+    folderPathLabel: String,
+    onDismiss: () -> Unit,
+    onOpenFile: () -> Unit,
+    onOpenFolder: () -> Unit,
+    onCopyPath: () -> Unit,
+    onShare: () -> Unit,
+    onUpload: () -> Unit,
+    onOpenInTelegram: () -> Unit
+) {
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val sourceLabel = when {
+        !item.isCloudOnly && item.telegramRecord != null -> "Synced (Device + Telegram Cloud)"
+        item.isCloudOnly && item.telegramRecord != null -> "Telegram Cloud Only"
+        else -> "Device Storage Only"
+    }
+    val formattedDate = remember(item.lastModified) {
+        runCatching {
+            SimpleDateFormat("dd MMM yyyy · HH:mm", Locale.getDefault()).format(Date(item.lastModified))
+        }.getOrDefault("Unknown")
+    }
+    val durationLabel = item.durationSeconds?.takeIf { it > 0L }?.let { sec ->
+        val m = sec / 60L
+        val s = sec % 60L
+        String.format(Locale.US, "%d:%02d", m, s)
+    }
+    val pathValue = item.displayPath ?: item.file?.absolutePath ?: "TeleTube Cloud"
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "File Info & Storage",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = onSurface
+            )
+            Text(
+                text = item.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            HorizontalDivider(color = onSurface.copy(alpha = 0.08f))
+
+            DetailRow("Source", sourceLabel)
+            DetailRow("Library Folder", folderPathLabel)
+            DetailRow("Format", "${item.extension.uppercase()} · ${item.mimeType}")
+            DetailRow("Size", if (item.sizeBytes > 0L) formatFileBytes(item.sizeBytes) else "Stream / Unknown")
+            if (durationLabel != null) DetailRow("Duration", durationLabel)
+            DetailRow("Modified", formattedDate)
+            item.telegramRecord?.let { rec ->
+                DetailRow("Telegram Post", "Chat ${rec.chatId} · Msg #${rec.messageId}")
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Storage Path", style = MaterialTheme.typography.labelSmall, color = muted)
+                    Text(
+                        text = pathValue,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onCopyPath) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy path", tint = muted, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onOpenFile()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.OpenInNew, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open File")
+                }
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenFolder()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Folder")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (item.file != null || item.contentUri != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onShare()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share")
+                    }
+                    if (item.telegramRecord == null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onUpload()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.CloudUpload, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sync Cloud")
+                        }
+                    }
+                }
+                if (item.telegramRecord != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenInTelegram()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Send, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Telegram")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

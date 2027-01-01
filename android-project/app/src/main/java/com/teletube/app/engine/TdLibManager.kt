@@ -279,6 +279,21 @@ object TdLibManager {
                     }
                 }
             }
+            is TdApi.UpdateDeleteMessages -> {
+                if (obj.isPermanent && !obj.fromCache && obj.messageIds.isNotEmpty()) {
+                    val cloudChatId = cachedCloudChannelIds[accountId]
+                    if (cloudChatId != null && obj.chatId == cloudChatId) {
+                        val removed = prefs?.removeCloudMessagesByIds(
+                            accountId = accountId,
+                            chatId = cloudChatId,
+                            messageIds = obj.messageIds.toSet()
+                        ) ?: 0
+                        if (removed > 0) {
+                            _cloudChannelUpdated.tryEmit(cloudChatId)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1373,11 +1388,12 @@ object TdLibManager {
     }
 
     /**
-     * Fetches recent media messages from the TeleTube Cloud channel (including files uploaded
-     * outside this app via Telegram mobile/desktop) and merges them cleanly into local index.
+     * Fetches media messages from the TeleTube Cloud channel (including files uploaded
+     * outside this app via Telegram mobile/desktop), verifies any missing cached messages
+     * against the server, and merges cleanly so messages deleted in Telegram disappear immediately.
      */
     suspend fun syncCloudChannelHistory(
-        maxMessages: Int = 200
+        maxMessages: Int = 500
     ): Result<Int> = withContext(Dispatchers.IO) {
         val accountId = activeAccountId
         runCatching {
@@ -1390,20 +1406,27 @@ object TdLibManager {
             var fromMessageId = 0L
             var fetchedCount = 0
             var reachedEnd = false
+            var scanFailed = false
 
             while (fetchedCount < maxMessages) {
                 val batch = withTimeoutOrNull(8_000L) {
-                    sendOn<TdApi.Messages>(
-                        accountId,
-                        TdApi.GetChatHistory().apply {
-                            this.chatId = target.chatId
-                            this.fromMessageId = fromMessageId
-                            this.offset = 0
-                            this.limit = 50
-                            this.onlyLocal = false
-                        }
-                    )
-                } ?: break
+                    runCatching {
+                        sendOn<TdApi.Messages>(
+                            accountId,
+                            TdApi.GetChatHistory().apply {
+                                this.chatId = target.chatId
+                                this.fromMessageId = fromMessageId
+                                this.offset = 0
+                                this.limit = 100
+                                this.onlyLocal = false
+                            }
+                        )
+                    }.getOrNull()
+                }
+                if (batch == null) {
+                    scanFailed = true
+                    break
+                }
 
                 val msgs = batch.messages.orEmpty()
                 if (msgs.isEmpty()) {
@@ -1428,11 +1451,43 @@ object TdLibManager {
                 fromMessageId = oldestId
             }
 
+            // Verify any cached Cloud records missing from the scan against Telegram server directly
+            // so deleted chat messages are never kept behind when paging limits or local cache interfere.
+            val existingForChat = prefs?.getCloudChannelRecords(accountId, target.chatId).orEmpty()
+            val confirmedDeletedIds = HashSet<Long>()
+            if (!scanFailed) {
+                val missingFromScan = existingForChat.filter { it.messageId > 0L && it.messageId !in seenIds }
+                if (reachedEnd && fetchedCount < maxMessages) {
+                    missingFromScan.forEach { confirmedDeletedIds += it.messageId }
+                } else {
+                    missingFromScan.take(50).forEach { candidate ->
+                        val check = runCatching {
+                            withTimeoutOrNull(3_000L) {
+                                sendOn<TdApi.Message>(
+                                    accountId,
+                                    TdApi.GetMessage(target.chatId, candidate.messageId)
+                                )
+                            }
+                        }
+                        val verifiedMsg = check.getOrNull()
+                        if (check.isFailure) {
+                            // GetMessage throws 404 / "Message not found" when deleted from Telegram chat
+                            confirmedDeletedIds += candidate.messageId
+                        } else if (verifiedMsg != null && verifiedMsg.sendingState == null) {
+                            parseCloudChannelMediaRecord(accountId, target.chatId, verifiedMsg)?.let { collected += it }
+                            seenIds += verifiedMsg.id
+                        }
+                    }
+                }
+            }
+
+            val pruneMissing = !scanFailed && (reachedEnd || fetchedCount < maxMessages)
             val totalSynced = prefs?.mergeCloudChannelRecords(
                 accountId = accountId,
                 chatId = target.chatId,
                 remoteRecords = collected,
-                pruneMissing = reachedEnd && fetchedCount < maxMessages
+                pruneMissing = pruneMissing,
+                confirmedDeletedMessageIds = confirmedDeletedIds
             ) ?: collected.size
             totalSynced
         }

@@ -138,6 +138,11 @@ class MainActivity : ComponentActivity() {
             ) { uri ->
                 if (uri != null) viewModel.importLocalFileToLibrary(uri, uploadToCloud = true)
             }
+            val addLocalFolderLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { uri ->
+                if (uri != null) viewModel.importLocalFolderToLibrary(uri, uploadToCloud = false)
+            }
 
             LaunchedEffect(currentTab) {
                 if (currentTab == AppDestination.LIBRARY) {
@@ -455,25 +460,35 @@ class MainActivity : ComponentActivity() {
                                     onSearchChanged = viewModel::onLibrarySearchChanged,
                                     onSetFolderSortMode = viewModel::setFolderSortMode,
                                     onCreateFolder = viewModel::createFolder,
+                                    onRenameFolder = viewModel::renameFolder,
                                     onDeleteFolder = viewModel::deleteFolder,
+                                    onOpenFolderInFiles = viewModel::openFolderInSystemFiles,
+                                    onUploadFolderToCloud = viewModel::uploadFolderToCloud,
                                     onMoveItemToFolder = viewModel::moveItemToFolder,
+                                    onMoveItemsToFolder = viewModel::moveItemsToFolder,
                                     onReorderFolderItems = viewModel::reorderItemsInFolder,
                                     onCreatePlaylist = viewModel::createPlaylist,
                                     onDeletePlaylist = viewModel::deletePlaylist,
                                     onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
+                                    onAddTracksToPlaylist = viewModel::addTracksToPlaylist,
                                     onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
                                     onReorderPlaylist = viewModel::reorderPlaylistTracks,
                                     onPlayItem = { item, queue -> viewModel.playerController.playItem(item, queue) },
                                     onOpenFile = viewModel::openMediaFile,
+                                    onOpenContainingFolder = viewModel::openContainingFolder,
                                     onCopyPath = viewModel::copyMediaPath,
                                     onUploadToSavedMessages = viewModel::uploadItemToSavedMessages,
+                                    onUploadItemsToCloud = viewModel::uploadItemsToCloud,
                                     onOpenInTelegram = viewModel::openItemInTelegram,
                                     onShareItem = viewModel::shareMediaItem,
+                                    onShareItems = viewModel::shareMediaItems,
                                     onRenameItem = viewModel::renameMediaItem,
                                     onDeleteItemWithScope = viewModel::deleteMediaItemWithScope,
+                                    onDeleteItemsWithScope = viewModel::deleteMediaItemsWithScope,
                                     onNavigateToPlayer = { currentTab = AppDestination.PLAYER },
                                     onSyncLibrary = { viewModel.syncLibraryAndCloud(silent = false) },
                                     onAddLocalFile = { addLocalFileLauncher.launch(arrayOf("audio/*", "video/*")) },
+                                    onAddLocalFolder = { addLocalFolderLauncher.launch(null) },
                                     onUploadLocalFileToCloud = { uploadLocalFileLauncher.launch(arrayOf("audio/*", "video/*")) }
                                 )
                                 AppDestination.PLAYER -> PlayerTabScreen(

@@ -765,13 +765,13 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Auto-update engines on Wi-Fi",
+                            text = "Auto-update extraction engine",
                             style = MaterialTheme.typography.bodyMedium,
                             color = onBg,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "Check & repair yt-dlp on launch over Wi-Fi",
+                            text = "Update yt-dlp on launch (any network) & auto-fix extraction errors",
                             style = MaterialTheme.typography.bodySmall,
                             color = muted
                         )
