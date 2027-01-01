@@ -332,7 +332,8 @@ fun PlayerTabScreen(
     onSetGaplessEnabled: (Boolean) -> Unit = {},
     onSetCrossfadeSeconds: (Int) -> Unit = {},
     onSetSkipSilenceEnabled: (Boolean) -> Unit = {},
-    onSetNormalizeLoudnessEnabled: (Boolean) -> Unit = {}
+    onSetNormalizeLoudnessEnabled: (Boolean) -> Unit = {},
+    onRetryPlayback: () -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val item = state.currentItem
@@ -642,6 +643,33 @@ fun PlayerTabScreen(
                 Spacer(Modifier.height(14.dp))
             }
 
+            if (state.errorMessage != null) {
+                item(key = "playback_error_banner") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = state.errorMessage,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onRetryPlayback) {
+                            Text("Retry", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                        }
+                        IconButton(onClick = onDismissError, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Outlined.Close, "Dismiss", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+
             if (item == null) {
                 item {
                     Text(
@@ -695,30 +723,6 @@ fun PlayerTabScreen(
                     HorizontalDivider(color = onBg.copy(alpha = 0.06f))
                 }
                 return@LazyColumn
-            }
-
-            if (state.errorMessage != null) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = state.errorMessage,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = onDismissError, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Outlined.Close, "Dismiss", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                }
             }
 
             // Artwork / Lyrics / EQ or Gesture-enabled Video viewport

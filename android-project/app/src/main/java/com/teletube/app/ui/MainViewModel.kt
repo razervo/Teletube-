@@ -2,6 +2,7 @@ package com.teletube.app.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.teletube.app.BuildConfig
@@ -167,6 +168,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val transferTelemetry: StateFlow<TransferTelemetry> = DownloadQueueManager.telemetry
     val playbackState: StateFlow<PlaybackUiState> = playerController.state
 
+    private var lastPreviewRetry: (() -> Unit)? = null
+    private var lastSyncedAuthReady = false
+
     init {
         DownloadQueueManager.ensureContext(application)
         TdLibManager.initializeAsync(application)
@@ -184,10 +188,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            TdLibManager.authState.collect {
+            TdLibManager.authState.collect { auth ->
                 _uiState.update { cur ->
                     if (cur.authSubmitting) cur.copy(authSubmitting = false, authSubmittingLabel = null) else cur
                 }
+                val isReady = auth is TelegramAuthState.Ready
+                if (isReady && !lastSyncedAuthReady) {
+                    lastSyncedAuthReady = true
+                    syncLibraryAndCloud(silent = true)
+                } else if (!isReady) {
+                    lastSyncedAuthReady = false
+                }
+            }
+        }
+        viewModelScope.launch {
+            TdLibManager.cloudChannelUpdated.collect {
+                syncLibraryAndCloud(silent = true)
             }
         }
         if (BuildConfig.UPDATE_MANIFEST_URL.isNotBlank()) {
@@ -279,21 +295,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun syncLibraryAndCloud() {
+    fun syncLibraryAndCloud(silent: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLibrarySyncing = true) }
-            val (items, folders, playlists, rootOrder) = withContext(Dispatchers.IO) {
-                LibrarySnapshot(
+            val (cloudSyncedCount, snapshot) = withContext(Dispatchers.IO) {
+                val synced = if (TdLibManager.authState.value is TelegramAuthState.Ready) {
+                    TdLibManager.syncCloudChannelHistory(maxMessages = 200).getOrNull()
+                } else {
+                    null
+                }
+                val snap = LibrarySnapshot(
                     items = MediaStorage.loadAllMediaItems(getApplication()),
                     folders = prefs.getFolders(),
                     playlists = prefs.getPlaylists(),
                     rootOrder = prefs.getRootManualOrder()
                 )
+                synced to snap
             }
+            val (items, folders, playlists, rootOrder) = snapshot
             DownloadQueueManager.reconcileWithLibrary(items)
             playerController.updateLibraryPool(items)
             val now = System.currentTimeMillis()
             prefs.setCloudIndexLastSyncAt(now)
+            val statusNote = if (!silent) {
+                val deviceCount = items.count { !it.isCloudOnly }
+                val cloudCount = cloudSyncedCount ?: items.count { it.telegramRecord != null }
+                "Synced $deviceCount device · $cloudCount cloud items"
+            } else {
+                null
+            }
             _uiState.update {
                 it.copy(
                     allItems = items,
@@ -302,7 +332,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     rootManualOrder = rootOrder,
                     lastLibrarySyncAt = now,
                     isLibrarySyncing = false,
-                    toastMessage = "Synced ${items.size} items across Device & Cloud"
+                    toastMessage = statusNote ?: it.toastMessage
                 )
             }
             refreshPlaybackCacheUsage()
@@ -817,7 +847,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun retryLastPreview() {
+        lastPreviewRetry?.invoke()
+    }
+
     fun previewCatalogTrackOnline(track: CatalogTrack) {
+        lastPreviewRetry = { previewCatalogTrackOnline(track) }
         val direct = track.directStreamUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
         if (direct != null) {
             val item = LibraryEntry.MediaFile(
@@ -840,26 +875,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            playerController.startResolvingPreview()
             _uiState.update { it.copy(toastMessage = "Finding audio preview…") }
-            val q = "${track.artist} ${track.title} official audio".trim()
-            DownloadEngine.searchMedia(q, limit = 1)
-                .onSuccess { list ->
-                    val top = list.firstOrNull()
-                    if (top != null) {
-                        previewOnlineYoutube(
-                            url = top.url,
-                            title = "${track.artist} - ${track.title}",
-                            audioOnly = true,
-                            durationSec = top.durationSeconds ?: track.durationSeconds.takeIf { it > 0L },
-                            thumbnailUrl = track.artworkUrl ?: top.thumbnailUrl
-                        )
-                    } else {
-                        _uiState.update { it.copy(toastMessage = "No playable preview match found.") }
+            val queries = listOf(
+                "${track.artist} ${track.title} audio".trim(),
+                "${track.artist} ${track.title}".trim()
+            ).distinct().filter { it.isNotBlank() }
+
+            var resolved = false
+            var lastErr: String? = null
+            for (q in queries) {
+                val searchRes = DownloadEngine.searchMedia(q, limit = 2)
+                searchRes.onSuccess { list ->
+                    for (candidate in list) {
+                        val streamRes = DownloadEngine.resolveDirectStream(candidate.url, audioOnly = true)
+                        streamRes.onSuccess { streamUrl ->
+                            val item = LibraryEntry.MediaFile(
+                                id = "cat_prev_${track.id}",
+                                name = "${track.artist} - ${track.title}.m4a",
+                                lastModified = System.currentTimeMillis(),
+                                extension = "m4a",
+                                sizeBytes = 0L,
+                                mimeType = "audio/mp4",
+                                file = null,
+                                contentUri = null,
+                                durationSeconds = candidate.durationSeconds ?: track.durationSeconds.takeIf { it > 0L },
+                                remoteStreamUrl = streamUrl,
+                                thumbnailUrl = track.artworkUrl ?: candidate.thumbnailUrl,
+                                albumName = track.albumTitle.ifBlank { null },
+                                sourceChannelTitle = "${track.artist} · ${track.source.label}",
+                                isCloudOnly = true
+                            )
+                            playerController.playItem(item, listOf(item), isOnlinePreview = true)
+                            resolved = true
+                        }.onFailure { err ->
+                            lastErr = DownloadEngine.classifyError(err).message
+                        }
+                        if (resolved) break
                     }
+                }.onFailure { err ->
+                    lastErr = DownloadEngine.classifyError(err).message
                 }
-                .onFailure { err ->
-                    _uiState.update { it.copy(toastMessage = err.message ?: "Unable to stream track preview.") }
-                }
+                if (resolved) break
+            }
+            if (!resolved) {
+                val msg = lastErr ?: "No playable preview source found. Tap Retry or download it."
+                playerController.showPlaybackError(msg)
+                _uiState.update { it.copy(toastMessage = msg) }
+            }
         }
     }
 
@@ -1235,6 +1298,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         thumbnailUrl: String? = null,
         cachedDirectUrl: String? = null
     ) {
+        lastPreviewRetry = {
+            previewOnlineYoutube(url, title, audioOnly, durationSec, thumbnailUrl, cachedDirectUrl = null)
+        }
         viewModelScope.launch {
             val immediateUrl = cachedDirectUrl?.takeIf { it.startsWith("http") }
             if (immediateUrl != null) {
@@ -1256,8 +1322,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
+            playerController.startResolvingPreview()
             _uiState.update { it.copy(toastMessage = "Opening fast preview…") }
-            DownloadEngine.resolveDirectStream(url, audioOnly)
+            var streamResult = DownloadEngine.resolveDirectStream(url, audioOnly)
+            if (streamResult.isFailure && !audioOnly) {
+                // Fallback to audio-only direct stream if muxed video preview has no source
+                streamResult = DownloadEngine.resolveDirectStream(url, audioOnly = true)
+            }
+            if (streamResult.isFailure) {
+                // One relaxed search fallback by title when URL extractor fails
+                val cleanTitle = title.trim()
+                if (cleanTitle.isNotBlank()) {
+                    val alt = DownloadEngine.searchMedia(cleanTitle, limit = 1).getOrNull()?.firstOrNull()
+                    if (alt != null && alt.url != url) {
+                        streamResult = DownloadEngine.resolveDirectStream(alt.url, audioOnly = true)
+                    }
+                }
+            }
+            streamResult
                 .onSuccess { streamUrl ->
                     val item = LibraryEntry.MediaFile(
                         id = "preview_${url.hashCode()}",
@@ -1277,13 +1359,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     val info = DownloadEngine.classifyError(err)
+                    playerController.showPlaybackError(info.message)
                     if (info.likelyOutdated) {
                         pendingEngineRetry = {
                             previewOnlineYoutube(url, title, audioOnly, durationSec, thumbnailUrl)
                         }
                         _uiState.update { it.copy(engineOutdatedPrompt = info.message, errorMessage = null) }
                     } else {
-                        _uiState.update { it.copy(errorMessage = info.message) }
+                        _uiState.update { it.copy(errorMessage = info.message, toastMessage = info.message) }
                     }
                 }
         }
@@ -1814,6 +1897,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         DownloadQueueManager.enqueue(getApplication(), job)
         _uiState.update { it.copy(toastMessage = "Queued for $channelTitle…") }
+    }
+
+    fun importLocalFileToLibrary(uri: Uri, uploadToCloud: Boolean) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val imported = withContext(Dispatchers.IO) {
+                val resolver = app.contentResolver
+                val mime = resolver.getType(uri) ?: "audio/mpeg"
+                var displayName: String? = null
+                runCatching {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) displayName = cursor.getString(idx)
+                        }
+                    }
+                }
+                val fallbackExt = when {
+                    mime.contains("video", ignoreCase = true) -> "mp4"
+                    mime.contains("flac", ignoreCase = true) -> "flac"
+                    mime.contains("ogg", ignoreCase = true) || mime.contains("opus", ignoreCase = true) -> "opus"
+                    mime.contains("wav", ignoreCase = true) -> "wav"
+                    mime.contains("m4a", ignoreCase = true) || mime.contains("mp4", ignoreCase = true) -> "m4a"
+                    else -> "mp3"
+                }
+                val rawName = displayName?.takeIf { it.isNotBlank() }
+                    ?: "Imported_${System.currentTimeMillis()}.$fallbackExt"
+                val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+                val finalName = if (safeName.contains('.')) safeName else "$safeName.$fallbackExt"
+
+                val staging = MediaStorage.createStagingDir(app)
+                val temp = File(staging, finalName)
+                val copied = runCatching {
+                    resolver.openInputStream(uri)?.use { inp ->
+                        temp.outputStream().use { out -> inp.copyTo(out, bufferSize = 256 * 1024) }
+                    } != null && temp.exists() && temp.length() > 0L
+                }.getOrDefault(false)
+                if (!copied) {
+                    runCatching { staging.deleteRecursively() }
+                    return@withContext null
+                }
+
+                val currentFolderName = _uiState.value.currentFolderId?.let { id ->
+                    _uiState.value.folders.firstOrNull { it.id == id }?.name
+                }
+                val exported = MediaStorage.exportStagingFiles(app, staging, currentFolderName).firstOrNull()
+                val uploadStage = if (uploadToCloud) {
+                    MediaStorage.stageFileForUpload(app, temp, exported?.fileName ?: finalName)
+                } else {
+                    null
+                }
+                runCatching { staging.deleteRecursively() }
+                exported?.let { Triple(it, uploadStage, mime) }
+            }
+
+            if (imported == null) {
+                _uiState.update { it.copy(toastMessage = "Couldn't read that file. Pick an audio or video file.") }
+                return@launch
+            }
+
+            val (exported, uploadStage, mime) = imported
+            val targetFolderId = _uiState.value.currentFolderId
+            if (targetFolderId != null) {
+                prefs.setItemFolder("local_${exported.fileName}", targetFolderId)
+            }
+
+            if (uploadToCloud && uploadStage != null) {
+                val channelTitle = prefs.getCloudChannelTitle()
+                val isVideo = exported.mimeType.startsWith("video/") || mime.startsWith("video/")
+                val job = DownloadJob(
+                    id = "up_${UUID.randomUUID()}",
+                    source = DownloadJobSource.TELEGRAM_UPLOAD,
+                    title = exported.fileName.substringBeforeLast('.'),
+                    urlOrRef = exported.displayPath,
+                    isVideo = isVideo,
+                    targetFolderId = targetFolderId,
+                    cloudChannelTitle = channelTitle,
+                    localFilePath = uploadStage.absolutePath,
+                    contentUri = exported.contentUri.toString(),
+                    displayPath = exported.displayPath,
+                    mimeType = exported.mimeType,
+                    fileName = exported.fileName,
+                    totalBytes = exported.sizeBytes,
+                    statusLine = "Queued for $channelTitle…"
+                )
+                DownloadQueueManager.enqueue(app, job)
+                _uiState.update { it.copy(toastMessage = "Added ${exported.fileName} & queued for $channelTitle") }
+            } else {
+                _uiState.update { it.copy(toastMessage = "Added ${exported.fileName} to Library") }
+            }
+            refreshLibrary()
+        }
     }
 
     fun openMediaFile(item: LibraryEntry.MediaFile) {

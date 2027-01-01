@@ -15,6 +15,7 @@ import {
   Download,
   DownloadCloud,
   ExternalLink,
+  FileAudio,
   Filter,
   Folder,
   FolderOpen,
@@ -237,6 +238,10 @@ export function DevicePreview() {
   const [deleteDialogTarget, setDeleteDialogTarget] = useState<{ item: LibraryFileItem; jobId?: string } | null>(null);
   const [createDialog, setCreateDialog] = useState<'folder' | 'playlist' | null>(null);
   const [createName, setCreateName] = useState('');
+  const [showLibraryAddMenu, setShowLibraryAddMenu] = useState(false);
+  const [externalCloudSynced, setExternalCloudSynced] = useState(false);
+  const addFileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadCloudInputRef = useRef<HTMLInputElement | null>(null);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
 
   // Persistent Downloads history + live queue
@@ -289,6 +294,8 @@ export function DevicePreview() {
   const miniSwipeStartX = useRef<number | null>(null);
   const artSwipeStartX = useRef<number | null>(null);
   const queueSwipeStartX = useRef<Record<string, number>>({});
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [lastPreviewRetry, setLastPreviewRetry] = useState<(() => void) | null>(null);
 
   // Settings
   const [autoUpload, setAutoUpload] = useState(true);
@@ -436,11 +443,11 @@ export function DevicePreview() {
                 statusLine: 'Matched official audio · starting download…',
               };
             }
-            const baseStep = isUpload ? 6.5 + Math.random() * 6 : 5.5 + Math.random() * 6.5;
+            const baseStep = isUpload ? 14 + Math.random() * 10 : 6.5 + Math.random() * 7;
             const next = Math.min(100, job.progress + baseStep);
             const downloaded = Math.round((job.sizeBytes * next) / 100);
             const speedBps = isUpload
-              ? Math.round(5_800_000 + Math.random() * 4_600_000)
+              ? Math.round(7_200_000 + Math.random() * 5_200_000)
               : Math.round(4_200_000 + Math.random() * 5_400_000);
             const remaining = Math.max(0, job.sizeBytes - downloaded);
             const eta = speedBps > 0 ? Math.ceil(remaining / speedBps) : 0;
@@ -455,7 +462,7 @@ export function DevicePreview() {
                 status: 'VERIFYING' as const,
                 phase: (isUpload ? 'VERIFYING' : 'COPYING') as TransferPhase,
                 statusLine: isUpload
-                  ? 'Verifying upload in TeleTube Cloud…'
+                  ? 'Confirming with TeleTube Cloud…'
                   : 'Saving to Downloads/TeleTube…',
               };
             }
@@ -488,7 +495,8 @@ export function DevicePreview() {
                     : it
                 )
               );
-              showToast(`Verified in TeleTube Cloud`);
+              setCloudLastSyncAt(Date.now());
+              showToast(`Uploaded to TeleTube Cloud`);
               return {
                 ...job,
                 status: 'COMPLETED' as const,
@@ -967,16 +975,129 @@ export function DevicePreview() {
     }, 450);
   };
 
-  const triggerCloudSync = () => {
+  const triggerCloudSync = (silent = false) => {
     if (isCloudSyncing) return;
     setIsCloudSyncing(true);
     window.setTimeout(() => {
+      let nextItems = items;
+      let pulledExternal = false;
+      if (!externalCloudSynced) {
+        const extItem: LibraryFileItem = {
+          id: 'tg_ext_channel_01',
+          name: 'Night Drive (Uploaded via Telegram).mp3',
+          extension: 'mp3',
+          sizeBytes: 6_420_000,
+          durationSeconds: 214,
+          thumbnail: INITIAL_ITEMS[0]?.thumbnail,
+          folderId: null,
+          inSavedMessages: true,
+          isCloudOnly: true,
+          sourceLabel: 'TeleTube Cloud',
+          cloudChannelTitle: 'TeleTube Cloud',
+          displayPath: 'TeleTube Cloud',
+          telegramPostUrl: 'https://t.me/c/2194830192/299',
+          addedAt: Date.now(),
+        };
+        if (!items.some((i) => i.id === extItem.id)) {
+          nextItems = [extItem, ...items];
+          setItems(nextItems);
+          pulledExternal = true;
+        }
+        setExternalCloudSynced(true);
+      }
       setIsCloudSyncing(false);
       setCloudLastSyncAt(Date.now());
-      const devCount = items.filter((i) => !i.isCloudOnly).length;
-      const cldCount = items.filter((i) => i.inSavedMessages || i.isCloudOnly).length;
-      showToast(`Synced · ${devCount} device · ${cldCount} Telegram Cloud`);
-    }, 650);
+      if (!silent) {
+        const devOnly = nextItems.filter((i) => !i.isCloudOnly && !i.inSavedMessages).length;
+        const cldCount = nextItems.filter((i) => i.inSavedMessages || i.isCloudOnly).length;
+        showToast(
+          pulledExternal
+            ? `Synced · 1 new Telegram Cloud upload found`
+            : `Synced · ${devOnly} device · ${cldCount} cloud`
+        );
+      }
+    }, 450);
+  };
+
+  useEffect(() => {
+    if (activeTab === 'library') {
+      triggerCloudSync(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
+  const handleLocalFilePicked = (file: File | undefined, uploadToCloud: boolean) => {
+    if (!file) return;
+    const rawExt = file.name.split('.').pop()?.toLowerCase() || 'mp3';
+    const ext: LibraryFileItem['extension'] =
+      rawExt === 'mp4' || rawExt === 'm4a' || rawExt === 'flac' || rawExt === 'opus'
+        ? rawExt
+        : 'mp3';
+    const newId = `local_${Date.now()}`;
+    const newItem: LibraryFileItem = {
+      id: newId,
+      name: file.name,
+      extension: ext,
+      sizeBytes: file.size || 4_200_000,
+      durationSeconds: 198,
+      thumbnail: INITIAL_ITEMS[0]?.thumbnail,
+      folderId: currentFolderId,
+      inSavedMessages: false,
+      isCloudOnly: false,
+      displayPath: `Downloads/TeleTube/${file.name}`,
+      addedAt: Date.now(),
+    };
+    setItems((prev) => [newItem, ...prev]);
+    if (uploadToCloud) {
+      const uploadJob: DownloadJob = {
+        id: `up_${Date.now()}`,
+        source: 'TELEGRAM_UPLOAD',
+        title: file.name.replace(/\.[^.]+$/, ''),
+        isVideo: ext === 'mp4',
+        extension: ext,
+        sizeBytes: newItem.sizeBytes,
+        bytesDownloaded: 0,
+        bytesPerSec: 0,
+        etaSeconds: 0,
+        progress: 4,
+        status: 'QUEUED',
+        phase: 'CONNECTING',
+        statusLine: 'Queued for TeleTube Cloud…',
+        displayPath: newItem.displayPath,
+        cloudChannelTitle: 'TeleTube Cloud',
+        targetFolderId: currentFolderId,
+        targetPlaylistId: null,
+        linkedItemId: newId,
+      };
+      setJobs((prev) => [uploadJob, ...prev]);
+      showToast(`Added ${file.name} & queued for Telegram Cloud`);
+    } else {
+      showToast(`Added ${file.name} to Library`);
+    }
+  };
+
+  const renderSourceDotBadge = (item: LibraryFileItem) => {
+    const isSynced = !item.isCloudOnly && item.inSavedMessages;
+    const isCloud = Boolean(item.isCloudOnly && item.inSavedMessages);
+    const label = isSynced ? 'Synced' : isCloud ? 'Cloud' : 'Device';
+    const dotClass = isSynced
+      ? 'bg-[#1DB954]'
+      : isCloud
+      ? 'bg-[#2AABEE]'
+      : isDark
+      ? 'bg-[#787886]'
+      : 'bg-[#8E8E99]';
+    const textClass = isSynced
+      ? 'text-[#1DB954]'
+      : isCloud
+      ? 'text-[#2AABEE]'
+      : mutedText;
+    return (
+      <span className={`inline-flex shrink-0 items-center gap-1 text-[10px] font-medium ${textClass}`}>
+        <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
+        {label}
+      </span>
+    );
   };
 
   // --- Handlers ---
@@ -1152,6 +1273,7 @@ export function DevicePreview() {
   };
 
   const playMedia = (item: LibraryFileItem, list?: LibraryFileItem[]) => {
+    setPlaybackError(null);
     const now = Date.now();
     const updatedItem = { ...item, playCount: (item.playCount || 0) + 1, lastPlayedAt: now };
     setItems((prev) =>
@@ -1159,6 +1281,12 @@ export function DevicePreview() {
         x.id === item.id ? { ...x, playCount: (x.playCount || 0) + 1, lastPlayedAt: now } : x
       )
     );
+    if (item.isOnlinePreview && !item.thumbnail) {
+      setLastPreviewRetry(() => () => playMedia(item, list));
+      setPlaybackError('Preview source unavailable. Tap Retry or download it.');
+      setActiveTab('player');
+      return;
+    }
     setCurrentItem(updatedItem);
     setQueue(list && list.length > 0 ? list : [updatedItem]);
     setProgressSec(0);
@@ -2876,23 +3004,113 @@ export function DevicePreview() {
                 {/* TAB 2: LIBRARY */}
                 {activeTab === 'library' && (
                   <div className="px-4 pb-6 pt-2">
+                    <input
+                      ref={addFileInputRef}
+                      type="file"
+                      accept="audio/*,video/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleLocalFilePicked(e.target.files?.[0], false);
+                        e.target.value = '';
+                      }}
+                    />
+                    <input
+                      ref={uploadCloudInputRef}
+                      type="file"
+                      accept="audio/*,video/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleLocalFilePicked(e.target.files?.[0], true);
+                        e.target.value = '';
+                      }}
+                    />
                     <div className="flex items-center justify-between">
                       <h1 className="font-display text-2xl font-bold tracking-[-0.03em]">Library</h1>
-                      <div className="flex items-center gap-1">
+                      <div className="relative flex items-center gap-0.5">
                         <button
                           type="button"
-                          onClick={() => setCreateDialog(libraryMode === 'FOLDERS' ? 'folder' : 'playlist')}
-                          className="rounded-lg p-1.5 cursor-pointer"
-                          aria-label="Create new"
+                          onClick={() => triggerCloudSync(false)}
+                          disabled={isCloudSyncing}
+                          className={`rounded-lg p-1.5 cursor-pointer ${isCloudSyncing ? accentText : mutedText}`}
+                          aria-label="Refresh Device and Cloud"
+                          title="Refresh Device & Telegram Cloud"
                         >
-                          {libraryMode === 'FOLDERS' ? (
-                            <FolderPlus className="h-4.5 w-4.5" />
-                          ) : (
-                            <Plus className="h-5 w-5" />
-                          )}
+                          <RefreshCw className={`h-4 w-4 ${isCloudSyncing ? 'animate-spin' : ''}`} />
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowLibraryAddMenu((cur) => !cur)}
+                          className="rounded-lg p-1.5 cursor-pointer"
+                          aria-label="Add to library"
+                        >
+                          <Plus className="h-5 w-5" />
+                        </button>
+                        {showLibraryAddMenu && (
+                          <div
+                            className={`absolute right-0 top-9 z-40 w-52 rounded-2xl border ${borderCol} ${surface} p-1.5 shadow-2xl text-xs`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowLibraryAddMenu(false);
+                                addFileInputRef.current?.click();
+                              }}
+                              className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left cursor-pointer ${
+                                isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                              }`}
+                            >
+                              <FileAudio className="h-3.5 w-3.5" /> Add File
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowLibraryAddMenu(false);
+                                setCreateName('');
+                                setCreateDialog('folder');
+                              }}
+                              className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left cursor-pointer ${
+                                isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                              }`}
+                            >
+                              <FolderPlus className="h-3.5 w-3.5" /> New Folder
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowLibraryAddMenu(false);
+                                setCreateName('');
+                                setCreateDialog('playlist');
+                              }}
+                              className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left cursor-pointer ${
+                                isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                              }`}
+                            >
+                              <ListMusic className="h-3.5 w-3.5" /> New Playlist
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowLibraryAddMenu(false);
+                                uploadCloudInputRef.current?.click();
+                              }}
+                              className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left cursor-pointer ${
+                                isDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
+                              }`}
+                            >
+                              <CloudUpload className="h-3.5 w-3.5 text-[#2AABEE]" /> Upload to Telegram Cloud
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
+
+                    <p className={`mt-0.5 text-[10.5px] tabular-nums ${mutedText}`}>
+                      {isCloudSyncing
+                        ? 'Syncing local files & Telegram Cloud…'
+                        : `${items.filter((i) => !i.isCloudOnly && !i.inSavedMessages).length} device · ${
+                            items.filter((i) => i.isCloudOnly && i.inSavedMessages).length
+                          } cloud · ${items.filter((i) => !i.isCloudOnly && i.inSavedMessages).length} synced`}
+                    </p>
 
                     <div className={`mt-2 flex items-center gap-2 rounded-xl border ${borderCol} ${surface} px-3 py-2`}>
                       <Search className={`h-3.5 w-3.5 shrink-0 ${mutedText}`} />
@@ -2919,18 +3137,17 @@ export function DevicePreview() {
                       )}
                     </div>
 
-                    {/* Quiet Dual-Sync Library strip (Device Music/Video/TeleTube + Telegram Cloud) */}
+                    {/* Quiet Dual-Sync status row (auto + manual refresh for local & Telegram Cloud) */}
                     <div className={`mt-2 flex items-center justify-between gap-2 rounded-xl border ${borderCol} ${surface} px-3 py-1.5`}>
                       <div className="flex min-w-0 items-center gap-2">
-                        <Cloud className={`h-3.5 w-3.5 shrink-0 ${accentText}`} />
+                        <Cloud className="h-3.5 w-3.5 shrink-0 text-[#2AABEE]" />
                         <p className={`truncate text-[10.5px] tabular-nums ${mutedText}`}>
-                          {items.filter((i) => !i.isCloudOnly).length} on device · {items.filter((i) => i.inSavedMessages || i.isCloudOnly).length} in Cloud ·{' '}
-                          {Math.max(1, Math.round((Date.now() - cloudLastSyncAt) / 60000))}m ago
+                          Auto-synced · {Math.max(1, Math.round((Date.now() - cloudLastSyncAt) / 60000))}m ago
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={triggerCloudSync}
+                        onClick={() => triggerCloudSync(false)}
                         disabled={isCloudSyncing}
                         className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10.5px] font-semibold cursor-pointer ${accentText} disabled:opacity-60`}
                       >
@@ -3079,15 +3296,15 @@ export function DevicePreview() {
                                   <p className="truncate text-[12px] font-medium">
                                     {item.name.replace(/\.[^.]+$/, '')}
                                   </p>
-                                  <p className={`truncate text-[10px] tabular-nums ${mutedText}`}>
-                                    {item.albumName ? `${item.albumName} · ` : ''}
-                                    {item.extension.toUpperCase()} · {formatFileSize(item.sizeBytes)} ·{' '}
-                                    {item.inSavedMessages
-                                      ? item.cloudChannelTitle || 'TeleTube Cloud'
-                                      : 'On Device'}
-                                    {item.isEncrypted ? ' · AES-256' : ''}
-                                    {(item.splitPartCount || 0) > 1 ? ` · ${item.splitPartCount} parts` : ''}
-                                  </p>
+                                  <div className="mt-0.5 flex items-center gap-1.5 overflow-hidden">
+                                    {renderSourceDotBadge(item)}
+                                    <p className={`truncate text-[10px] tabular-nums ${mutedText}`}>
+                                      {item.extension.toUpperCase()} · {formatFileSize(item.sizeBytes)}
+                                      {item.albumName ? ` · ${item.albumName}` : ''}
+                                      {item.isEncrypted ? ' · AES-256' : ''}
+                                      {(item.splitPartCount || 0) > 1 ? ` · ${item.splitPartCount} parts` : ''}
+                                    </p>
+                                  </div>
                                 </div>
                               </button>
                               <button
@@ -3283,9 +3500,12 @@ export function DevicePreview() {
                                           alt=""
                                           className="h-9 w-9 rounded-lg object-cover"
                                         />
-                                        <span className="truncate text-[12px] font-medium">
-                                          {tr.name.replace(/\.[^.]+$/, '')}
-                                        </span>
+                                        <div className="min-w-0 flex-1">
+                                          <p className="truncate text-[12px] font-medium">
+                                            {tr.name.replace(/\.[^.]+$/, '')}
+                                          </p>
+                                          {renderSourceDotBadge(tr)}
+                                        </div>
                                       </button>
                                       {idx > 0 && (
                                         <button
@@ -3954,6 +4174,36 @@ export function DevicePreview() {
                         </div>
                       )}
                     </div>
+
+                    {playbackError && (
+                      <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#FF3B5C]/30 bg-[#FF3B5C]/12 px-3 py-2 text-[11px]">
+                        <span className="min-w-0 flex-1 text-[#FFD1DA]">{playbackError}</span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlaybackError(null);
+                              if (lastPreviewRetry) {
+                                lastPreviewRetry();
+                              } else if (currentItem) {
+                                playMedia(currentItem, queue);
+                              }
+                            }}
+                            className="rounded-lg bg-[#E1062C] px-2.5 py-1 text-[10px] font-semibold text-white cursor-pointer"
+                          >
+                            Retry
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPlaybackError(null)}
+                            className="p-0.5 text-[#FFD1DA] cursor-pointer"
+                            aria-label="Dismiss error"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {currentItem ? (
                       <>

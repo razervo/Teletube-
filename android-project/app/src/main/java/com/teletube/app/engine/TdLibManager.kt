@@ -21,8 +21,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -81,6 +85,11 @@ object TdLibManager {
 
     private val _cloudChannel = MutableStateFlow<TelegramCloudChannelInfo?>(null)
     val cloudChannel: StateFlow<TelegramCloudChannelInfo?> = _cloudChannel.asStateFlow()
+
+    private val _cloudChannelUpdated = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+    val cloudChannelUpdated: SharedFlow<Long> = _cloudChannelUpdated.asSharedFlow()
+
+    private val cachedCloudChannelIds = ConcurrentHashMap<String, Long>()
 
     private val fileProgressListeners = ConcurrentHashMap<Int, (Long, Long, String?) -> Unit>()
     private val fileUploadProgressListeners = ConcurrentHashMap<Int, (Long, Long, Boolean) -> Unit>()
@@ -247,12 +256,28 @@ object TdLibManager {
             }
             is TdApi.UpdateMessageSendSucceeded -> {
                 pendingUploads.remove(obj.oldMessageId)?.complete(obj.message)
+                val cloudChatId = cachedCloudChannelIds[accountId]
+                if (cloudChatId != null && obj.message.chatId == cloudChatId) {
+                    parseCloudChannelMediaRecord(accountId, cloudChatId, obj.message)?.let { rec ->
+                        prefs?.upsertTelegramIndexRecord(rec)
+                        _cloudChannelUpdated.tryEmit(cloudChatId)
+                    }
+                }
             }
             is TdApi.UpdateMessageSendFailed -> {
                 val deferred = pendingUploads.remove(obj.oldMessageId)
                 deferred?.completeExceptionally(
                     IllegalStateException(obj.error.message.ifBlank { "Telegram upload failed." })
                 )
+            }
+            is TdApi.UpdateNewMessage -> {
+                val cloudChatId = cachedCloudChannelIds[accountId]
+                if (cloudChatId != null && obj.message.chatId == cloudChatId && obj.message.sendingState == null) {
+                    parseCloudChannelMediaRecord(accountId, cloudChatId, obj.message)?.let { rec ->
+                        prefs?.upsertTelegramIndexRecord(rec)
+                        _cloudChannelUpdated.tryEmit(cloudChatId)
+                    }
+                }
             }
         }
     }
@@ -1280,6 +1305,7 @@ object TdLibManager {
                     title = existing.title.ifBlank { CLOUD_CHANNEL_NAME },
                     isFallbackSavedMessages = existing.id == myUserId
                 )
+                cachedCloudChannelIds[accountId] = existing.id
                 if (accountId == activeAccountId) _cloudChannel.value = info
                 return@withContext info
             }
@@ -1303,6 +1329,7 @@ object TdLibManager {
             if (isChannel && chat.title.equals(CLOUD_CHANNEL_NAME, ignoreCase = true)) {
                 prefs?.setCloudChannel(accountId, chat.id, chat.title)
                 val info = TelegramCloudChannelInfo(chatId = chat.id, title = chat.title, isFallbackSavedMessages = false)
+                cachedCloudChannelIds[accountId] = chat.id
                 if (accountId == activeAccountId) _cloudChannel.value = info
                 return@withContext info
             }
@@ -1327,6 +1354,7 @@ object TdLibManager {
                 title = created.title.ifBlank { CLOUD_CHANNEL_NAME },
                 isFallbackSavedMessages = false
             )
+            cachedCloudChannelIds[accountId] = created.id
             if (accountId == activeAccountId) _cloudChannel.value = info
             return@withContext info
         }
@@ -1339,9 +1367,167 @@ object TdLibManager {
             title = "Saved Messages",
             isFallbackSavedMessages = true
         )
+        cachedCloudChannelIds[accountId] = savedChat.id
         if (accountId == activeAccountId) _cloudChannel.value = fallbackInfo
         fallbackInfo
     }
+
+    /**
+     * Fetches recent media messages from the TeleTube Cloud channel (including files uploaded
+     * outside this app via Telegram mobile/desktop) and merges them cleanly into local index.
+     */
+    suspend fun syncCloudChannelHistory(
+        maxMessages: Int = 200
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val accountId = activeAccountId
+        runCatching {
+            if (accountAuthStates[accountId] !is TelegramAuthState.Ready) {
+                return@runCatching 0
+            }
+            val target = ensureCloudChannel(accountId) ?: return@runCatching 0
+            val collected = mutableListOf<TelegramIndexRecord>()
+            val seenIds = HashSet<Long>()
+            var fromMessageId = 0L
+            var fetchedCount = 0
+            var reachedEnd = false
+
+            while (fetchedCount < maxMessages) {
+                val batch = withTimeoutOrNull(8_000L) {
+                    sendOn<TdApi.Messages>(
+                        accountId,
+                        TdApi.GetChatHistory().apply {
+                            this.chatId = target.chatId
+                            this.fromMessageId = fromMessageId
+                            this.offset = 0
+                            this.limit = 50
+                            this.onlyLocal = false
+                        }
+                    )
+                } ?: break
+
+                val msgs = batch.messages.orEmpty()
+                if (msgs.isEmpty()) {
+                    reachedEnd = true
+                    break
+                }
+                var progressed = false
+                for (msg in msgs) {
+                    if (msg.id > 0L && seenIds.add(msg.id)) {
+                        progressed = true
+                        fetchedCount++
+                        if (msg.sendingState == null) {
+                            parseCloudChannelMediaRecord(accountId, target.chatId, msg)?.let { collected += it }
+                        }
+                    }
+                }
+                val oldestId = msgs.minOfOrNull { it.id } ?: 0L
+                if (!progressed || oldestId <= 0L || oldestId == fromMessageId) {
+                    reachedEnd = true
+                    break
+                }
+                fromMessageId = oldestId
+            }
+
+            val totalSynced = prefs?.mergeCloudChannelRecords(
+                accountId = accountId,
+                chatId = target.chatId,
+                remoteRecords = collected,
+                pruneMissing = reachedEnd && fetchedCount < maxMessages
+            ) ?: collected.size
+            totalSynced
+        }
+    }
+
+    private fun parseCloudChannelMediaRecord(
+        accountId: String,
+        chatId: Long,
+        msg: TdApi.Message
+    ): TelegramIndexRecord? {
+        val mediaExts = setOf("mp3", "m4a", "flac", "opus", "ogg", "wav", "aac", "mp4", "mkv", "webm", "mov")
+        val extracted = when (val c = msg.content) {
+            is TdApi.MessageAudio -> {
+                val fileName = c.audio.fileName.ifBlank {
+                    val base = c.audio.title.ifBlank { "audio_${msg.id}" }
+                    "$base.mp3"
+                }
+                val ext = fileName.substringAfterLast('.', "mp3").lowercase().ifBlank { "mp3" }
+                val localPath = c.audio.audio.local.path.takeIf { c.audio.audio.local.isDownloadingCompleted && it.isNotBlank() }
+                CloudParsedMedia(
+                    fileName = fileName,
+                    extension = ext,
+                    sizeBytes = c.audio.audio.size.coerceAtLeast(c.audio.audio.expectedSize),
+                    mimeType = c.audio.mimeType.ifBlank { "audio/mpeg" },
+                    fileId = c.audio.audio.id,
+                    remoteFileId = c.audio.audio.remote.id,
+                    durationSec = c.audio.duration.toLong().takeIf { it > 0L },
+                    cachedPath = localPath
+                )
+            }
+            is TdApi.MessageVideo -> {
+                val fileName = c.video.fileName.ifBlank { "video_${msg.id}.mp4" }
+                val ext = fileName.substringAfterLast('.', "mp4").lowercase().ifBlank { "mp4" }
+                val localPath = c.video.video.local.path.takeIf { c.video.video.local.isDownloadingCompleted && it.isNotBlank() }
+                CloudParsedMedia(
+                    fileName = fileName,
+                    extension = ext,
+                    sizeBytes = c.video.video.size.coerceAtLeast(c.video.video.expectedSize),
+                    mimeType = c.video.mimeType.ifBlank { "video/mp4" },
+                    fileId = c.video.video.id,
+                    remoteFileId = c.video.video.remote.id,
+                    durationSec = c.video.duration.toLong().takeIf { it > 0L },
+                    cachedPath = localPath
+                )
+            }
+            is TdApi.MessageDocument -> {
+                val rawName = c.document.fileName.ifBlank { return null }
+                val ext = rawName.substringAfterLast('.', "").lowercase()
+                val mime = c.document.mimeType.lowercase()
+                if (ext !in mediaExts && !mime.startsWith("audio/") && !mime.startsWith("video/")) {
+                    return null
+                }
+                val localPath = c.document.document.local.path.takeIf { c.document.document.local.isDownloadingCompleted && it.isNotBlank() }
+                CloudParsedMedia(
+                    fileName = rawName,
+                    extension = ext.ifBlank { if (mime.startsWith("video/")) "mp4" else "mp3" },
+                    sizeBytes = c.document.document.size.coerceAtLeast(c.document.document.expectedSize),
+                    mimeType = c.document.mimeType.ifBlank { "application/octet-stream" },
+                    fileId = c.document.document.id,
+                    remoteFileId = c.document.document.remote.id,
+                    durationSec = null,
+                    cachedPath = localPath
+                )
+            }
+            else -> null
+        } ?: return null
+
+        return TelegramIndexRecord(
+            id = "tg_${chatId}_${msg.id}",
+            fileName = extracted.fileName,
+            extension = extracted.extension,
+            sizeBytes = extracted.sizeBytes,
+            mimeType = extracted.mimeType,
+            fileId = extracted.fileId,
+            remoteFileId = extracted.remoteFileId,
+            messageId = msg.id,
+            chatId = chatId,
+            uploadedAt = (msg.date.toLong() * 1000L).takeIf { it > 0L } ?: System.currentTimeMillis(),
+            verified = extracted.remoteFileId.isNotBlank() || extracted.sizeBytes > 0L,
+            durationSeconds = extracted.durationSec,
+            cachedLocalPath = extracted.cachedPath,
+            accountId = accountId
+        )
+    }
+
+    private data class CloudParsedMedia(
+        val fileName: String,
+        val extension: String,
+        val sizeBytes: Long,
+        val mimeType: String,
+        val fileId: Int,
+        val remoteFileId: String,
+        val durationSec: Long?,
+        val cachedPath: String?
+    )
 
     /**
      * Syncs YouTube, web, OR Telegram search downloads to the private TeleTube Cloud channel.
@@ -1413,6 +1599,7 @@ object TdLibManager {
                     val rec = buildRecordFromMessage(accountId, target.chatId, copied, fileName, sizeBytes, folderId)
                     prefs?.upsertTelegramIndexRecord(rec)
                     onProgress(sizeBytes.coerceAtLeast(1L), sizeBytes.coerceAtLeast(1L))
+                    _cloudChannelUpdated.tryEmit(target.chatId)
                     return@runCatching rec to target
                 }
             }
@@ -1499,21 +1686,35 @@ object TdLibManager {
                 if (prelimFile.remote.isUploadingCompleted) {
                     reportUpload(totalLen, totalLen)
                 } else {
-                    // Fallback GetFile poller guarantees smooth live MB/s updates even when TDLib coalesces events
+                    // Fallback GetFile poller guarantees smooth live MB/s updates and prevents stalling at 100% Verifying
+                    var lastProgressAt = System.currentTimeMillis()
+                    var highestUploaded = prelimFile.remote.uploadedSize
                     pollJob = scope.launch {
                         while (!uploadDone.isCompleted) {
-                            kotlinx.coroutines.delay(250L)
+                            delay(250L)
                             if (uploadDone.isCompleted) break
                             val polled = runCatching { sendOn<TdApi.File>(accountId, TdApi.GetFile(prelimFile.id)) }.getOrNull()
-                                ?: continue
-                            val polledTotal = polled.expectedSize.coerceAtLeast(polled.size).coerceAtLeast(totalLen)
-                            reportUpload(polled.remote.uploadedSize, polledTotal)
-                            if (polled.remote.isUploadingCompleted && !uploadDone.isCompleted) {
+                            if (polled != null) {
+                                val polledTotal = polled.expectedSize.coerceAtLeast(polled.size).coerceAtLeast(totalLen)
+                                if (polled.remote.uploadedSize > highestUploaded) {
+                                    highestUploaded = polled.remote.uploadedSize
+                                    lastProgressAt = System.currentTimeMillis()
+                                }
+                                reportUpload(polled.remote.uploadedSize, polledTotal)
+                                if (polled.remote.isUploadingCompleted && !uploadDone.isCompleted) {
+                                    uploadDone.complete(Unit)
+                                    break
+                                }
+                            }
+                            val idleMs = System.currentTimeMillis() - lastProgressAt
+                            if (highestUploaded >= totalLen && idleMs >= 3_000L && !uploadDone.isCompleted) {
+                                // Upload bytes reached 100% and stayed idle — proceed straight to SendMessage
                                 uploadDone.complete(Unit)
+                                break
                             }
                         }
                     }
-                    uploadDone.await()
+                    withTimeoutOrNull(90_000L) { uploadDone.await() }
                 }
             } finally {
                 pollJob?.cancel()
@@ -1570,7 +1771,7 @@ object TdLibManager {
             if (sent.sendingState != null) {
                 fallbackPollJob = scope.launch {
                     while (!deferred.isCompleted) {
-                        kotlinx.coroutines.delay(250L)
+                        delay(250L)
                         if (deferred.isCompleted) break
                         val polled = runCatching { sendOn<TdApi.File>(accountId, TdApi.GetFile(fallbackFileId)) }.getOrNull()
                             ?: continue
@@ -1582,8 +1783,31 @@ object TdLibManager {
         }
 
         val finalized = try {
-            if (sent.sendingState == null) sent else deferred.await()
+            if (sent.sendingState == null) {
+                sent
+            } else {
+                // Fast bounded server-ack wait with active GetMessage polling so uploads never stall in Verifying
+                var acked: TdApi.Message? = null
+                val deadlineMs = System.currentTimeMillis() + 12_000L
+                while (System.currentTimeMillis() < deadlineMs && !deferred.isCompleted) {
+                    val waitChunk = withTimeoutOrNull(750L) { deferred.await() }
+                    if (waitChunk != null) {
+                        acked = waitChunk
+                        break
+                    }
+                    val fetched = runCatching {
+                        sendOn<TdApi.Message>(accountId, TdApi.GetMessage(targetChatId, sent.id))
+                    }.getOrNull()
+                    if (fetched != null && fetched.sendingState == null) {
+                        acked = fetched
+                        break
+                    }
+                    acked = fetched ?: acked
+                }
+                acked ?: if (deferred.isCompleted) runCatching { deferred.getCompleted() }.getOrNull() ?: sent else sent
+            }
         } finally {
+            pendingUploads.remove(sent.id)
             fallbackPollJob?.cancel()
             if (prelimFile == null && fallbackFileId > 0) {
                 fileUploadProgressListeners.remove(fallbackFileId)
@@ -1601,6 +1825,7 @@ object TdLibManager {
         )
         onProgress(totalLen, totalLen)
         prefs?.upsertTelegramIndexRecord(record)
+        _cloudChannelUpdated.tryEmit(targetChatId)
         return record
     }
 

@@ -412,6 +412,59 @@ class TeleTubePreferences(context: Context) {
         recordCloudTombstone(id)
     }
 
+    /**
+     * Merges media records fetched directly from the TeleTube Cloud channel (including files
+     * uploaded externally outside this app). Preserves existing folder/tag/cachedLocalPath
+     * metadata and prunes deleted messages only when pruneMissing is true.
+     */
+    fun mergeCloudChannelRecords(
+        accountId: String,
+        chatId: Long,
+        remoteRecords: List<TelegramIndexRecord>,
+        pruneMissing: Boolean
+    ): Int {
+        val current = getTelegramIndex()
+        val remoteByMsgId = remoteRecords.associateBy { it.messageId }
+        val keptOtherChats = current.filterNot {
+            it.chatId == chatId && (it.accountId.isBlank() || it.accountId == accountId)
+        }
+        val existingForChat = current.filter {
+            it.chatId == chatId && (it.accountId.isBlank() || it.accountId == accountId)
+        }
+        val existingByMsgId = existingForChat.associateBy { it.messageId }
+        val existingByName = existingForChat.associateBy { it.fileName.lowercase() }
+
+        val mergedForChat = remoteRecords.map { remote ->
+            val prev = existingByMsgId[remote.messageId] ?: existingByName[remote.fileName.lowercase()]
+            if (prev != null) {
+                remote.copy(
+                    cachedLocalPath = prev.cachedLocalPath ?: remote.cachedLocalPath,
+                    folderId = prev.folderId ?: remote.folderId,
+                    tags = prev.tags.ifEmpty { remote.tags },
+                    durationSeconds = remote.durationSeconds ?: prev.durationSeconds,
+                    verified = remote.verified || prev.verified
+                )
+            } else {
+                remote
+            }
+        }.toMutableList()
+
+        if (!pruneMissing) {
+            existingForChat.forEach { prev ->
+                if (prev.messageId !in remoteByMsgId &&
+                    mergedForChat.none { it.fileName.equals(prev.fileName, ignoreCase = true) }
+                ) {
+                    mergedForChat += prev
+                }
+            }
+        }
+
+        val combined = (mergedForChat.sortedByDescending { it.uploadedAt } + keptOtherChats)
+            .distinctBy { it.id }
+        saveTelegramIndex(combined)
+        return mergedForChat.size
+    }
+
     private fun saveTelegramIndex(records: List<TelegramIndexRecord>) {
         val arr = JSONArray()
         records.forEach { r ->

@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.util.Rational
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -127,6 +128,22 @@ class MainActivity : ComponentActivity() {
             var searchSegment by remember { mutableStateOf(SearchSegment.DISCOVER) }
             val snackbarHostState = remember { SnackbarHostState() }
             val haptic = LocalHapticFeedback.current
+            val addLocalFileLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) viewModel.importLocalFileToLibrary(uri, uploadToCloud = false)
+            }
+            val uploadLocalFileLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) viewModel.importLocalFileToLibrary(uri, uploadToCloud = true)
+            }
+
+            LaunchedEffect(currentTab) {
+                if (currentTab == AppDestination.LIBRARY) {
+                    viewModel.syncLibraryAndCloud(silent = true)
+                }
+            }
 
             val activeDownloadCount = downloadJobs.count {
                 it.status == DownloadJobStatus.RUNNING ||
@@ -455,7 +472,9 @@ class MainActivity : ComponentActivity() {
                                     onRenameItem = viewModel::renameMediaItem,
                                     onDeleteItemWithScope = viewModel::deleteMediaItemWithScope,
                                     onNavigateToPlayer = { currentTab = AppDestination.PLAYER },
-                                    onSyncLibrary = viewModel::syncLibraryAndCloud
+                                    onSyncLibrary = { viewModel.syncLibraryAndCloud(silent = false) },
+                                    onAddLocalFile = { addLocalFileLauncher.launch(arrayOf("audio/*", "video/*")) },
+                                    onUploadLocalFileToCloud = { uploadLocalFileLauncher.launch(arrayOf("audio/*", "video/*")) }
                                 )
                                 AppDestination.PLAYER -> PlayerTabScreen(
                                     player = viewModel.playerController.player,
@@ -492,6 +511,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleFullscreen = { viewModel.setVideoFullscreen(!playbackState.isFullscreenVideo) },
                                     onEnterPip = { enterVideoPipMode() },
                                     onDismissError = { viewModel.playerController.clearError() },
+                                    onRetryPlayback = viewModel::retryLastPreview,
                                     onSetGaplessEnabled = { viewModel.playerController.setGaplessEnabled(it) },
                                     onSetCrossfadeSeconds = { viewModel.playerController.setCrossfadeSeconds(it) },
                                     onSetSkipSilenceEnabled = { viewModel.playerController.setSkipSilenceEnabled(it) },
@@ -545,6 +565,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.checkForAppUpdateOnResume()
+        viewModel.syncLibraryAndCloud(silent = true)
     }
 
     private fun applyFullscreenChrome(fullscreen: Boolean) {

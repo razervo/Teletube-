@@ -651,6 +651,25 @@ class TeleTubePlayerController(context: Context) {
         _state.update { it.copy(errorMessage = null) }
     }
 
+    fun showPlaybackError(message: String) {
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                errorMessage = message
+            )
+        }
+    }
+
+    fun startResolvingPreview() {
+        _state.update {
+            it.copy(
+                isBuffering = true,
+                errorMessage = null
+            )
+        }
+    }
+
     private fun pickRadioCandidate(cur: PlaybackUiState): LibraryEntry.MediaFile? {
         val current = cur.currentItem ?: return null
         val inQueueIds = cur.queue.map { it.id }.toSet()

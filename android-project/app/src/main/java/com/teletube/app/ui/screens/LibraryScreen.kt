@@ -18,12 +18,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
@@ -112,9 +114,12 @@ fun LibraryScreen(
     onRenameItem: (LibraryEntry.MediaFile, String) -> Unit,
     onDeleteItemWithScope: (LibraryEntry.MediaFile, DeleteScope) -> Unit,
     onNavigateToPlayer: () -> Unit,
-    onSyncLibrary: () -> Unit = {}
+    onSyncLibrary: () -> Unit = {},
+    onAddLocalFile: () -> Unit = {},
+    onUploadLocalFileToCloud: () -> Unit = {}
 ) {
-    var showCreateDialog by remember { mutableStateOf(false) }
+    var showAddMenu by remember { mutableStateOf(false) }
+    var createDialogMode by remember { mutableStateOf<String?>(null) }
     var newNameText by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
     var moveSheetItem by remember { mutableStateOf<LibraryEntry.MediaFile?>(null) }
@@ -149,28 +154,70 @@ fun LibraryScreen(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 IconButton(onClick = onSyncLibrary) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Sync Device and Cloud", tint = if (uiState.isLibrarySyncing) accent else muted)
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Device and Cloud", tint = if (uiState.isLibrarySyncing) accent else muted)
                 }
                 IconButton(onClick = { showSearch = !showSearch }) {
                     Icon(Icons.Outlined.Search, contentDescription = "Filter library", tint = if (showSearch) accent else muted)
                 }
-                IconButton(onClick = { showCreateDialog = true }) {
-                    Icon(
-                        imageVector = if (uiState.libraryViewMode == LibraryViewMode.FOLDERS) Icons.Outlined.CreateNewFolder else Icons.Outlined.Add,
-                        contentDescription = "Create new",
-                        tint = onBg
-                    )
+                Box {
+                    IconButton(onClick = { showAddMenu = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = "Add to library",
+                            tint = onBg
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showAddMenu,
+                        onDismissRequest = { showAddMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Add File") },
+                            leadingIcon = { Icon(Icons.Outlined.AudioFile, null) },
+                            onClick = {
+                                showAddMenu = false
+                                onAddLocalFile()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("New Folder") },
+                            leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null) },
+                            onClick = {
+                                showAddMenu = false
+                                newNameText = ""
+                                createDialogMode = "folder"
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("New Playlist") },
+                            leadingIcon = { Icon(Icons.Outlined.PlaylistAdd, null) },
+                            onClick = {
+                                showAddMenu = false
+                                newNameText = ""
+                                createDialogMode = "playlist"
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Upload to Telegram Cloud") },
+                            leadingIcon = { Icon(Icons.Outlined.CloudUpload, null, tint = Color(0xFF2AABEE)) },
+                            onClick = {
+                                showAddMenu = false
+                                onUploadLocalFileToCloud()
+                            }
+                        )
+                    }
                 }
             }
         }
 
-        val deviceCount = uiState.allItems.count { !it.isCloudOnly }
-        val cloudCount = uiState.allItems.count { it.telegramRecord != null }
+        val deviceOnlyCount = uiState.allItems.count { !it.isCloudOnly && it.telegramRecord == null }
+        val cloudOnlyCount = uiState.allItems.count { it.isCloudOnly && it.telegramRecord != null }
+        val syncedCount = uiState.allItems.count { !it.isCloudOnly && it.telegramRecord != null }
         Text(
             text = if (uiState.isLibrarySyncing) {
-                "Syncing TeleTube, Music, Video & Telegram Cloud…"
+                "Syncing local files & Telegram Cloud…"
             } else {
-                "$deviceCount on device · $cloudCount in Telegram Cloud"
+                "$deviceOnlyCount device · $cloudOnlyCount cloud · $syncedCount synced"
             },
             style = MaterialTheme.typography.labelSmall,
             color = muted,
@@ -266,10 +313,10 @@ fun LibraryScreen(
         }
     }
 
-    if (showCreateDialog) {
-        val isFolder = uiState.libraryViewMode == LibraryViewMode.FOLDERS
+    createDialogMode?.let { mode ->
+        val isFolder = mode == "folder"
         AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
+            onDismissRequest = { createDialogMode = null },
             containerColor = surface,
             title = { Text(if (isFolder) "New Folder" else "New Playlist") },
             text = {
@@ -286,12 +333,12 @@ fun LibraryScreen(
                         if (isFolder) onCreateFolder(newNameText, uiState.currentFolderId)
                         else onCreatePlaylist(newNameText)
                         newNameText = ""
-                        showCreateDialog = false
+                        createDialogMode = null
                     }
                 ) { Text("Create") }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) { Text("Cancel", color = muted) }
+                TextButton(onClick = { createDialogMode = null }) { Text("Cancel", color = muted) }
             }
         )
     }
@@ -526,18 +573,26 @@ private fun FoldersSection(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        listOfNotNull(
-                            item.albumName,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MediaSourceDotBadge(item)
+                        val meta = listOfNotNull(
                             item.extension.uppercase(),
                             formatFileBytes(item.sizeBytes).takeIf { item.sizeBytes > 0L },
-                            if (item.telegramRecord != null) "TeleTube Cloud" else "On Device"
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                            item.albumName
+                        ).joinToString(" · ")
+                        if (meta.isNotEmpty()) {
+                            Text(
+                                meta,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
                 Box {
                     IconButton(onClick = { menuOpen = true }) {
@@ -725,14 +780,16 @@ private fun PlaylistsSection(
                         size = 40.dp
                     )
                     Spacer(Modifier.width(10.dp))
-                    Text(
-                        track.name.substringBeforeLast('.'),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = onBg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            track.name.substringBeforeLast('.'),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = onBg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        MediaSourceDotBadge(track)
+                    }
                     if (idx > 0) {
                         IconButton(onClick = { onReorderPlaylist(active.id, idx, idx - 1) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Outlined.ArrowUpward, "Move up", modifier = Modifier.size(16.dp), tint = muted)
@@ -811,4 +868,31 @@ private fun buildBreadcrumbs(currentId: String?, folders: List<MediaFolder>): Li
         cursor = cursor.parentId?.let { byId[it] }
     }
     return trail.reversed()
+}
+
+@Composable
+private fun MediaSourceDotBadge(item: LibraryEntry.MediaFile) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val (label, dotColor, textColor) = when {
+        !item.isCloudOnly && item.telegramRecord != null -> Triple("Synced", Color(0xFF1DB954), Color(0xFF1DB954))
+        item.isCloudOnly && item.telegramRecord != null -> Triple("Cloud", Color(0xFF2AABEE), Color(0xFF2AABEE))
+        else -> Triple("Device", muted.copy(alpha = 0.65f), muted)
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .background(dotColor, CircleShape)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = textColor,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+    }
 }
