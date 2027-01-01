@@ -168,7 +168,7 @@ object DownloadQueueManager {
                     job.copy(
                         fileName = matched.name,
                         displayPath = matched.displayPath,
-                        sizeBytes = if (matched.sizeBytes > 0L) matched.sizeBytes else job.sizeBytes,
+                        totalBytes = if (matched.sizeBytes > 0L) matched.sizeBytes else job.totalBytes,
                         statusLine = syncedLine
                     )
                 } else job
