@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   BarChart3,
   Bell,
@@ -15,7 +16,9 @@ import {
   Download,
   DownloadCloud,
   ExternalLink,
+  File,
   FileAudio,
+  Film,
   Filter,
   Folder,
   FolderOpen,
@@ -23,8 +26,10 @@ import {
   GripVertical,
   HardDrive,
   Headphones,
+  History,
   Info,
   Library,
+  Link2,
   ListMusic,
   Loader2,
   ListEnd,
@@ -70,6 +75,7 @@ import { TeleTubeLogo } from './TeleTubeLogo';
 import {
   accentColorForTitle,
   buildFormatOptions,
+  buildTorrentFromMagnet,
   buildYoutubeSearchResults,
   CatalogArtist,
   CatalogRelease,
@@ -88,24 +94,33 @@ import {
   INITIAL_FOLDERS,
   INITIAL_ITEMS,
   INITIAL_PLAYLISTS,
+  LIBRARY_MEDIA_FILTERS,
   LibraryFileItem,
+  LibraryMediaFilter,
   LibraryViewMode,
   LocalRetentionPolicy,
   MediaFolder,
   OUTPUT_PRESETS,
   ReleaseType,
   SAMPLE_CATALOG_RELEASES,
+  SAMPLE_DRONE_THUMB,
   SAMPLE_TELEGRAM_RESULTS,
+  SAMPLE_TORRENT_RESULTS,
   SAMPLE_UPDATE_INFO,
+  STUDIO_THUMB,
   sanitizeFolderName,
   sanitizeRelativeSubpath,
+  SEARCH_FORMAT_FILTERS,
+  SearchFormatFilter,
   SearchResultItem,
   searchSampleCatalog,
+  searchSampleTorrents,
   SMART_PLAYLISTS,
   SmartPlaylistId,
   TelegramAccountItem,
   TelegramSearchItem,
   ThemePreference,
+  TorrentSearchResult,
   TransferPhase,
   UNIFIED_SEARCH_FILTERS,
   UnifiedSearchFilter,
@@ -115,7 +130,7 @@ type BottomTab = 'search' | 'library' | 'player' | 'settings';
 type SearchSegment = 'discover' | 'downloads';
 type VideoAspectMode = 'Fit' | 'Fill' | 'Zoom';
 type AuthPhase = 'phone' | 'otp' | 'ready';
-type AudioStageTab = 'art' | 'lyrics' | 'eq';
+type AudioStageTab = 'art' | 'lyrics' | 'queue' | 'eq';
 
 interface EngineComponentRow {
   id: string;
@@ -171,14 +186,23 @@ export function DevicePreview() {
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 4-tab navigation (merged Search & Downloads hub)
+  // 4-tab navigation (merged Search & Downloads hub) + zero-jump history stack
   const [activeTab, setActiveTab] = useState<BottomTab>('search');
+  const [tabHistory, setTabHistory] = useState<BottomTab[]>([]);
   const [searchSegment, setSearchSegment] = useState<SearchSegment>('discover');
   const [themePref, setThemePref] = useState<ThemePreference>('DARK');
+  const mainViewportRef = useRef<HTMLDivElement | null>(null);
+  const libraryScrollPositions = useRef<Record<string, number>>({});
 
-  // Unified Search state (Saved + Telegram joined/public channels + Web)
+  // Unified Search state (Saved + Telegram joined/public channels + Web + Torrents)
   const [query, setQuery] = useState('');
   const [searchFilter, setSearchFilter] = useState<UnifiedSearchFilter>('ALL');
+  const [searchFormatFilter, setSearchFormatFilter] = useState<SearchFormatFilter>('ALL');
+  const [recentSearches, setRecentSearches] = useState<string[]>([
+    'Midnight Synth Anthology',
+    'The Midnight Drift',
+    'Kyoto Lo-Fi',
+  ]);
   const [isSearching, setIsSearching] = useState(false);
   const [simulateTgError, setSimulateTgError] = useState(false);
   const [tgSearchError, setTgSearchError] = useState<string | null>(null);
@@ -202,6 +226,14 @@ export function DevicePreview() {
     | null
   >(null);
   const [searchNewPlaylistName, setSearchNewPlaylistName] = useState('');
+  const torrentFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [torrentSheet, setTorrentSheet] = useState<{
+    result: TorrentSearchResult;
+    loading: boolean;
+    selectedIndices: number[];
+    targetFolderId: string | null;
+    uploadToCloud: boolean;
+  } | null>(null);
 
   // Preview & File Selection sheet
   const [previewTarget, setPreviewTarget] = useState<SearchResultItem | null>(null);
@@ -218,8 +250,9 @@ export function DevicePreview() {
   const [selectedCatalogTrackIds, setSelectedCatalogTrackIds] = useState<string[]>([]);
   const [discographyFormat, setDiscographyFormat] = useState<'mp3_320' | 'm4a' | 'mp3_192'>('mp3_320');
 
-  // Library state
+  // Library state (Minimal list-only file manager)
   const [libraryMode, setLibraryMode] = useState<LibraryViewMode | 'SMART' | 'INSIGHTS'>('FOLDERS');
+  const [libraryMediaFilter, setLibraryMediaFilter] = useState<LibraryMediaFilter>('ALL');
   const [selectedSmartPlaylist, setSelectedSmartPlaylist] = useState<SmartPlaylistId>('recent');
   const [cloudLastSyncAt, setCloudLastSyncAt] = useState<number>(() => Date.now() - 120_000);
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
@@ -721,19 +754,30 @@ export function DevicePreview() {
     return buildYoutubeSearchResults(q);
   }, [detectedWebUrl, effectiveSearchKeyword]);
 
+  const torrentMatches = useMemo(() => {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    if (/^magnet:\?/i.test(trimmed)) {
+      return [buildTorrentFromMagnet(trimmed)];
+    }
+    if (isNonTelegramUrl) return [];
+    return searchSampleTorrents(effectiveSearchKeyword);
+  }, [query, effectiveSearchKeyword, isNonTelegramUrl]);
+
   const catalogMatches = useMemo(() => {
     const q = effectiveSearchKeyword;
-    if (!q || isNonTelegramUrl) return { artists: [], albums: [], tracks: [] };
+    if (!q || isNonTelegramUrl || /^magnet:\?/i.test(query.trim())) return { artists: [], albums: [], tracks: [] };
     return searchSampleCatalog(q);
-  }, [effectiveSearchKeyword, isNonTelegramUrl]);
+  }, [effectiveSearchKeyword, isNonTelegramUrl, query]);
 
   type RankedEntry =
-    | { kind: 'ARTIST'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: CatalogArtist }
-    | { kind: 'ALBUM'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: CatalogRelease }
-    | { kind: 'CATALOG_TRACK'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: CatalogTrack }
-    | { kind: 'LIBRARY'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: LibraryFileItem }
-    | { kind: 'TELEGRAM'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: TelegramSearchItem }
-    | { kind: 'YOUTUBE'; key: string; score: number; isVideo: boolean; isAudio: boolean; item: SearchResultItem };
+    | { kind: 'ARTIST'; key: string; score: number; isVideo: boolean; isAudio: boolean; extensions: string[]; item: CatalogArtist }
+    | { kind: 'ALBUM'; key: string; score: number; isVideo: boolean; isAudio: boolean; extensions: string[]; item: CatalogRelease }
+    | { kind: 'CATALOG_TRACK'; key: string; score: number; isVideo: boolean; isAudio: boolean; extensions: string[]; item: CatalogTrack }
+    | { kind: 'TORRENT'; key: string; score: number; isVideo: boolean; isAudio: boolean; extensions: string[]; item: TorrentSearchResult }
+    | { kind: 'LIBRARY'; key: string; score: number; isVideo: boolean; isAudio: boolean; extensions: string[]; item: LibraryFileItem }
+    | { kind: 'TELEGRAM'; key: string; score: number; isVideo: boolean; isAudio: boolean; extensions: string[]; item: TelegramSearchItem }
+    | { kind: 'YOUTUBE'; key: string; score: number; isVideo: boolean; isAudio: boolean; extensions: string[]; item: SearchResultItem };
 
   const rankedEntries = useMemo<RankedEntry[]>(() => {
     const q = effectiveSearchKeyword.toLowerCase();
@@ -759,6 +803,7 @@ export function DevicePreview() {
         score: scoreText(item.name, '', 26),
         isVideo: false,
         isAudio: true,
+        extensions: ['mp3', 'flac', 'm4a'],
         item,
       })),
       ...catalogMatches.albums.map((item) => ({
@@ -767,6 +812,7 @@ export function DevicePreview() {
         score: scoreText(item.title, item.artistName, 22),
         isVideo: false,
         isAudio: true,
+        extensions: ['mp3', 'flac', 'm4a'],
         item,
       })),
       ...catalogMatches.tracks.map((item) => ({
@@ -775,6 +821,16 @@ export function DevicePreview() {
         score: scoreText(item.title, `${item.artist} ${item.albumTitle}`, 20),
         isVideo: false,
         isAudio: true,
+        extensions: ['mp3', 'flac', 'm4a'],
+        item,
+      })),
+      ...torrentMatches.map((item) => ({
+        kind: 'TORRENT' as const,
+        key: `tor_${item.id}`,
+        score: scoreText(item.title, item.category, 14) + Math.min(20, Math.floor(item.seeders / 3)),
+        isVideo: item.files.some((f) => f.isVideo),
+        isAudio: item.files.some((f) => f.isAudio),
+        extensions: Array.from(new Set(item.files.map((f) => f.extension.toLowerCase()))),
         item,
       })),
       ...savedMatches.map((item) => ({
@@ -783,6 +839,7 @@ export function DevicePreview() {
         score: scoreText(item.name.replace(/\.[^.]+$/, ''), item.albumName || item.sourceLabel || '', 18),
         isVideo: item.extension === 'mp4',
         isAudio: item.extension !== 'mp4',
+        extensions: [item.extension.toLowerCase()],
         item,
       })),
       ...tgMatches.map((item) => ({
@@ -791,6 +848,7 @@ export function DevicePreview() {
         score: scoreText(item.title, item.chatTitle, item.isSavedMessages ? 12 : 4),
         isVideo: item.isVideo,
         isAudio: !item.isVideo,
+        extensions: [item.extension.toLowerCase()],
         item,
       })),
       ...webMatches.map((item) => ({
@@ -799,41 +857,71 @@ export function DevicePreview() {
         score: scoreText(item.title, item.channel, 6),
         isVideo: true,
         isAudio: true,
+        extensions: ['mp3', 'm4a', 'flac', 'mp4'],
         item,
       })),
     ];
     return list.sort((a, b) => b.score - a.score);
-  }, [query, catalogMatches, savedMatches, tgMatches, webMatches]);
+  }, [effectiveSearchKeyword, catalogMatches, torrentMatches, savedMatches, tgMatches, webMatches]);
 
   const showCatalogCarousels =
-    searchFilter === 'ALL' && (catalogMatches.artists.length > 0 || catalogMatches.albums.length > 0);
+    searchFilter === 'ALL' &&
+    searchFormatFilter === 'ALL' &&
+    (catalogMatches.artists.length > 0 || catalogMatches.albums.length > 0);
 
   const filteredRankedEntries = useMemo(() => {
-    switch (searchFilter) {
-      case 'TOP_MATCH':
-        return rankedEntries.slice(0, 6);
-      case 'ARTISTS':
-        return rankedEntries.filter((e) => e.kind === 'ARTIST');
-      case 'ALBUMS':
-        return rankedEntries.filter((e) => e.kind === 'ALBUM');
-      case 'TRACKS':
-        return rankedEntries.filter((e) => e.kind === 'CATALOG_TRACK');
-      case 'AUDIO':
-        return rankedEntries.filter((e) => e.isAudio);
-      case 'VIDEO':
-        return rankedEntries.filter((e) => e.isVideo);
-      case 'TELEGRAM':
-        return rankedEntries.filter((e) => e.kind === 'TELEGRAM');
-      case 'YOUTUBE':
-        return rankedEntries.filter((e) => e.kind === 'YOUTUBE');
-      case 'LIBRARY':
-        return rankedEntries.filter((e) => e.kind === 'LIBRARY');
-      default:
-        return showCatalogCarousels
-          ? rankedEntries.filter((e) => e.kind !== 'ARTIST' && e.kind !== 'ALBUM')
-          : rankedEntries;
-    }
-  }, [rankedEntries, searchFilter, showCatalogCarousels]);
+    const bySource = (() => {
+      switch (searchFilter) {
+        case 'TOP_MATCH':
+          return rankedEntries.slice(0, 6);
+        case 'ARTISTS':
+          return rankedEntries.filter((e) => e.kind === 'ARTIST');
+        case 'ALBUMS':
+          return rankedEntries.filter((e) => e.kind === 'ALBUM');
+        case 'TRACKS':
+          return rankedEntries.filter((e) => e.kind === 'CATALOG_TRACK');
+        case 'AUDIO':
+          return rankedEntries.filter((e) => e.isAudio);
+        case 'VIDEO':
+          return rankedEntries.filter((e) => e.isVideo);
+        case 'TELEGRAM':
+          return rankedEntries.filter((e) => e.kind === 'TELEGRAM');
+        case 'YOUTUBE':
+          return rankedEntries.filter((e) => e.kind === 'YOUTUBE');
+        case 'TORRENTS':
+          return rankedEntries.filter((e) => e.kind === 'TORRENT');
+        case 'LIBRARY':
+          return rankedEntries.filter((e) => e.kind === 'LIBRARY');
+        default:
+          return showCatalogCarousels
+            ? rankedEntries.filter((e) => e.kind !== 'ARTIST' && e.kind !== 'ALBUM')
+            : rankedEntries;
+      }
+    })();
+
+    return bySource.filter((e) => {
+      switch (searchFormatFilter) {
+        case 'ALL':
+          return true;
+        case 'AUDIO':
+          return e.isAudio;
+        case 'VIDEO':
+          return e.isVideo;
+        case 'MP3':
+          return e.extensions.includes('mp3');
+        case 'M4A':
+          return e.extensions.includes('m4a');
+        case 'FLAC':
+          return e.extensions.includes('flac');
+        case 'MP4':
+          return e.extensions.includes('mp4');
+        case 'MKV':
+          return e.extensions.includes('mkv');
+        default:
+          return true;
+      }
+    });
+  }, [rankedEntries, searchFilter, searchFormatFilter, showCatalogCarousels]);
 
   const activeAccount = accounts.find((a) => a.id === activeAccountId) || accounts[0];
   const activeJobs = jobs.filter(
@@ -878,18 +966,37 @@ export function DevicePreview() {
   const currentFolderItems = useMemo(() => {
     const q = libraryFilter.trim().toLowerCase();
     const order = activeFolder?.manualOrder || rootOrder;
-    const raw = items.filter(
-      (i) => i.folderId === currentFolderId && (!q || i.name.toLowerCase().includes(q))
-    );
+    const raw = items.filter((i) => {
+      if (i.folderId !== currentFolderId) return false;
+      if (q && !i.name.toLowerCase().includes(q)) return false;
+      const isVid = i.extension === 'mp4';
+      switch (libraryMediaFilter) {
+        case 'AUDIO':
+          return !isVid;
+        case 'VIDEO':
+          return isVid;
+        case 'CLOUD':
+          return i.inSavedMessages || Boolean(i.isCloudOnly);
+        case 'LOCAL':
+          return !i.isCloudOnly;
+        default:
+          return true;
+      }
+    });
     if (activeSortMode === 'NEWEST') return [...raw].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
     if (activeSortMode === 'NAME') return [...raw].sort((a, b) => a.name.localeCompare(b.name));
     if (activeSortMode === 'SIZE') return [...raw].sort((a, b) => b.sizeBytes - a.sizeBytes);
+    if (activeSortMode === 'FORMAT') {
+      return [...raw].sort(
+        (a, b) => a.extension.localeCompare(b.extension) || a.name.localeCompare(b.name)
+      );
+    }
     return [...raw].sort((a, b) => {
       const ia = order.indexOf(a.id);
       const ib = order.indexOf(b.id);
       return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
     });
-  }, [items, currentFolderId, libraryFilter, activeFolder, rootOrder, activeSortMode]);
+  }, [items, currentFolderId, libraryFilter, libraryMediaFilter, activeFolder, rootOrder, activeSortMode]);
 
   const childFolders = useMemo(() => {
     const q = libraryFilter.trim().toLowerCase();
@@ -1390,9 +1497,251 @@ export function DevicePreview() {
     showToast(`Queued ${preset.label} (fixed preset)`);
   };
 
+  const navigateToTab = (target: BottomTab) => {
+    if (activeTab === target) return;
+    setTabHistory((prev) => [...prev.filter((t) => t !== activeTab), activeTab].slice(-8));
+    setActiveTab(target);
+  };
+
+  const openFolderPreservingScroll = (nextFolderId: string | null) => {
+    if (mainViewportRef.current) {
+      libraryScrollPositions.current[`fld_${currentFolderId || 'root'}`] = mainViewportRef.current.scrollTop;
+    }
+    setCurrentFolderId(nextFolderId);
+    window.requestAnimationFrame(() => {
+      if (mainViewportRef.current) {
+        mainViewportRef.current.scrollTop = libraryScrollPositions.current[`fld_${nextFolderId || 'root'}`] || 0;
+      }
+    });
+  };
+
+  const canGoBack = Boolean(
+    showMandatoryUpdateDialog ||
+      torrentSheet ||
+      selectedArtist ||
+      previewTarget ||
+      openFileModal ||
+      openFolderModal ||
+      bulkMoveIds ||
+      bulkPlaylistIds ||
+      bulkDeleteIds ||
+      moveSheetItem ||
+      playlistSheetItem ||
+      renameDialogItem ||
+      deleteDialogTarget ||
+      fileDetailsItem ||
+      selectionMode ||
+      (activeTab === 'library' &&
+        (libraryFilter ||
+          (libraryMode === 'FOLDERS' && currentFolderId !== null) ||
+          (libraryMode === 'PLAYLISTS' && activePlaylistId !== null) ||
+          libraryMode !== 'FOLDERS')) ||
+      (activeTab === 'player' && (isFullscreen || audioStageTab !== 'art')) ||
+      (activeTab === 'search' && searchSegment === 'downloads') ||
+      tabHistory.length > 0 ||
+      activeTab !== 'search'
+  );
+
+  const handlePreviewBack = () => {
+    if (showMandatoryUpdateDialog) {
+      setShowMandatoryUpdateDialog(false);
+      return;
+    }
+    if (torrentSheet) {
+      setTorrentSheet(null);
+      return;
+    }
+    if (selectedArtist) {
+      setSelectedArtist(null);
+      return;
+    }
+    if (previewTarget) {
+      setPreviewTarget(null);
+      return;
+    }
+    if (openFileModal) {
+      setOpenFileModal(null);
+      return;
+    }
+    if (openFolderModal) {
+      setOpenFolderModal(null);
+      return;
+    }
+    if (bulkMoveIds) {
+      setBulkMoveIds(null);
+      return;
+    }
+    if (bulkPlaylistIds) {
+      setBulkPlaylistIds(null);
+      return;
+    }
+    if (bulkDeleteIds) {
+      setBulkDeleteIds(null);
+      return;
+    }
+    if (moveSheetItem) {
+      setMoveSheetItem(null);
+      return;
+    }
+    if (playlistSheetItem) {
+      setPlaylistSheetItem(null);
+      return;
+    }
+    if (renameDialogItem) {
+      setRenameDialogItem(null);
+      return;
+    }
+    if (deleteDialogTarget) {
+      setDeleteDialogTarget(null);
+      return;
+    }
+    if (fileDetailsItem) {
+      setFileDetailsItem(null);
+      return;
+    }
+    if (selectionMode) {
+      setSelectionMode(false);
+      setSelectedItemIds([]);
+      return;
+    }
+    if (activeTab === 'library') {
+      if (libraryFilter) {
+        setLibraryFilter('');
+        return;
+      }
+      if (libraryMode === 'FOLDERS' && currentFolderId !== null) {
+        const cur = folders.find((f) => f.id === currentFolderId);
+        openFolderPreservingScroll(cur?.parentId ?? null);
+        return;
+      }
+      if (libraryMode === 'PLAYLISTS' && activePlaylistId !== null) {
+        setActivePlaylistId(null);
+        return;
+      }
+      if (libraryMode !== 'FOLDERS') {
+        setLibraryMode('FOLDERS');
+        return;
+      }
+    }
+    if (activeTab === 'player') {
+      if (isFullscreen) {
+        setIsFullscreen(false);
+        return;
+      }
+      if (audioStageTab !== 'art') {
+        setAudioStageTab('art');
+        return;
+      }
+    }
+    if (activeTab === 'search' && searchSegment === 'downloads') {
+      setSearchSegment('discover');
+      return;
+    }
+    if (tabHistory.length > 0) {
+      const prev = tabHistory[tabHistory.length - 1];
+      setTabHistory((h) => h.slice(0, -1));
+      setActiveTab(prev);
+      return;
+    }
+    if (activeTab !== 'search') {
+      setActiveTab('search');
+    }
+  };
+
+  const inspectTorrentResult = (result: TorrentSearchResult) => {
+    setTorrentSheet({
+      result,
+      loading: true,
+      selectedIndices: result.files.map((f) => f.index),
+      targetFolderId: currentFolderId,
+      uploadToCloud: autoUpload,
+    });
+    window.setTimeout(() => {
+      setTorrentSheet((cur) => (cur ? { ...cur, loading: false } : null));
+    }, 320);
+  };
+
+  const inspectMagnetUri = (magnet: string) => {
+    const built = buildTorrentFromMagnet(magnet);
+    inspectTorrentResult(built);
+  };
+
+  const handleTorrentFilePicked = (file: File | undefined) => {
+    if (!file) return;
+    const baseName = file.name.replace(/\.torrent$/i, '');
+    const custom: TorrentSearchResult = {
+      id: `tor_file_${Date.now()}`,
+      title: baseName,
+      infoHash: 'localfile01928374655647382910abcdef1234',
+      magnetUri: `magnet:?xt=urn:btih:localfile01928374655647382910&dn=${encodeURIComponent(baseName)}`,
+      sizeBytes: 248_600_000,
+      seeders: 22,
+      leechers: 3,
+      category: 'Local .torrent',
+      fileCountHint: 4,
+      files: [
+        { index: 1, path: `${baseName} - 01 Opening.flac`, sizeBytes: 62_400_000, extension: 'flac', isVideo: false, isAudio: true },
+        { index: 2, path: `${baseName} - 02 Studio Take.mp3`, sizeBytes: 14_200_000, extension: 'mp3', isVideo: false, isAudio: true },
+        { index: 3, path: `${baseName} - 03 Encore.m4a`, sizeBytes: 22_000_000, extension: 'm4a', isVideo: false, isAudio: true },
+        { index: 4, path: `${baseName} - Live Cut (1080p).mp4`, sizeBytes: 150_000_000, extension: 'mp4', isVideo: true, isAudio: false },
+      ],
+    };
+    inspectTorrentResult(custom);
+  };
+
+  const confirmTorrentSheetDownload = () => {
+    if (!torrentSheet) return;
+    const chosenFiles = torrentSheet.result.files.filter((f) =>
+      torrentSheet.selectedIndices.includes(f.index)
+    );
+    if (chosenFiles.length === 0) return;
+
+    const totalSize = chosenFiles.reduce((s, f) => s + f.sizeBytes, 0);
+    const primary = chosenFiles[0];
+    const cleanExt: DownloadJob['extension'] =
+      primary.extension === 'mp4' ||
+      primary.extension === 'mkv' ||
+      primary.extension === 'm4a' ||
+      primary.extension === 'flac' ||
+      primary.extension === 'opus'
+        ? (primary.extension === 'mkv' ? 'mp4' : primary.extension)
+        : 'mp3';
+
+    const newJob: DownloadJob = {
+      id: `torjob_${Date.now()}`,
+      source: 'TORRENT_MAGNET',
+      title: `${torrentSheet.result.title} (${chosenFiles.length} file${chosenFiles.length === 1 ? '' : 's'})`,
+      isVideo: chosenFiles.some((f) => f.isVideo) && !chosenFiles.every((f) => f.isAudio),
+      extension: cleanExt,
+      sizeBytes: totalSize,
+      bytesDownloaded: 0,
+      bytesPerSec: 0,
+      etaSeconds: 5,
+      progress: 4,
+      status: 'RUNNING',
+      statusLine: `aria2c --select-file=${torrentSheet.selectedIndices.join(',')} · ${torrentSheet.result.seeders} seeds`,
+      thumbnail: chosenFiles.some((f) => f.isVideo) ? SAMPLE_DRONE_THUMB : STUDIO_THUMB,
+      targetFolderId: torrentSheet.targetFolderId,
+      targetPlaylistId: null,
+      cloudChannelTitle: torrentSheet.uploadToCloud ? 'TeleTube Cloud' : undefined,
+      selectedFileIndices: torrentSheet.selectedIndices,
+    };
+
+    setJobs((prev) => [newJob, ...prev]);
+    setTorrentSheet(null);
+    navigateToTab('search');
+    setSearchSegment('downloads');
+    showToast(`aria2c fetching ${chosenFiles.length} selected file${chosenFiles.length === 1 ? '' : 's'}`);
+  };
+
   const submitOmnibox = () => {
     const trimmed = query.trim();
     if (!trimmed) return;
+    setRecentSearches((prev) => [trimmed, ...prev.filter((x) => x.toLowerCase() !== trimmed.toLowerCase())].slice(0, 6));
+    if (/^magnet:\?/i.test(trimmed)) {
+      inspectMagnetUri(trimmed);
+      return;
+    }
     if (extractTelegramHandle(trimmed)) {
       setSearchFilter('ALL');
       return;
@@ -2024,9 +2373,23 @@ export function DevicePreview() {
         <div className="pointer-events-none absolute top-[18px] left-1/2 z-40 h-[24px] w-[108px] -translate-x-1/2 rounded-full bg-black" />
 
         <div className={`relative flex h-full w-full flex-col overflow-hidden rounded-[36px] ${bgMain}`}>
-          {/* Status bar */}
-          <div className={`flex h-10 shrink-0 items-center justify-between px-6 pt-2 text-[11px] font-semibold tabular-nums ${mutedText}`}>
-            <span>9:41</span>
+          {/* Status bar + active Back navigation button */}
+          <div className={`flex h-10 shrink-0 items-center justify-between px-5 pt-2 text-[11px] font-semibold tabular-nums ${mutedText}`}>
+            <div className="flex items-center gap-2">
+              {authPhase === 'ready' && !isAddingAccount && canGoBack && (
+                <button
+                  type="button"
+                  onClick={handlePreviewBack}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                    isDark ? 'bg-white/10 text-white hover:bg-white/15' : 'bg-black/[0.07] text-[#09090D] hover:bg-black/10'
+                  }`}
+                  aria-label="Navigate back"
+                >
+                  <ArrowLeft className="h-3 w-3" /> Back
+                </button>
+              )}
+              <span>9:41</span>
+            </div>
             <span>5G</span>
           </div>
 
@@ -2158,7 +2521,7 @@ export function DevicePreview() {
           ) : (
             <>
               {/* Main Tab Viewport */}
-              <div className="studio-scroll relative flex-1 overflow-y-auto">
+              <div ref={mainViewportRef} className="studio-scroll relative flex-1 overflow-y-auto">
                 {/* TAB 1: COMBINED SEARCH & DOWNLOADS HUB */}
                 {activeTab === 'search' && searchSegment === 'discover' && (
                   <div className="px-4 pb-6 pt-2">
@@ -2231,13 +2594,23 @@ export function DevicePreview() {
                       </div>
                     )}
 
+                    <input
+                      ref={torrentFileInputRef}
+                      type="file"
+                      accept=".torrent,application/x-bittorrent"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleTorrentFilePicked(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
                     <form
                       autoComplete="off"
                       onSubmit={(e) => {
                         e.preventDefault();
                         submitOmnibox();
                       }}
-                      className={`mt-3 flex items-center gap-2 rounded-2xl border ${borderCol} ${surface} px-3.5 py-2.5`}
+                      className={`mt-3 flex items-center gap-1.5 rounded-2xl border ${borderCol} ${surface} px-3 py-2`}
                     >
                       <Search className={`h-4 w-4 shrink-0 ${mutedText}`} />
                       <input
@@ -2250,15 +2623,17 @@ export function DevicePreview() {
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
                         placeholder={
-                          searchFilter === 'TELEGRAM'
+                          searchFilter === 'TORRENTS'
+                            ? 'Search torrents or paste magnet:?'
+                            : searchFilter === 'TELEGRAM'
                             ? 'Paste t.me/ link or search Telegram'
                             : searchFilter === 'ARTISTS'
                             ? 'Type an artist name'
                             : searchFilter === 'TRACKS'
-                            ? 'Type a song or archive query'
+                            ? 'Type a song or catalog query'
                             : searchFilter === 'YOUTUBE'
                             ? 'Paste a YouTube link or search'
-                            : 'Artist, album, song, Telegram, or link'
+                            : 'Song, artist, t.me, magnet:?, or link'
                         }
                         className="w-full bg-transparent text-xs outline-none placeholder:text-[#787886]"
                       />
@@ -2266,31 +2641,43 @@ export function DevicePreview() {
                         <button
                           type="button"
                           onClick={() => setQuery('')}
-                          className={`${mutedText} cursor-pointer`}
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${mutedText} cursor-pointer`}
                           aria-label="Clear search"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              const clip = await navigator.clipboard?.readText();
-                              if (clip?.trim()) {
-                                setQuery(clip.trim());
-                                return;
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => torrentFileInputRef.current?.click()}
+                            title="Inspect .torrent file"
+                            className={`flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[10px] font-semibold cursor-pointer ${surfaceSubtle} ${mutedText}`}
+                          >
+                            <Link2 className="h-3 w-3" /> .torrent
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const clip = await navigator.clipboard?.readText();
+                                if (clip?.trim()) {
+                                  const trimmed = clip.trim();
+                                  setQuery(trimmed);
+                                  if (/^magnet:\?/i.test(trimmed)) inspectMagnetUri(trimmed);
+                                  return;
+                                }
+                              } catch {
+                                // clipboard unavailable in sandbox
                               }
-                            } catch {
-                              // clipboard unavailable in sandbox
-                            }
-                            showToast('Clipboard is empty — paste a link manually');
-                            searchInputRef.current?.focus();
-                          }}
-                          className={`shrink-0 rounded-lg px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer ${accentText}`}
-                        >
-                          Paste
-                        </button>
+                              showToast('Clipboard empty — paste magnet:? or URL manually');
+                              searchInputRef.current?.focus();
+                            }}
+                            className={`shrink-0 rounded-lg px-2 py-1 text-[10.5px] font-semibold cursor-pointer ${accentText}`}
+                          >
+                            Paste
+                          </button>
+                        </>
                       )}
                     </form>
 
@@ -2309,9 +2696,69 @@ export function DevicePreview() {
                       </div>
                     )}
 
-                    {/* Clean Idle Discovery Canvas: Recently Saved only (no Browse Sources or Explore banner) */}
+                    {/* Clean Zero-State Discovery Canvas: .torrent / Magnet quick inspect, Recent Searches, Recently Saved */}
                     {!query.trim() ? (
-                      <div className="mt-4">
+                      <div className="mt-4 space-y-4">
+                        <div className={`flex items-center justify-between gap-2 rounded-2xl border ${borderCol} ${surface} px-3.5 py-2.5`}>
+                          <button
+                            type="button"
+                            onClick={() => inspectTorrentResult(SAMPLE_TORRENT_RESULTS[0])}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                          >
+                            <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${isDark ? 'bg-[#1DB954]/15 text-[#1DB954]' : 'bg-[#15803D]/15 text-[#15803D]'}`}>
+                              <Link2 className="h-4 w-4" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-[11.5px] font-semibold">Inspect Torrent or Magnet</p>
+                              <p className={`truncate text-[10px] ${mutedText}`}>Pick individual audio/video files via aria2c</p>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => torrentFileInputRef.current?.click()}
+                            className={`shrink-0 rounded-lg border ${borderCol} px-2.5 py-1.5 text-[10px] font-semibold cursor-pointer`}
+                          >
+                            Open File
+                          </button>
+                        </div>
+
+                        {recentSearches.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <p className={`text-[11px] font-semibold ${mutedText}`}>Recent Searches</p>
+                              <button
+                                type="button"
+                                onClick={() => setRecentSearches([])}
+                                className={`text-[10px] font-medium cursor-pointer ${mutedText}`}
+                              >
+                                Clear
+                              </button>
+                            </div>
+                            <div className={`divide-y ${dividerCol}`}>
+                              {recentSearches.map((term) => (
+                                <div key={term} className="flex items-center gap-2 py-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setQuery(term)}
+                                    className="flex min-w-0 flex-1 items-center gap-2 text-left text-[11.5px] cursor-pointer"
+                                  >
+                                    <History className={`h-3.5 w-3.5 shrink-0 ${mutedText}`} />
+                                    <span className="truncate">{term}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRecentSearches((prev) => prev.filter((x) => x !== term))}
+                                    className={`p-1 ${mutedText} cursor-pointer`}
+                                    aria-label="Remove search"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                         <div>
                           <p className={`mb-2 text-[11px] font-semibold ${mutedText}`}>Recently Saved</p>
                           <div className="flex gap-2.5 overflow-x-auto pb-1">
@@ -2339,9 +2786,9 @@ export function DevicePreview() {
                         </div>
                       </div>
                     ) : (
-                      <div className="mt-3 space-y-3">
-                        {/* Unified interactive filter chips */}
-                        <div className="flex gap-1.5 overflow-x-auto pb-1">
+                      <div className="mt-3 space-y-2.5">
+                        {/* Source Filter Strip */}
+                        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
                           {UNIFIED_SEARCH_FILTERS.map((f) => {
                             const active = searchFilter === f.id;
                             return (
@@ -2349,13 +2796,36 @@ export function DevicePreview() {
                                 key={f.id}
                                 type="button"
                                 onClick={() => setSearchFilter(f.id)}
-                                className={`shrink-0 rounded-full border px-3 py-1.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                                className={`shrink-0 rounded-full border px-3 py-1 text-[10.5px] font-medium cursor-pointer transition-colors ${
                                   active
                                     ? `${accentBg} border-transparent text-black font-semibold`
                                     : `${borderCol} ${surface} ${mutedText}`
                                 }`}
                               >
                                 {f.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* File Format Filter Strip */}
+                        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                          {SEARCH_FORMAT_FILTERS.map((fmt) => {
+                            const active = searchFormatFilter === fmt.id;
+                            return (
+                              <button
+                                key={fmt.id}
+                                type="button"
+                                onClick={() => setSearchFormatFilter(fmt.id)}
+                                className={`shrink-0 rounded-lg border px-2.5 py-1 text-[10px] font-semibold cursor-pointer transition-colors ${
+                                  active
+                                    ? isDark
+                                      ? 'border-[#1DB954]/50 bg-[#1DB954]/18 text-[#1DB954]'
+                                      : 'border-[#15803D]/50 bg-[#15803D]/15 text-[#15803D]'
+                                    : `${borderCol} ${surfaceSubtle} ${mutedText}`
+                                }`}
+                              >
+                                {fmt.label}
                               </button>
                             );
                           })}
@@ -2390,7 +2860,8 @@ export function DevicePreview() {
                         ) : (
                           <>
                             <p className={`text-[10px] tabular-nums ${mutedText}`}>
-                              {filteredRankedEntries.length} ranked results · catalog + Telegram + YouTube
+                              {filteredRankedEntries.length} results · catalog + torrents + Telegram + YouTube
+                              {searchFormatFilter !== 'ALL' ? ` · ${searchFormatFilter}` : ''}
                               {publicChannelsScanned > 0
                                 ? ` · ${publicChannelsScanned} channels`
                                 : ''}
@@ -2781,6 +3252,30 @@ export function DevicePreview() {
                                         )}
                                       </div>
                                     </div>
+                                  );
+                                }
+                                if (entry.kind === 'TORRENT') {
+                                  const tor = entry.item;
+                                  return (
+                                    <button
+                                      key={entry.key}
+                                      type="button"
+                                      onClick={() => inspectTorrentResult(tor)}
+                                      className="flex w-full items-center gap-3 py-2.5 text-left cursor-pointer"
+                                    >
+                                      <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${isDark ? 'bg-[#1DB954]/15 text-[#1DB954]' : 'bg-[#15803D]/15 text-[#15803D]'}`}>
+                                        <Link2 className="h-5 w-5" />
+                                      </div>
+                                      <div className="min-w-0 flex-1">
+                                        <p className="truncate text-[12.5px] font-semibold">{tor.title}</p>
+                                        <p className={`truncate text-[10.5px] tabular-nums ${isTop ? accentText : mutedText}`}>
+                                          {isTop ? 'Top match · ' : ''}Torrent · {tor.files.length} files · {formatFileSize(tor.sizeBytes)} · {tor.seeders} seeds
+                                        </p>
+                                      </div>
+                                      <span className={`shrink-0 rounded-md border ${borderCol} px-2 py-1 text-[10px] font-semibold ${accentText}`}>
+                                        Files
+                                      </span>
+                                    </button>
                                   );
                                 }
                                 if (entry.kind === 'LIBRARY') {
@@ -3355,24 +3850,59 @@ export function DevicePreview() {
                     </div>
 
                     {libraryMode === 'FOLDERS' ? (
-                      <div className="mt-2.5 pb-14">
-                        {/* Breadcrumbs + Open Folder + Select All + Sort selector */}
-                        <div className="mb-2 flex items-center justify-between gap-1.5">
-                          <div className="flex min-w-0 flex-1 items-center gap-1 text-[11px] truncate">
+                      <div className="mt-2.5 pb-14 space-y-2">
+                        {/* Library Media Filter Strip (All, Audio, Video, Cloud, Offline) */}
+                        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                          {LIBRARY_MEDIA_FILTERS.map((mf) => {
+                            const active = libraryMediaFilter === mf.id;
+                            return (
+                              <button
+                                key={mf.id}
+                                type="button"
+                                onClick={() => setLibraryMediaFilter(mf.id)}
+                                className={`shrink-0 rounded-lg border px-2.5 py-1 text-[10px] font-semibold cursor-pointer transition-colors ${
+                                  active
+                                    ? `${accentBg} border-transparent text-black`
+                                    : `${borderCol} ${surface} ${mutedText}`
+                                }`}
+                              >
+                                {mf.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Up Arrow + Scrollable Breadcrumbs + Open Folder + Select All + Sort selector (List-only, no Grid) */}
+                        <div className="flex items-center justify-between gap-1.5">
+                          {currentFolderId !== null && (
                             <button
                               type="button"
-                              onClick={() => setCurrentFolderId(null)}
-                              className={`cursor-pointer ${!currentFolderId ? 'font-semibold' : mutedText}`}
+                              onClick={() => {
+                                const cur = folders.find((f) => f.id === currentFolderId);
+                                openFolderPreservingScroll(cur?.parentId ?? null);
+                              }}
+                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${borderCol} ${surface} cursor-pointer`}
+                              title="Parent folder"
+                              aria-label="Up one folder"
+                            >
+                              <ArrowLeft className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto whitespace-nowrap text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => openFolderPreservingScroll(null)}
+                              className={`shrink-0 cursor-pointer ${!currentFolderId ? 'font-semibold' : mutedText}`}
                             >
                               Root
                             </button>
                             {breadcrumbs.map((f) => (
                               <React.Fragment key={f.id}>
-                                <span className={mutedText}>/</span>
+                                <span className={`shrink-0 ${mutedText}`}>/</span>
                                 <button
                                   type="button"
-                                  onClick={() => setCurrentFolderId(f.id)}
-                                  className={`truncate cursor-pointer ${
+                                  onClick={() => openFolderPreservingScroll(f.id)}
+                                  className={`shrink-0 cursor-pointer ${
                                     f.id === currentFolderId ? 'font-semibold' : mutedText
                                   }`}
                                 >
@@ -3422,8 +3952,31 @@ export function DevicePreview() {
                             <option value="NEWEST">Newest</option>
                             <option value="NAME">Name</option>
                             <option value="SIZE">Size</option>
+                            <option value="FORMAT">Format</option>
                           </select>
                         </div>
+
+                        {childFolders.length === 0 && currentFolderItems.length === 0 && (
+                          <div className={`rounded-2xl border ${borderCol} ${surface} p-4 text-center space-y-2`}>
+                            <p className={`text-xs ${mutedText}`}>
+                              {libraryFilter || libraryMediaFilter !== 'ALL'
+                                ? 'No files match this filter.'
+                                : 'This folder is empty.'}
+                            </p>
+                            {(libraryFilter || libraryMediaFilter !== 'ALL') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setLibraryFilter('');
+                                  setLibraryMediaFilter('ALL');
+                                }}
+                                className={`rounded-lg px-3 py-1 text-[11px] font-semibold cursor-pointer ${accentBg} text-black`}
+                              >
+                                Reset Filter
+                              </button>
+                            )}
+                          </div>
+                        )}
 
                         <div className={`divide-y ${dividerCol}`}>
                           {childFolders.map((folder) => {
@@ -3436,7 +3989,7 @@ export function DevicePreview() {
                               >
                                 <button
                                   type="button"
-                                  onClick={() => setCurrentFolderId(folder.id)}
+                                  onClick={() => openFolderPreservingScroll(folder.id)}
                                   className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
                                 >
                                   <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${surfaceSubtle}`}>
@@ -4269,6 +4822,7 @@ export function DevicePreview() {
                         </p>
                         {[...activeJobs, ...pausedJobs].map((job) => {
                           const isUpload = job.source === 'TELEGRAM_UPLOAD';
+                          const isTorrent = job.source === 'TORRENT_MAGNET';
                           const badgeLabel =
                             job.status === 'PAUSED'
                               ? 'PAUSED'
@@ -4284,6 +4838,8 @@ export function DevicePreview() {
                               ? 'VERIFYING'
                               : isUpload
                               ? 'UPLOADING'
+                              : isTorrent
+                              ? 'TORRENT'
                               : 'DOWNLOADING';
                           const badgeCls = isUpload
                             ? 'bg-sky-500/15 text-sky-400'
@@ -4316,7 +4872,7 @@ export function DevicePreview() {
                                   <p className={`mt-0.5 truncate text-[10px] ${mutedText}`}>
                                     {job.artistName && job.albumName
                                       ? `${job.artistName} / ${job.albumName}`
-                                      : `${job.source === 'TELEGRAM_MEDIA' ? 'Telegram' : isUpload ? 'TeleTube Cloud' : 'Web'} · ${job.statusLine}`}
+                                      : `${isTorrent ? 'Torrent' : job.source === 'TELEGRAM_MEDIA' ? 'Telegram' : isUpload ? 'TeleTube Cloud' : 'Web'} · ${job.statusLine}`}
                                   </p>
                                 </div>
                                 {job.status === 'PAUSED' ? (
@@ -4420,7 +4976,11 @@ export function DevicePreview() {
                                   >
                                     {job.status === 'COMPLETED' ? (job.statusLine || 'Completed') : job.status} ·{' '}
                                     {formatFileSize(job.sizeBytes)} ·{' '}
-                                    {job.source === 'TELEGRAM_MEDIA' ? 'Telegram' : 'Web'}
+                                    {job.source === 'TORRENT_MAGNET'
+                                      ? 'Torrent'
+                                      : job.source === 'TELEGRAM_MEDIA'
+                                      ? 'Telegram'
+                                      : 'Web'}
                                   </p>
                                 </div>
                                 {job.status !== 'COMPLETED' && (
@@ -4787,10 +5347,11 @@ export function DevicePreview() {
                           </div>
                         ) : (
                           <div className="mt-4 space-y-3">
-                            <div className={`mx-auto grid w-[84%] grid-cols-3 gap-1 rounded-xl ${isDark ? 'bg-white/[0.07]' : 'bg-black/[0.06]'} p-1 text-[11px]`}>
+                            <div className={`mx-auto grid w-[88%] grid-cols-4 gap-1 rounded-xl ${isDark ? 'bg-white/[0.07]' : 'bg-black/[0.06]'} p-1 text-[10.5px]`}>
                               {([
                                 { id: 'art', label: 'Art', Icon: Play },
                                 { id: 'lyrics', label: 'Lyrics', Icon: Music2 },
+                                { id: 'queue', label: 'Queue', Icon: ListMusic },
                                 { id: 'eq', label: 'EQ', Icon: Sliders },
                               ] as const).map(({ id, label, Icon }) => {
                                 const active = audioStageTab === id;
@@ -4826,7 +5387,9 @@ export function DevicePreview() {
                                   </button>
                                 )}
                                 <div
-                                  className="mx-auto aspect-square w-[84%] overflow-hidden rounded-3xl shadow-[0_24px_50px_-14px_rgba(0,0,0,0.65)] select-none"
+                                  className={`mx-auto aspect-square w-[84%] overflow-hidden rounded-3xl shadow-[0_24px_50px_-14px_rgba(0,0,0,0.65)] select-none transition-transform duration-300 ${
+                                    isPlaying ? 'scale-100' : 'scale-[0.94]'
+                                  }`}
                                   onTouchStart={(e) => {
                                     artSwipeStartX.current = e.touches[0]?.clientX ?? null;
                                   }}
@@ -4855,6 +5418,55 @@ export function DevicePreview() {
                                     alt=""
                                     className="h-full w-full object-cover"
                                   />
+                                </div>
+                              </div>
+                            )}
+
+                            {audioStageTab === 'queue' && (
+                              <div className={`mx-auto flex aspect-square w-[88%] flex-col overflow-hidden rounded-3xl border ${borderCol} ${isDark ? 'bg-[#15151B]/92' : 'bg-white/95'} p-3.5 shadow-xl`}>
+                                <div className="mb-2 flex items-center justify-between">
+                                  <span className="text-xs font-bold tabular-nums">Up Next ({queue.length})</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setAutoRadio((r) => !r)}
+                                    className={`inline-flex items-center gap-1 text-[10px] font-semibold cursor-pointer ${autoRadio ? accentText : mutedText}`}
+                                  >
+                                    <Radio className="h-3 w-3" /> {autoRadio ? 'Auto Radio' : 'Radio Off'}
+                                  </button>
+                                </div>
+                                <div className={`studio-scroll flex-1 divide-y ${dividerCol} overflow-y-auto pr-1`}>
+                                  {queue.map((qItem, idx) => {
+                                    const isCur = qItem.id === currentItem.id;
+                                    return (
+                                      <div key={`${qItem.id}_${idx}`} className="flex items-center gap-2 py-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => playMedia(qItem, queue)}
+                                          className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                                        >
+                                          <img src={qItem.thumbnail} alt="" className="h-8 w-8 shrink-0 rounded-md object-cover" />
+                                          <div className="min-w-0 flex-1">
+                                            <p className={`truncate text-[11px] ${isCur ? `font-bold ${accentText}` : 'font-medium'}`}>
+                                              {qItem.name.replace(/\.[^.]+$/, '')}
+                                            </p>
+                                            <p className={`truncate text-[9.5px] ${mutedText}`}>
+                                              {qItem.extension.toUpperCase()} · {qItem.isCloudOnly ? 'Cloud' : 'Offline'}
+                                            </p>
+                                          </div>
+                                        </button>
+                                        {!isCur && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setQueue((prev) => prev.filter((_, i) => i !== idx))}
+                                            className={`p-1 ${mutedText} cursor-pointer`}
+                                            aria-label="Remove from queue"
+                                          >
+                                            <X className="h-3 w-3" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
                                 </div>
                               </div>
                             )}
@@ -6140,53 +6752,54 @@ export function DevicePreview() {
                         return;
                       }
                     }}
-                    onClick={() => setActiveTab('player')}
-                    className={`overflow-hidden rounded-xl border ${borderCol} ${surface} cursor-pointer touch-pan-y`}
-                    style={{
-                      background: `linear-gradient(90deg, ${currentAccent}44 0%, ${
-                        isDark ? '#121218' : '#FFFFFF'
-                      } 65%)`,
-                    }}
-                  >
-                    <div className="flex items-center gap-2.5 px-2.5 py-2">
-                      <img
-                        src={currentItem.thumbnail}
-                        alt=""
-                        className="h-9 w-9 shrink-0 rounded-lg object-cover"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-[11px] font-semibold">
-                          {currentItem.name.replace(/\.[^.]+$/, '')}
-                        </p>
-                        <p className={`truncate text-[10px] ${mutedText}`}>
-                          {currentItem.isCloudOnly ? 'Telegram stream' : isPlaying ? 'Playing' : 'Paused'}
-                        </p>
+                      onClick={() => navigateToTab('player')}
+                      className={`overflow-hidden rounded-xl border ${borderCol} ${surface} cursor-pointer touch-pan-y`}
+                      style={{
+                        background: `linear-gradient(90deg, ${currentAccent}3D 0%, ${
+                          isDark ? '#121218' : '#FFFFFF'
+                        } 65%)`,
+                      }}
+                    >
+                      <div className="flex items-center gap-2.5 px-2.5 py-2">
+                        <img
+                          src={currentItem.thumbnail}
+                          alt=""
+                          className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[11.5px] font-semibold">
+                            {currentItem.name.replace(/\.[^.]+$/, '')}
+                          </p>
+                          <p className={`truncate text-[10px] tabular-nums ${mutedText}`}>
+                            {(currentItem.isCloudOnly ? 'Telegram stream' : isPlaying ? 'Playing offline' : 'Paused')} · {formatDuration(progressSec)} / {formatDuration(currentItem.durationSeconds || 210)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setIsPlaying((p) => !p);
+                          }}
+                          className="flex h-10 w-10 items-center justify-center rounded-lg cursor-pointer"
+                          aria-label={isPlaying ? 'Pause' : 'Play'}
+                        >
+                          {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setIsPlaying((p) => !p);
-                        }}
-                        className="p-1.5 cursor-pointer"
-                      >
-                        {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-                      </button>
-                    </div>
-                    <div className="h-[2px] w-full bg-white/10">
-                      <div
-                        className={`h-full ${accentBg}`}
-                        style={{
-                          width: `${Math.min(
-                            100,
-                            (progressSec / (currentItem.durationSeconds || 210)) * 100
-                          )}%`,
-                        }}
-                      />
+                      <div className="h-[2px] w-full bg-white/10">
+                        <div
+                          className={`h-full ${accentBg}`}
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              (progressSec / (currentItem.durationSeconds || 210)) * 100
+                            )}%`,
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
 
               {/* Sleek 4-Tab Bottom Navigation Bar */}
               <nav
@@ -6206,7 +6819,7 @@ export function DevicePreview() {
                     <button
                       key={tab.id}
                       type="button"
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() => navigateToTab(tab.id)}
                       className={`relative flex h-full flex-col items-center justify-center gap-0.5 text-[9.5px] cursor-pointer ${
                         active ? 'font-semibold' : `font-medium ${mutedText}`
                       }`}
@@ -6231,6 +6844,135 @@ export function DevicePreview() {
                   );
                 })}
               </nav>
+
+              {/* Torrent & Magnet File-List Inspection Modal */}
+              {torrentSheet && (() => {
+                const selectedFiles = torrentSheet.result.files.filter((f) =>
+                  torrentSheet.selectedIndices.includes(f.index)
+                );
+                const selectedBytes = selectedFiles.reduce((s, f) => s + f.sizeBytes, 0);
+                return (
+                  <div className="absolute inset-0 z-50 flex flex-col justify-end bg-black/65 backdrop-blur-[2px]">
+                    <div className={`flex max-h-[88%] flex-col rounded-t-3xl border-t ${borderCol} ${surface}`}>
+                      <div className="flex items-start gap-3 p-4 pb-2">
+                        <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${isDark ? 'bg-[#1DB954]/15 text-[#1DB954]' : 'bg-[#15803D]/15 text-[#15803D]'}`}>
+                          <Link2 className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <h2 className="line-clamp-2 text-sm font-bold leading-snug">{torrentSheet.result.title}</h2>
+                          <p className={`mt-0.5 text-[10px] tabular-nums ${mutedText}`}>
+                            {torrentSheet.result.seeders} seeds · {torrentSheet.result.files.length} files · {formatFileSize(torrentSheet.result.sizeBytes)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setTorrentSheet(null)}
+                          className="p-1.5 cursor-pointer"
+                          aria-label="Close"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      {torrentSheet.loading ? (
+                        <div className="flex flex-col items-center gap-2 py-10">
+                          <Loader2 className={`h-5 w-5 animate-spin ${accentText}`} />
+                          <p className={`text-xs ${mutedText}`}>Inspecting torrent file list via aria2c…</p>
+                        </div>
+                      ) : (
+                        <>
+                          <div className={`flex items-center justify-between gap-2 border-y ${borderCol} px-4 py-2`}>
+                            <div className="flex gap-1.5">
+                              {(['ALL', 'AUDIO', 'VIDEO'] as const).map((kind) => (
+                                <button
+                                  key={kind}
+                                  type="button"
+                                  onClick={() => {
+                                    const list = torrentSheet.result.files.filter((f) =>
+                                      kind === 'AUDIO' ? f.isAudio : kind === 'VIDEO' ? f.isVideo : true
+                                    );
+                                    setTorrentSheet((cur) =>
+                                      cur ? { ...cur, selectedIndices: list.map((f) => f.index) } : null
+                                    );
+                                  }}
+                                  className={`rounded-lg border ${borderCol} ${surfaceSubtle} px-2.5 py-1 text-[10px] font-semibold cursor-pointer`}
+                                >
+                                  {kind === 'ALL' ? 'All' : kind === 'AUDIO' ? 'Audio only' : 'Video only'}
+                                </button>
+                              ))}
+                            </div>
+                            <span className={`text-[10px] font-semibold tabular-nums ${accentText}`}>
+                              {selectedFiles.length} / {torrentSheet.result.files.length} · {formatFileSize(selectedBytes)}
+                            </span>
+                          </div>
+
+                          <div className={`studio-scroll flex-1 divide-y ${dividerCol} overflow-y-auto px-4`}>
+                            {torrentSheet.result.files.map((f) => {
+                              const checked = torrentSheet.selectedIndices.includes(f.index);
+                              return (
+                                <button
+                                  key={f.index}
+                                  type="button"
+                                  onClick={() =>
+                                    setTorrentSheet((cur) =>
+                                      cur
+                                        ? {
+                                            ...cur,
+                                            selectedIndices: cur.selectedIndices.includes(f.index)
+                                              ? cur.selectedIndices.filter((x) => x !== f.index)
+                                              : [...cur.selectedIndices, f.index],
+                                          }
+                                        : null
+                                    )
+                                  }
+                                  className="flex w-full items-center gap-2.5 py-2.5 text-left cursor-pointer"
+                                >
+                                  {checked ? (
+                                    <CheckSquare className={`h-4 w-4 shrink-0 ${accentText}`} />
+                                  ) : (
+                                    <Square className={`h-4 w-4 shrink-0 ${mutedText}`} />
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-[11.5px] font-medium">{f.path}</p>
+                                    <p className={`text-[10px] tabular-nums ${mutedText}`}>
+                                      {f.extension.toUpperCase()} · {f.isVideo ? 'Video' : 'Audio'} · {formatFileSize(f.sizeBytes)}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className={`border-t ${borderCol} p-4 space-y-2.5`}>
+                            <label className="flex items-center justify-between text-[11px] cursor-pointer">
+                              <span className="font-medium">Upload selected media to TeleTube Cloud</span>
+                              <input
+                                type="checkbox"
+                                checked={torrentSheet.uploadToCloud}
+                                onChange={(e) =>
+                                  setTorrentSheet((cur) =>
+                                    cur ? { ...cur, uploadToCloud: e.target.checked } : null
+                                  )
+                                }
+                                className="h-4 w-4 accent-[#1DB954] cursor-pointer"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              disabled={selectedFiles.length === 0}
+                              onClick={confirmTorrentSheetDownload}
+                              className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold text-black cursor-pointer disabled:opacity-50 ${accentBg}`}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Download {selectedFiles.length} Selected ({formatFileSize(selectedBytes)})
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Artist Discography Picker Sheet */}
               {selectedArtist && (() => {

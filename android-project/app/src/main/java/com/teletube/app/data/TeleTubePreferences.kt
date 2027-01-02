@@ -289,7 +289,8 @@ class TeleTubePreferences(context: Context) {
                             }.getOrDefault(EncryptionMode.NONE),
                             splitPartIndex = o.optInt("splitPartIndex", 0),
                             splitPartCount = o.optInt("splitPartCount", 1).coerceAtLeast(1),
-                            isRetryableError = o.optBoolean("isRetryableError", true)
+                            isRetryableError = o.optBoolean("isRetryableError", true),
+                            selectedFileIndices = o.optString("selectedFileIndices").takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -342,6 +343,7 @@ class TeleTubePreferences(context: Context) {
                     .put("splitPartIndex", j.splitPartIndex)
                     .put("splitPartCount", j.splitPartCount)
                     .put("isRetryableError", j.isRetryableError)
+                    .put("selectedFileIndices", j.selectedFileIndices ?: "")
             )
         }
         atomicWrite(downloadHistoryFile, arr.toString())
@@ -1191,6 +1193,40 @@ class TeleTubePreferences(context: Context) {
         }
     }
 
+    fun getRecentSearches(): List<String> {
+        val raw = prefs.getString(KEY_RECENT_SEARCHES, null) ?: return emptyList()
+        return runCatching { parseStringList(JSONArray(raw)) }.getOrDefault(emptyList())
+    }
+
+    fun addRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2 || clean.startsWith("http", true) || clean.startsWith("magnet:", true)) return
+        val updated = (listOf(clean) + getRecentSearches().filterNot { it.equals(clean, ignoreCase = true) }).take(8)
+        prefs.edit().putString(KEY_RECENT_SEARCHES, JSONArray(updated).toString()).apply()
+    }
+
+    fun removeRecentSearch(query: String) {
+        val updated = getRecentSearches().filterNot { it.equals(query, ignoreCase = true) }
+        prefs.edit().putString(KEY_RECENT_SEARCHES, JSONArray(updated).toString()).apply()
+    }
+
+    fun clearRecentSearches() {
+        prefs.edit().remove(KEY_RECENT_SEARCHES).apply()
+    }
+
+    fun getLibraryMediaFilter(): com.teletube.app.model.LibraryMediaFilter {
+        val raw = prefs.getString(KEY_LIBRARY_MEDIA_FILTER, null)
+        return runCatching {
+            com.teletube.app.model.LibraryMediaFilter.valueOf(
+                raw ?: com.teletube.app.model.LibraryMediaFilter.ALL.name
+            )
+        }.getOrDefault(com.teletube.app.model.LibraryMediaFilter.ALL)
+    }
+
+    fun setLibraryMediaFilter(filter: com.teletube.app.model.LibraryMediaFilter) {
+        prefs.edit().putString(KEY_LIBRARY_MEDIA_FILTER, filter.name).apply()
+    }
+
     companion object {
         const val DEFAULT_ACCOUNT_ID = "default"
         private const val KEY_ACTIVE_ACCOUNT_ID = "active_tg_account_id"
@@ -1229,6 +1265,8 @@ class TeleTubePreferences(context: Context) {
         private const val KEY_SKIP_SILENCE = "dsp_skip_silence"
         private const val KEY_NORMALIZE_LOUDNESS = "dsp_normalize_loudness"
         private const val KEY_TARGET_LOUDNESS_MB = "dsp_target_loudness_mb"
+        private const val KEY_RECENT_SEARCHES = "recent_search_queries"
+        private const val KEY_LIBRARY_MEDIA_FILTER = "library_media_filter"
     }
 }
 

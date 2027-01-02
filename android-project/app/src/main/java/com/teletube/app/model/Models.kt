@@ -149,7 +149,19 @@ enum class UnifiedSearchFilter(val label: String) {
     VIDEO("Video"),
     TELEGRAM("Telegram"),
     YOUTUBE("YouTube"),
+    TORRENTS("Torrents"),
     LIBRARY("Library")
+}
+
+enum class SearchFormatFilter(val label: String, val extensions: Set<String>) {
+    ALL("All Formats", emptySet()),
+    AUDIO("Audio", setOf("mp3", "m4a", "flac", "opus", "ogg", "wav", "aac")),
+    VIDEO("Video", setOf("mp4", "mkv", "webm", "mov", "avi")),
+    MP3("MP3", setOf("mp3")),
+    M4A("M4A", setOf("m4a", "aac")),
+    FLAC("FLAC", setOf("flac", "wav")),
+    MP4("MP4", setOf("mp4")),
+    MKV("MKV", setOf("mkv", "webm"))
 }
 
 enum class CatalogSource(val label: String) {
@@ -236,7 +248,16 @@ enum class FolderSortMode(val label: String) {
     MANUAL("Custom Order"),
     NEWEST("Newest"),
     NAME("Name"),
-    SIZE("Size")
+    SIZE("Size"),
+    FORMAT("Format")
+}
+
+enum class LibraryMediaFilter(val label: String) {
+    ALL("All"),
+    AUDIO("Audio"),
+    VIDEO("Video"),
+    CLOUD("Cloud"),
+    OFFLINE("Offline")
 }
 
 data class TelegramUserProfile(
@@ -445,7 +466,56 @@ sealed interface UnifiedSearchEntry {
         override val isVideo: Boolean get() = true
         override val isAudio: Boolean get() = true
     }
+
+    data class TorrentItem(
+        override val key: String,
+        override val score: Int,
+        val item: TorrentSearchResult
+    ) : UnifiedSearchEntry {
+        override val isVideo: Boolean
+            get() = item.preloadedFiles.any { it.extension in setOf("mp4", "mkv", "webm", "mov", "avi") } ||
+                item.categoryHint.contains("video", ignoreCase = true) ||
+                !item.categoryHint.contains("audio", ignoreCase = true)
+        override val isAudio: Boolean
+            get() = item.preloadedFiles.any { it.extension in setOf("mp3", "m4a", "flac", "opus", "ogg", "wav", "aac") } ||
+                item.categoryHint.contains("audio", ignoreCase = true)
+    }
 }
+
+data class TorrentFileEntry(
+    val index: Int,
+    val path: String,
+    val name: String,
+    val extension: String,
+    val sizeBytes: Long,
+    val isMedia: Boolean,
+    val selected: Boolean = true
+)
+
+data class TorrentSearchResult(
+    val id: String,
+    val title: String,
+    val infoHash: String,
+    val magnetUri: String,
+    val totalSizeBytes: Long,
+    val seeders: Int,
+    val leechers: Int,
+    val indexer: String,
+    val categoryHint: String = "Media",
+    val fileCount: Int = 0,
+    val preloadedFiles: List<TorrentFileEntry> = emptyList()
+)
+
+data class TorrentInspectionState(
+    val title: String,
+    val infoHash: String,
+    val magnetOrPath: String,
+    val isLocalTorrentFile: Boolean = false,
+    val totalSizeBytes: Long = 0L,
+    val files: List<TorrentFileEntry> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
 
 data class MediaPreview(
     val url: String,
@@ -466,7 +536,8 @@ data class MediaPreview(
 enum class DownloadJobSource(val label: String) {
     YOUTUBE_LINK("Web / YouTube"),
     TELEGRAM_MEDIA("Telegram"),
-    TELEGRAM_UPLOAD("Saved Messages Sync")
+    TELEGRAM_UPLOAD("Saved Messages Sync"),
+    TORRENT_MAGNET("Torrent / Magnet")
 }
 
 enum class DownloadJobStatus(val label: String) {
@@ -544,7 +615,8 @@ data class DownloadJob(
     val encryptionMode: EncryptionMode = EncryptionMode.NONE,
     val splitPartIndex: Int = 0,
     val splitPartCount: Int = 1,
-    val isRetryableError: Boolean = true
+    val isRetryableError: Boolean = true,
+    val selectedFileIndices: String? = null
 )
 
 data class MediaFolder(
@@ -621,7 +693,7 @@ sealed interface LibraryEntry {
         val isCloudOnly: Boolean = false,
         val isCachedLocally: Boolean = false
     ) : LibraryEntry {
-        val isVideo: Boolean get() = extension.lowercase() == "mp4"
+        val isVideo: Boolean get() = extension.lowercase() in setOf("mp4", "mkv", "webm", "mov", "avi")
     }
 }
 

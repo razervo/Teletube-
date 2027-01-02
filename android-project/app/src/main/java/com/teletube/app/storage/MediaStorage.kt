@@ -27,7 +27,7 @@ import java.io.File
 object MediaStorage {
 
     const val PUBLIC_FOLDER_NAME = "TeleTube"
-    private val SUPPORTED_EXTENSIONS = setOf("mp3", "m4a", "flac", "opus", "ogg", "wav", "mp4", "mkv", "webm")
+    private val SUPPORTED_EXTENSIONS = setOf("mp3", "m4a", "aac", "flac", "opus", "ogg", "wav", "mp4", "mkv", "webm", "mov")
 
     data class ExportedMedia(
         val fileName: String,

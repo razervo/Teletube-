@@ -1,5 +1,6 @@
 package com.teletube.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,15 +34,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Album
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Person
@@ -56,6 +64,7 @@ import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,6 +80,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -96,6 +107,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.teletube.app.R
+import com.teletube.app.engine.DownloadEngine
+import com.teletube.app.engine.TorrentEngine
+import com.teletube.app.model.BatchMediaTypeFilter
 import com.teletube.app.model.CatalogArtist
 import com.teletube.app.model.CatalogRelease
 import com.teletube.app.model.CatalogTrack
@@ -109,8 +123,11 @@ import com.teletube.app.model.MediaFormatOption
 import com.teletube.app.model.MediaPreview
 import com.teletube.app.model.OutputPreset
 import com.teletube.app.model.ReleaseType
+import com.teletube.app.model.SearchFormatFilter
 import com.teletube.app.model.SearchResult
 import com.teletube.app.model.TelegramMediaResult
+import com.teletube.app.model.TorrentInspectionState
+import com.teletube.app.model.TorrentSearchResult
 import com.teletube.app.model.TransferTelemetry
 import com.teletube.app.model.UnifiedSearchEntry
 import com.teletube.app.model.UnifiedSearchFilter
@@ -173,7 +190,19 @@ fun ConverterScreen(
     onQueueYoutubeToPlaylist: (SearchResult, String) -> Unit = { _, _ -> },
     onToggleCatalogTrackSelection: (String) -> Unit = {},
     onDownloadCatalogTrackBatch: (OutputPreset) -> Unit = {},
-    onQueueCatalogTrackToPlaylist: (CatalogTrack, String) -> Unit = { _, _ -> }
+    onQueueCatalogTrackToPlaylist: (CatalogTrack, String) -> Unit = { _, _ -> },
+    onSearchFormatFilterSelected: (SearchFormatFilter) -> Unit = {},
+    onRemoveRecentSearch: (String) -> Unit = {},
+    onClearRecentSearches: () -> Unit = {},
+    onSubmitSuggestionQuery: (String) -> Unit = {},
+    onPickTorrentFile: () -> Unit = {},
+    onInspectTorrent: (TorrentSearchResult) -> Unit = {},
+    onInspectMagnet: (String) -> Unit = {},
+    onRetryTorrentInspection: () -> Unit = {},
+    onToggleTorrentFile: (Int) -> Unit = {},
+    onSelectTorrentFilesFilter: (BatchMediaTypeFilter) -> Unit = {},
+    onDismissTorrentInspection: () -> Unit = {},
+    onConfirmTorrentDownload: (folderId: String?, uploadToCloud: Boolean) -> Unit = { _, _ -> }
 ) {
     val bg = MaterialTheme.colorScheme.background
     val surface = MaterialTheme.colorScheme.surface
@@ -184,6 +213,7 @@ fun ConverterScreen(
     val accent = MaterialTheme.colorScheme.secondary
     val clipboard = LocalClipboardManager.current
     val searchFocusRequester = remember { FocusRequester() }
+    val resultsListState = rememberLazyListState()
     var openMenuKey by remember { mutableStateOf<String?>(null) }
     var playlistTargetTg by remember { mutableStateOf<TelegramMediaResult?>(null) }
     var playlistTargetYt by remember { mutableStateOf<SearchResult?>(null) }
@@ -200,6 +230,35 @@ fun ConverterScreen(
         mutableStateOf(uiState.defaultPreset)
     }
 
+    val hasAnySelection = uiState.selectedTelegramIds.isNotEmpty() ||
+        uiState.selectedYoutubeIds.isNotEmpty() ||
+        uiState.selectedCatalogTrackIds.isNotEmpty()
+
+    BackHandler(
+        enabled = playlistTargetTg != null ||
+            playlistTargetYt != null ||
+            playlistTargetCatalog != null ||
+            uiState.torrentInspection != null ||
+            uiState.preview != null ||
+            uiState.selectedArtist != null ||
+            hasAnySelection ||
+            uiState.query.isNotEmpty()
+    ) {
+        when {
+            playlistTargetTg != null || playlistTargetYt != null || playlistTargetCatalog != null -> {
+                playlistTargetTg = null
+                playlistTargetYt = null
+                playlistTargetCatalog = null
+                newPlaylistName = ""
+            }
+            uiState.torrentInspection != null -> onDismissTorrentInspection()
+            uiState.preview != null -> onDismissPreview()
+            uiState.selectedArtist != null -> onDismissArtistDiscography()
+            hasAnySelection -> onClearSearchSelection()
+            uiState.query.isNotEmpty() -> onQueryChanged("")
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -210,7 +269,7 @@ fun ConverterScreen(
                 .fillMaxSize()
                 .padding(horizontal = 20.dp)
         ) {
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(16.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -275,63 +334,89 @@ fun ConverterScreen(
             Spacer(Modifier.height(10.dp))
         }
 
-        OutlinedTextField(
-            value = uiState.query,
-            onValueChange = onQueryChanged,
-            modifier = Modifier
-                .fillMaxWidth()
-                .focusRequester(searchFocusRequester),
-            placeholder = {
-                Text(
-                    when (uiState.searchFilter) {
-                        UnifiedSearchFilter.TELEGRAM -> "Paste t.me/ link or search Telegram"
-                        UnifiedSearchFilter.ARTISTS -> "Type an artist name"
-                        UnifiedSearchFilter.TRACKS -> "Type a song or archive query"
-                        UnifiedSearchFilter.YOUTUBE -> "Paste a YouTube link or search"
-                        else -> "Artist, song, album, or t.me/ link"
-                    },
-                    color = muted
-                )
-            },
-            singleLine = true,
-            leadingIcon = {
-                Icon(Icons.Outlined.Search, contentDescription = null, tint = muted)
-            },
-            trailingIcon = {
-                if (uiState.query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChanged("") }) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Clear", tint = muted)
-                    }
-                } else {
-                    IconButton(
-                        onClick = {
-                            val pasted = clipboard.getText()?.text?.trim().orEmpty()
-                            if (pasted.isNotBlank()) {
-                                onQueryChanged(pasted)
-                                onSubmitOmnibox()
-                            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = uiState.query,
+                onValueChange = onQueryChanged,
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(searchFocusRequester),
+                placeholder = {
+                    Text(
+                        when (uiState.searchFilter) {
+                            UnifiedSearchFilter.TELEGRAM -> "Paste t.me/ link or search Telegram"
+                            UnifiedSearchFilter.ARTISTS -> "Type an artist name"
+                            UnifiedSearchFilter.TRACKS -> "Search a song or track"
+                            UnifiedSearchFilter.YOUTUBE -> "Paste YouTube link or search"
+                            UnifiedSearchFilter.TORRENTS -> "Search torrents or paste magnet:? link"
+                            else -> "Artist, song, t.me/, YouTube, magnet:?"
+                        },
+                        color = muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                singleLine = true,
+                leadingIcon = {
+                    Icon(Icons.Outlined.Search, contentDescription = null, tint = muted)
+                },
+                trailingIcon = {
+                    if (uiState.query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChanged("") }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear", tint = muted)
                         }
-                    ) {
-                        Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste link", tint = muted, modifier = Modifier.size(18.dp))
+                    } else {
+                        IconButton(
+                            onClick = {
+                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                if (pasted.isNotBlank()) {
+                                    onQueryChanged(pasted)
+                                    onSubmitOmnibox()
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste link", tint = muted, modifier = Modifier.size(18.dp))
+                        }
                     }
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = accent.copy(alpha = 0.55f),
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    focusedContainerColor = surface,
+                    unfocusedContainerColor = surface,
+                    focusedTextColor = onBg,
+                    unfocusedTextColor = onBg
+                ),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Search
+                ),
+                keyboardActions = KeyboardActions(onSearch = { onSubmitOmnibox() })
+            )
+            Surface(
+                onClick = onPickTorrentFile,
+                shape = RoundedCornerShape(14.dp),
+                color = surface,
+                modifier = Modifier
+                    .size(52.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Outlined.InsertDriveFile,
+                        contentDescription = "Open .torrent file",
+                        tint = accent,
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
-            },
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = accent.copy(alpha = 0.55f),
-                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                focusedContainerColor = surface,
-                unfocusedContainerColor = surface,
-                focusedTextColor = onBg,
-                unfocusedTextColor = onBg
-            ),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Text,
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Search
-            ),
-            keyboardActions = KeyboardActions(onSearch = { onSubmitOmnibox() })
-        )
+            }
+        }
 
         if (!uiState.engineOutdatedPrompt.isNullOrBlank()) {
             Spacer(Modifier.height(10.dp))
@@ -385,16 +470,146 @@ fun ConverterScreen(
             }
         }
 
-        // Batch selections now dock in one unified bottom action bar instead of pushing search results mid-screen
-
         Spacer(Modifier.height(10.dp))
 
         if (uiState.query.isBlank()) {
+            val clipText = remember { clipboard.getText()?.text?.trim().orEmpty() }
+            val isClipMagnet = TorrentEngine.isMagnetUri(clipText) || TorrentEngine.isTorrentUrl(clipText)
+            val isClipWeb = !isClipMagnet && DownloadEngine.extractWebMediaUrl(clipText) != null
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 112.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (isClipMagnet || isClipWeb) {
+                    item(key = "clipboard_detected") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
+                                .clickable {
+                                    if (isClipMagnet) {
+                                        onInspectMagnet(clipText)
+                                    } else {
+                                        onQueryChanged(clipText)
+                                        onSubmitOmnibox()
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(accent.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Outlined.Link, null, tint = accent, modifier = Modifier.size(19.dp))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isClipMagnet) "Magnet / Torrent Link Detected" else "Media Link Ready in Clipboard",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = onBg,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = if (isClipMagnet) TorrentEngine.extractMagnetTitle(clipText) else clipText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (isClipMagnet) "Inspect" else "Open",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = accent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (uiState.recentSearches.isNotEmpty()) {
+                    item(key = "recent_searches_block") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SectionLabel("Recent Searches")
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    modifier = Modifier.clickable { onClearRecentSearches() }
+                                )
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(uiState.recentSearches, key = { "rec_$it" }) { recent ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = surface,
+                                        modifier = Modifier
+                                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                                            .clickable { onSubmitSuggestionQuery(recent) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Outlined.History, null, tint = muted, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = recent,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = onBg,
+                                                maxLines = 1
+                                            )
+                                            Spacer(Modifier.width(2.dp))
+                                            IconButton(
+                                                onClick = { onRemoveRecentSearch(recent) },
+                                                modifier = Modifier.size(24.dp)
+                                            ) {
+                                                Icon(Icons.Outlined.Close, "Remove recent", tint = muted, modifier = Modifier.size(13.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "torrent_quick_open") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                    ) {
+                        DiscoverySourceRow(
+                            title = "Inspect a .torrent File",
+                            subtitle = "Pick specific audio or video files inside any torrent via aria2c",
+                            icon = Icons.Outlined.FolderOpen,
+                            accentColor = accent,
+                            onClick = onPickTorrentFile
+                        )
+                    }
+                }
+
                 if (uiState.allItems.isNotEmpty()) {
                     item(key = "home_recent_shelf") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -428,7 +643,7 @@ fun ConverterScreen(
                                         )
                                         Text(
                                             text = "${item.extension.uppercase()} · ${if (item.telegramRecord != null) "Cloud" else "Local"}",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum")),
                                             color = muted,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -442,10 +657,16 @@ fun ConverterScreen(
             }
         } else {
             val showCatalogCarousels = uiState.searchFilter == UnifiedSearchFilter.ALL &&
+                uiState.searchFormatFilter == SearchFormatFilter.ALL &&
                 (uiState.catalogResult.artists.isNotEmpty() || uiState.catalogResult.albums.isNotEmpty())
 
-            val filteredEntries = remember(uiState.rankedResults, uiState.searchFilter, showCatalogCarousels) {
-                when (uiState.searchFilter) {
+            val filteredEntries = remember(
+                uiState.rankedResults,
+                uiState.searchFilter,
+                uiState.searchFormatFilter,
+                showCatalogCarousels
+            ) {
+                val sourceFiltered = when (uiState.searchFilter) {
                     UnifiedSearchFilter.ALL -> {
                         if (showCatalogCarousels) {
                             uiState.rankedResults.filterNot {
@@ -455,7 +676,7 @@ fun ConverterScreen(
                             uiState.rankedResults
                         }
                     }
-                    UnifiedSearchFilter.TOP_MATCH -> uiState.rankedResults.take(6)
+                    UnifiedSearchFilter.TOP_MATCH -> uiState.rankedResults.take(8)
                     UnifiedSearchFilter.ARTISTS -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.ArtistItem>()
                     UnifiedSearchFilter.ALBUMS -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.AlbumItem>()
                     UnifiedSearchFilter.TRACKS -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.CatalogTrackItem>()
@@ -463,22 +684,30 @@ fun ConverterScreen(
                     UnifiedSearchFilter.VIDEO -> uiState.rankedResults.filter { it.isVideo }
                     UnifiedSearchFilter.TELEGRAM -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.TelegramItem>()
                     UnifiedSearchFilter.YOUTUBE -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.YoutubeItem>()
+                    UnifiedSearchFilter.TORRENTS -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.TorrentItem>()
                     UnifiedSearchFilter.LIBRARY -> uiState.rankedResults.filterIsInstance<UnifiedSearchEntry.SavedItem>()
+                }
+                if (uiState.searchFormatFilter == SearchFormatFilter.ALL) {
+                    sourceFiltered
+                } else {
+                    sourceFiltered.filter { matchesFormatFilter(it, uiState.searchFormatFilter) }
                 }
             }
             val topKey = filteredEntries.firstOrNull()?.takeIf { it.score >= 60 }?.key
             val showTelegramNotices = uiState.searchFilter == UnifiedSearchFilter.ALL ||
                 uiState.searchFilter == UnifiedSearchFilter.TOP_MATCH ||
                 uiState.searchFilter == UnifiedSearchFilter.TELEGRAM ||
+                uiState.searchFilter == UnifiedSearchFilter.TORRENTS ||
                 uiState.searchFilter == UnifiedSearchFilter.AUDIO ||
                 uiState.searchFilter == UnifiedSearchFilter.VIDEO
 
+            // Primary Source Filter Strip
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(vertical = 2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(UnifiedSearchFilter.entries, key = { it.name }) { filter ->
+                items(UnifiedSearchFilter.entries, key = { "src_${it.name}" }) { filter ->
                     val selected = uiState.searchFilter == filter
                     FilterChip(
                         selected = selected,
@@ -498,20 +727,53 @@ fun ConverterScreen(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            // Secondary File Format Filter Strip
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(SearchFormatFilter.entries, key = { "fmt_${it.name}" }) { fmt ->
+                    val selected = uiState.searchFormatFilter == fmt
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) onBg.copy(alpha = 0.14f) else Color.Transparent)
+                            .border(
+                                1.dp,
+                                if (selected) onBg.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { onSearchFormatFilterSelected(fmt) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = fmt.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) onBg else muted,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
 
             LazyColumn(
+                state = resultsListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 112.dp)
             ) {
-                if (showTelegramNotices && (!tgState.errorMessage.isNullOrBlank() || tgState.isLoading || uiState.isCatalogLoading || !tgState.statusNote.isNullOrBlank())) {
+                if (showTelegramNotices && (!tgState.errorMessage.isNullOrBlank() || tgState.isLoading || uiState.isCatalogLoading || uiState.isTorrentSearching || !tgState.statusNote.isNullOrBlank())) {
                     item(key = "tg_notice") {
-                        if (tgState.isLoading || uiState.isCatalogLoading) {
+                        if (tgState.isLoading || uiState.isCatalogLoading || uiState.isTorrentSearching) {
                             Text(
                                 text = when {
-                                    uiState.isCatalogLoading && tgState.isLoading -> "Searching music catalog, Telegram & YouTube…"
-                                    uiState.isCatalogLoading -> "Searching official music catalog…"
-                                    else -> "Scanning Telegram channels & YouTube…"
+                                    uiState.isCatalogLoading && tgState.isLoading && uiState.isTorrentSearching -> "Searching catalog, Telegram, YouTube & torrents…"
+                                    uiState.isTorrentSearching && uiState.searchFilter == UnifiedSearchFilter.TORRENTS -> "Searching torrent index…"
+                                    uiState.isCatalogLoading -> "Searching music catalog…"
+                                    else -> "Scanning Telegram, YouTube & torrents…"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = accent,
@@ -1235,6 +1497,76 @@ fun ConverterScreen(
                             }
                             HorizontalDivider(color = onBg.copy(alpha = 0.06f))
                         }
+                        is UnifiedSearchEntry.TorrentItem -> {
+                            val tor = entry.item
+                            val meta = listOfNotNull(
+                                if (isTopMatch) "Top match" else null,
+                                "Torrent",
+                                tor.categoryHint,
+                                formatFileBytes(tor.totalSizeBytes).takeIf { tor.totalSizeBytes > 0L },
+                                if (tor.seeders > 0) "${tor.seeders} seeds" else null,
+                                tor.fileCount.takeIf { it > 0 }?.let { "$it files" }
+                            ).joinToString(" · ")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onInspectTorrent(tor) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(accent.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (tor.categoryHint.equals("Audio", true)) {
+                                            Icons.Outlined.AudioFile
+                                        } else {
+                                            Icons.Outlined.VideoLibrary
+                                        },
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tor.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = onBg,
+                                        fontWeight = if (isTopMatch) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.bodySmall.merge(
+                                            TextStyle(fontFeatureSettings = "tnum")
+                                        ),
+                                        color = if (isTopMatch) accent else muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onInspectTorrent(tor) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "Files",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = accent,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = onBg.copy(alpha = 0.06f))
+                        }
                     }
                 }
 
@@ -1539,6 +1871,388 @@ fun ConverterScreen(
                 onClose = onDismissArtistDiscography
             )
         }
+    }
+
+    val torrentInspection = uiState.torrentInspection
+    if (torrentInspection != null) {
+        ModalBottomSheet(
+            onDismissRequest = onDismissTorrentInspection,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = surface
+        ) {
+            TorrentInspectionSheetContent(
+                inspection = torrentInspection,
+                folders = uiState.folders,
+                defaultUploadToCloud = uiState.autoUploadToSavedMessages,
+                onRetry = onRetryTorrentInspection,
+                onToggleFile = onToggleTorrentFile,
+                onSelectFilter = onSelectTorrentFilesFilter,
+                onCreateFolderQuick = onCreateFolderQuick,
+                onConfirmDownload = { fId, uploadToCloud ->
+                    onConfirmTorrentDownload(fId, uploadToCloud)
+                    onOpenDownloadsTab()
+                }
+            )
+        }
+    }
+}
+
+private fun matchesFormatFilter(entry: UnifiedSearchEntry, fmt: SearchFormatFilter): Boolean {
+    if (fmt == SearchFormatFilter.ALL) return true
+    if (fmt == SearchFormatFilter.AUDIO) return entry.isAudio
+    if (fmt == SearchFormatFilter.VIDEO) return entry.isVideo
+    return when (entry) {
+        is UnifiedSearchEntry.SavedItem -> entry.item.extension.lowercase() in fmt.extensions
+        is UnifiedSearchEntry.TelegramItem -> entry.item.extension.lowercase() in fmt.extensions
+        is UnifiedSearchEntry.TorrentItem -> {
+            val tor = entry.item
+            if (tor.preloadedFiles.isNotEmpty()) {
+                tor.preloadedFiles.any { it.extension.lowercase() in fmt.extensions }
+            } else {
+                val lower = tor.title.lowercase()
+                val titleHit = fmt.extensions.any { ext -> Regex("""\b$ext\b""").containsMatchIn(lower) }
+                if (titleHit) true
+                else when {
+                    tor.categoryHint.equals("Audio", ignoreCase = true) ->
+                        fmt in setOf(SearchFormatFilter.MP3, SearchFormatFilter.M4A, SearchFormatFilter.FLAC)
+                    tor.categoryHint.equals("Video", ignoreCase = true) ->
+                        fmt in setOf(SearchFormatFilter.MP4, SearchFormatFilter.MKV)
+                    else -> false
+                }
+            }
+        }
+        is UnifiedSearchEntry.YoutubeItem -> fmt in setOf(
+            SearchFormatFilter.MP3,
+            SearchFormatFilter.M4A,
+            SearchFormatFilter.FLAC,
+            SearchFormatFilter.MP4
+        )
+        is UnifiedSearchEntry.ArtistItem,
+        is UnifiedSearchEntry.AlbumItem,
+        is UnifiedSearchEntry.CatalogTrackItem -> fmt in setOf(
+            SearchFormatFilter.MP3,
+            SearchFormatFilter.M4A,
+            SearchFormatFilter.FLAC
+        )
+    }
+}
+
+@Composable
+private fun TorrentInspectionSheetContent(
+    inspection: TorrentInspectionState,
+    folders: List<MediaFolder>,
+    defaultUploadToCloud: Boolean,
+    onRetry: () -> Unit,
+    onToggleFile: (Int) -> Unit,
+    onSelectFilter: (BatchMediaTypeFilter) -> Unit,
+    onCreateFolderQuick: (String) -> String?,
+    onConfirmDownload: (folderId: String?, uploadToCloud: Boolean) -> Unit
+) {
+    var chosenFolderId by remember { mutableStateOf<String?>(null) }
+    var uploadToCloud by remember(defaultUploadToCloud) { mutableStateOf(defaultUploadToCloud) }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val primary = MaterialTheme.colorScheme.primary
+    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val accent = MaterialTheme.colorScheme.secondary
+
+    val selectedFiles = inspection.files.filter { it.selected }
+    val selectedBytes = selectedFiles.sumOf { it.sizeBytes }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp)
+    ) {
+        Text(
+            text = inspection.title,
+            style = MaterialTheme.typography.titleMedium,
+            color = onSurface,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = listOfNotNull(
+                "Torrent via aria2c",
+                inspection.infoHash.takeIf { it.isNotBlank() }?.let { "Hash ${it.take(8)}" },
+                if (inspection.files.isNotEmpty()) "${inspection.files.size} files" else null,
+                inspection.totalSizeBytes.takeIf { it > 0L }?.let { formatFileBytes(it) }
+            ).joinToString(" · "),
+            style = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum")),
+            color = muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        when {
+            inspection.isLoading -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp), color = accent)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Inspecting torrent file list…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = onSurface,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "Fetching exact filenames and sizes before downloading",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = muted
+                        )
+                    }
+                }
+            }
+            !inspection.errorMessage.isNullOrBlank() -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.11f))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = inspection.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    if (!inspection.isLocalTorrentFile) {
+                        OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(10.dp)) {
+                            Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry File List Lookup")
+                        }
+                    }
+                }
+            }
+            inspection.files.isNotEmpty() -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${selectedFiles.size} / ${inspection.files.size} selected" +
+                            if (selectedBytes > 0L) " · ${formatFileBytes(selectedBytes)}" else "",
+                        style = MaterialTheme.typography.labelMedium.merge(TextStyle(fontFeatureSettings = "tnum")),
+                        color = onSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        BatchMediaTypeFilter.entries.forEach { filter ->
+                            TextButton(
+                                onClick = { onSelectFilter(filter) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (filter == BatchMediaTypeFilter.ALL && selectedFiles.size == inspection.files.size) "None" else filter.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                ) {
+                    LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                        items(inspection.files, key = { it.index }) { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleFile(entry.index) }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (entry.selected) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                    contentDescription = null,
+                                    tint = if (entry.selected) accent else muted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = onSurface,
+                                        fontWeight = if (entry.selected) FontWeight.Medium else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val parentSub = entry.path.substringBeforeLast('/', "").takeIf { it.isNotBlank() && it != entry.name }
+                                    val metaLine = listOfNotNull(
+                                        entry.extension.uppercase(),
+                                        entry.sizeBytes.takeIf { it > 0L }?.let { formatFileBytes(it) },
+                                        parentSub
+                                    ).joinToString(" · ")
+                                    Text(
+                                        text = metaLine,
+                                        style = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum")),
+                                        color = muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = onSurface.copy(alpha = 0.05f))
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("Save to Folder")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                FilterChip(
+                    selected = chosenFolderId == null,
+                    onClick = { chosenFolderId = null },
+                    label = { Text("Downloads Root") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = accent.copy(alpha = 0.2f),
+                        selectedLabelColor = onSurface
+                    )
+                )
+            }
+            items(folders, key = { "tf_${it.id}" }) { folder ->
+                FilterChip(
+                    selected = chosenFolderId == folder.id,
+                    onClick = { chosenFolderId = if (chosenFolderId == folder.id) null else folder.id },
+                    leadingIcon = { Icon(Icons.Outlined.Folder, null, modifier = Modifier.size(15.dp)) },
+                    label = { Text(folder.name, maxLines = 1) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = accent.copy(alpha = 0.2f),
+                        selectedLabelColor = onSurface
+                    )
+                )
+            }
+            item {
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        newFolderName = ""
+                        showNewFolderDialog = true
+                    },
+                    leadingIcon = { Icon(Icons.Outlined.Add, null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("New") }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { uploadToCloud = !uploadToCloud }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Outlined.CloudUpload, null, tint = Color(0xFF2AABEE), modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = "Sync downloaded files to Telegram Cloud",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = onSurface,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Auto-upload extracted audio & video after aria2c finishes",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = muted
+                    )
+                }
+            }
+            Switch(
+                checked = uploadToCloud,
+                onCheckedChange = { uploadToCloud = it },
+                colors = SwitchDefaults.colors(checkedTrackColor = accent)
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
+        val canStart = !inspection.isLoading && (inspection.files.isEmpty() || selectedFiles.isNotEmpty())
+        Button(
+            onClick = { onConfirmDownload(chosenFolderId, uploadToCloud) },
+            enabled = canStart,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = primary,
+                contentColor = onPrimary
+            )
+        ) {
+            val countText = if (selectedFiles.isNotEmpty()) {
+                val sizeStr = selectedBytes.takeIf { it > 0L }?.let { " · ${formatFileBytes(it)}" }.orEmpty()
+                "Download ${selectedFiles.size} Selected$sizeStr"
+            } else {
+                "Download Torrent"
+            }
+            Text(text = countText, fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    if (showNewFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewFolderDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("New Folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    placeholder = { Text("Folder name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val createdId = onCreateFolderQuick(newFolderName)
+                        if (createdId != null) chosenFolderId = createdId
+                        showNewFolderDialog = false
+                    }
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel", color = muted) }
+            }
+        )
     }
 }
 

@@ -5,8 +5,9 @@ export type SearchTab = 'YOUTUBE' | 'TELEGRAM';
 export type TelegramMediaFilter = 'ALL' | 'AUDIO' | 'VIDEO';
 export type TelegramSearchScope = 'MY_CHATS_AND_SAVED' | 'GLOBAL' | 'PUBLIC_CHANNELS';
 export type LibraryViewMode = 'FOLDERS' | 'PLAYLISTS';
-export type FolderSortMode = 'MANUAL' | 'NEWEST' | 'NAME' | 'SIZE';
-export type DownloadJobSource = 'YOUTUBE_LINK' | 'TELEGRAM_MEDIA' | 'TELEGRAM_UPLOAD';
+export type FolderSortMode = 'MANUAL' | 'NEWEST' | 'NAME' | 'SIZE' | 'FORMAT';
+export type LibraryMediaFilter = 'ALL' | 'AUDIO' | 'VIDEO' | 'CLOUD' | 'LOCAL';
+export type DownloadJobSource = 'YOUTUBE_LINK' | 'TELEGRAM_MEDIA' | 'TELEGRAM_UPLOAD' | 'TORRENT_MAGNET';
 export type DownloadJobStatus = 'QUEUED' | 'RUNNING' | 'PAUSED' | 'VERIFYING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 export type UnifiedSearchFilter =
   | 'ALL'
@@ -18,7 +19,9 @@ export type UnifiedSearchFilter =
   | 'VIDEO'
   | 'TELEGRAM'
   | 'YOUTUBE'
+  | 'TORRENTS'
   | 'LIBRARY';
+export type SearchFormatFilter = 'ALL' | 'AUDIO' | 'VIDEO' | 'MP3' | 'M4A' | 'FLAC' | 'MP4' | 'MKV';
 export type DeleteScope = 'LOCAL' | 'CLOUD' | 'BOTH';
 export type ReleaseType = 'ALBUM' | 'EP' | 'SINGLE';
 export type TransferPhase =
@@ -47,7 +50,7 @@ export interface CatalogTrack {
   releaseYear?: string;
   durationSeconds: number;
   artworkUrl?: string;
-  source?: 'Deezer' | 'Apple Music' | 'Jamendo' | 'Archive.org';
+  source?: 'Deezer' | 'Apple Music' | 'Jamendo';
 }
 
 export interface CatalogRelease {
@@ -61,6 +64,28 @@ export interface CatalogRelease {
   tracks: CatalogTrack[];
 }
 
+export interface TorrentFileEntry {
+  index: number;
+  path: string;
+  sizeBytes: number;
+  extension: string;
+  isVideo: boolean;
+  isAudio: boolean;
+}
+
+export interface TorrentSearchResult {
+  id: string;
+  title: string;
+  infoHash: string;
+  magnetUri: string;
+  sizeBytes: number;
+  seeders: number;
+  leechers: number;
+  category: string;
+  fileCountHint?: number;
+  files: TorrentFileEntry[];
+}
+
 export const UNIFIED_SEARCH_FILTERS: { id: UnifiedSearchFilter; label: string }[] = [
   { id: 'ALL', label: 'All' },
   { id: 'TOP_MATCH', label: 'Top Match' },
@@ -71,7 +96,27 @@ export const UNIFIED_SEARCH_FILTERS: { id: UnifiedSearchFilter; label: string }[
   { id: 'VIDEO', label: 'Video' },
   { id: 'TELEGRAM', label: 'Telegram' },
   { id: 'YOUTUBE', label: 'YouTube' },
+  { id: 'TORRENTS', label: 'Torrents' },
   { id: 'LIBRARY', label: 'Library' },
+];
+
+export const SEARCH_FORMAT_FILTERS: { id: SearchFormatFilter; label: string }[] = [
+  { id: 'ALL', label: 'All Formats' },
+  { id: 'AUDIO', label: 'Audio' },
+  { id: 'VIDEO', label: 'Video' },
+  { id: 'MP3', label: 'MP3' },
+  { id: 'M4A', label: 'M4A' },
+  { id: 'FLAC', label: 'FLAC' },
+  { id: 'MP4', label: 'MP4' },
+  { id: 'MKV', label: 'MKV' },
+];
+
+export const LIBRARY_MEDIA_FILTERS: { id: LibraryMediaFilter; label: string }[] = [
+  { id: 'ALL', label: 'All' },
+  { id: 'AUDIO', label: 'Audio' },
+  { id: 'VIDEO', label: 'Video' },
+  { id: 'CLOUD', label: 'Cloud' },
+  { id: 'LOCAL', label: 'Offline' },
 ];
 
 export function sanitizeFolderName(raw: string): string {
@@ -232,6 +277,7 @@ export interface DownloadJob {
   isEncrypted?: boolean;
   splitPartIndex?: number;
   splitPartCount?: number;
+  selectedFileIndices?: number[];
 }
 
 export interface SampleUpdateInfo {
@@ -694,7 +740,7 @@ export const SAMPLE_CATALOG_RELEASES: CatalogRelease[] = [
     tracks: [
       { id: 'tr_sav_5', trackNumber: 1, title: 'Of Rage and War', artist: 'Savatage', albumTitle: 'Gutter Ballet', releaseYear: '1989', durationSeconds: 287, artworkUrl: URBAN_THUMB, source: 'Apple Music' },
       { id: 'tr_sav_6', trackNumber: 2, title: 'Gutter Ballet', artist: 'Savatage', albumTitle: 'Gutter Ballet', releaseYear: '1989', durationSeconds: 381, artworkUrl: URBAN_THUMB, source: 'Deezer' },
-      { id: 'tr_sav_7', trackNumber: 3, title: 'When the Crowds Are Gone', artist: 'Savatage', albumTitle: 'Gutter Ballet', releaseYear: '1989', durationSeconds: 345, artworkUrl: URBAN_THUMB, source: 'Archive.org' },
+      { id: 'tr_sav_7', trackNumber: 3, title: 'When the Crowds Are Gone', artist: 'Savatage', albumTitle: 'Gutter Ballet', releaseYear: '1989', durationSeconds: 345, artworkUrl: URBAN_THUMB, source: 'Jamendo' },
     ],
   },
   {
@@ -838,4 +884,95 @@ export function searchSampleCatalog(query: string): {
     tracks: matchedTracks.length > 0 ? matchedTracks.slice(0, 8) : SAMPLE_CATALOG_RELEASES[0].tracks.slice(0, 3),
   };
 }
+
+export const SAMPLE_TORRENT_RESULTS: TorrentSearchResult[] = [
+  {
+    id: 'tor_1',
+    title: 'Midnight Synth Anthology [24-bit FLAC + Lossless]',
+    infoHash: '9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e',
+    magnetUri: 'magnet:?xt=urn:btih:9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e&dn=Midnight+Synth+Anthology+FLAC',
+    sizeBytes: 312_400_000,
+    seeders: 48,
+    leechers: 6,
+    category: 'Music FLAC',
+    fileCountHint: 5,
+    files: [
+      { index: 1, path: '01 - Neon Overpass.flac', sizeBytes: 58_200_000, extension: 'flac', isVideo: false, isAudio: true },
+      { index: 2, path: '02 - Harbor Lights Echo.flac', sizeBytes: 64_500_000, extension: 'flac', isVideo: false, isAudio: true },
+      { index: 3, path: '03 - Analog Horizon.flac', sizeBytes: 61_800_000, extension: 'flac', isVideo: false, isAudio: true },
+      { index: 4, path: '04 - Cassette Drift (320kbps).mp3', sizeBytes: 12_400_000, extension: 'mp3', isVideo: false, isAudio: true },
+      { index: 5, path: 'Bonus - Live Studio Reel 1080p.mp4', sizeBytes: 115_500_000, extension: 'mp4', isVideo: true, isAudio: false },
+    ],
+  },
+  {
+    id: 'tor_2',
+    title: 'Alpine 4K Drone Cinematography Pack [MKV + Audio]',
+    infoHash: '1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d',
+    magnetUri: 'magnet:?xt=urn:btih:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d&dn=Alpine+4K+Drone+Pack',
+    sizeBytes: 1_240_000_000,
+    seeders: 31,
+    leechers: 4,
+    category: 'Video UHD',
+    fileCountHint: 4,
+    files: [
+      { index: 1, path: 'Glacier Ridge Dawn (2160p).mkv', sizeBytes: 620_000_000, extension: 'mkv', isVideo: true, isAudio: false },
+      { index: 2, path: 'Misty Pine Valley Aerial (1080p).mp4', sizeBytes: 410_000_000, extension: 'mp4', isVideo: true, isAudio: false },
+      { index: 3, path: 'Alpine Score Master.flac', sizeBytes: 194_000_000, extension: 'flac', isVideo: false, isAudio: true },
+      { index: 4, path: 'Location Stems.m4a', sizeBytes: 16_000_000, extension: 'm4a', isVideo: false, isAudio: true },
+    ],
+  },
+  {
+    id: 'tor_3',
+    title: 'Kyoto Lo-Fi Night Sessions [MP3 320 + M4A]',
+    infoHash: '5c6d7e8f90123456789abcdef0123456789abcde',
+    magnetUri: 'magnet:?xt=urn:btih:5c6d7e8f90123456789abcdef0123456789abcde&dn=Kyoto+LoFi+Sessions',
+    sizeBytes: 86_400_000,
+    seeders: 19,
+    leechers: 2,
+    category: 'Audio',
+    fileCountHint: 3,
+    files: [
+      { index: 1, path: 'Shinjuku Rain Walk.mp3', sizeBytes: 24_800_000, extension: 'mp3', isVideo: false, isAudio: true },
+      { index: 2, path: 'Platform 4 Drizzle.m4a', sizeBytes: 28_600_000, extension: 'm4a', isVideo: false, isAudio: true },
+      { index: 3, path: 'Rooftop Loop.mp3', sizeBytes: 33_000_000, extension: 'mp3', isVideo: false, isAudio: true },
+    ],
+  },
+];
+
+export function searchSampleTorrents(query: string): TorrentSearchResult[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const matched = SAMPLE_TORRENT_RESULTS.filter(
+    (t) =>
+      t.title.toLowerCase().includes(q) ||
+      t.category.toLowerCase().includes(q) ||
+      t.files.some((f) => f.path.toLowerCase().includes(q))
+  );
+  return matched.length > 0 ? matched : SAMPLE_TORRENT_RESULTS;
+}
+
+export function buildTorrentFromMagnet(magnetUri: string): TorrentSearchResult {
+  const dnMatch = /[?&]dn=([^&]+)/i.exec(magnetUri);
+  const hashMatch = /xt=urn:btih:([a-zA-Z0-9]+)/i.exec(magnetUri);
+  const rawName = dnMatch ? decodeURIComponent(dnMatch[1].replace(/\+/g, ' ')) : 'Magnet Swarm Bundle';
+  const infoHash = (hashMatch?.[1] || 'magnetbundle42').toLowerCase();
+  return {
+    id: `mag_${infoHash.slice(0, 10)}`,
+    title: rawName,
+    infoHash,
+    magnetUri,
+    sizeBytes: 298_000_000,
+    seeders: 26,
+    leechers: 3,
+    category: 'Magnet Swarm',
+    fileCountHint: 4,
+    files: [
+      { index: 1, path: `${rawName} - 01 Track.flac`, sizeBytes: 74_000_000, extension: 'flac', isVideo: false, isAudio: true },
+      { index: 2, path: `${rawName} - 02 Track.mp3`, sizeBytes: 18_500_000, extension: 'mp3', isVideo: false, isAudio: true },
+      { index: 3, path: `${rawName} - Bonus Session.m4a`, sizeBytes: 24_500_000, extension: 'm4a', isVideo: false, isAudio: true },
+      { index: 4, path: `${rawName} - Live Cut (1080p).mp4`, sizeBytes: 181_000_000, extension: 'mp4', isVideo: true, isAudio: false },
+    ],
+  };
+}
+
 

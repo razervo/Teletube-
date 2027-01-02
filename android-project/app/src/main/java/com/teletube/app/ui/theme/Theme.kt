@@ -2,34 +2,39 @@ package com.teletube.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.teletube.app.model.ThemePreference
 import kotlin.math.abs
 
-// TeleTube sleek dark obsidian palette with complete Light + Dark parity
+// TeleTube editorial dark obsidian & alabaster gallery palette (60-30-10 discipline)
 val ObsidianCanvas = Color(0xFF09090D)
 val ObsidianSurface = Color(0xFF121218)
-val ObsidianElevated = Color(0xFF1A1A23)
-val ObsidianOutline = Color(0xFF242430)
+val ObsidianElevated = Color(0xFF1B1B24)
+val ObsidianOutline = Color(0xFF252532)
 val AlabasterPrimary = Color(0xFFF5F5F7)
-val PlatinumMuted = Color(0xFF9898A6)
+val PlatinumMuted = Color(0xFF9A9AA8)
 
 // Functional semantic accents
 val TeleTubeCrimson = Color(0xFFFF1A40)
 val SignalGreen = Color(0xFF1DB954)
 val SignalAmber = Color(0xFFF59E0B)
 val SubtleSignalRose = Color(0xFFF43F5E)
-val SubtleSignalIce = Color(0xFF38BDF8)
+val SubtleSignalIce = Color(0xFF2AABEE)
 
 private val GalleryCanvas = Color(0xFFF7F7FA)
 private val GallerySurface = Color(0xFFFFFFFF)
-private val GalleryElevated = Color(0xFFECECF2)
-private val GalleryOutline = Color(0xFFE2E2EC)
+private val GalleryElevated = Color(0xFFECECF3)
+private val GalleryOutline = Color(0xFFE1E1EC)
 private val GalleryInk = Color(0xFF0B0B0F)
-private val GalleryMuted = Color(0xFF63636E)
+private val GalleryMuted = Color(0xFF60606C)
 
 private val TeleTubeDarkColors = darkColorScheme(
     primary = AlabasterPrimary,
@@ -69,6 +74,75 @@ private val TeleTubeLightColors = lightColorScheme(
     onError = Color.White
 )
 
+private val TeleTubeTypography = Typography(
+    headlineLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.6).sp
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 23.sp,
+        lineHeight = 29.sp,
+        letterSpacing = (-0.45).sp
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp,
+        lineHeight = 23.sp,
+        letterSpacing = (-0.2).sp
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = (-0.1).sp
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 23.sp
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp
+    ),
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.5.sp,
+        lineHeight = 18.sp
+    ),
+    labelLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontFeatureSettings = "tnum"
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        fontFeatureSettings = "tnum"
+    )
+)
+
 private val ArtworkAccentPalette = longArrayOf(
     0xFF1E3A5F, // Midnight blue
     0xFF1B4332, // Deep emerald
@@ -102,6 +176,7 @@ fun TeleTubeTheme(
     }
     MaterialTheme(
         colorScheme = if (useDark) TeleTubeDarkColors else TeleTubeLightColors,
+        typography = TeleTubeTypography,
         content = content
     )
 }

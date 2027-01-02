@@ -206,6 +206,7 @@ object DownloadQueueManager {
         runningUploads.remove(jobId)?.cancel()
         when (job.source) {
             DownloadJobSource.YOUTUBE_LINK -> DownloadEngine.cancel(jobId)
+            DownloadJobSource.TORRENT_MAGNET -> TorrentEngine.cancel(jobId)
             DownloadJobSource.TELEGRAM_MEDIA -> job.telegramFileId?.let { TdLibManager.cancelDownload(it) }
             DownloadJobSource.TELEGRAM_UPLOAD -> TdLibManager.cancelActiveUpload(jobId)
         }
@@ -239,6 +240,7 @@ object DownloadQueueManager {
         runningUploads.remove(jobId)?.cancel()
         when (job.source) {
             DownloadJobSource.YOUTUBE_LINK -> DownloadEngine.cancel(jobId)
+            DownloadJobSource.TORRENT_MAGNET -> TorrentEngine.cancel(jobId)
             DownloadJobSource.TELEGRAM_MEDIA -> job.telegramFileId?.let { TdLibManager.cancelDownload(it) }
             DownloadJobSource.TELEGRAM_UPLOAD -> TdLibManager.cancelActiveUpload(jobId)
         }
@@ -355,6 +357,7 @@ object DownloadQueueManager {
                         try {
                             when (job.source) {
                                 DownloadJobSource.YOUTUBE_LINK -> executeYoutubeJob(context, prefs, job)
+                                DownloadJobSource.TORRENT_MAGNET -> executeTorrentJob(context, prefs, job)
                                 DownloadJobSource.TELEGRAM_MEDIA -> executeTelegramDownloadJob(context, prefs, job)
                                 DownloadJobSource.TELEGRAM_UPLOAD -> Unit
                             }
@@ -679,6 +682,152 @@ object DownloadQueueManager {
                         info.message
                     },
                     statusLine = if (info.likelyOutdated) "Update Engine & retry" else "Failed"
+                )
+            }
+        } finally {
+            stagingDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun executeTorrentJob(
+        context: Context,
+        prefs: TeleTubePreferences,
+        job: DownloadJob
+    ) {
+        val stagingDir = MediaStorage.createStagingDir(context)
+        try {
+            updateJob(job.id) {
+                it.copy(
+                    status = DownloadJobStatus.RUNNING,
+                    phase = TransferPhase.CONNECTING,
+                    statusLine = "Connecting torrent peers via DHT…"
+                )
+            }
+            var lastSpeed = 0L
+            val result = TorrentEngine.downloadTorrentWithAria2(
+                context = context,
+                jobId = job.id,
+                magnetOrTorrentPath = job.urlOrRef,
+                stagingDir = stagingDir,
+                selectedFileIndices = job.selectedFileIndices
+            ) { snap ->
+                val now = System.currentTimeMillis()
+                lastSpeed = if (snap.bytesPerSec > 0L) snap.bytesPerSec else lastSpeed
+                val isCritical = snap.percent >= 99f
+                if (shouldEmitProgress(job.id, now, force = isCritical)) {
+                    updateJob(job.id) {
+                        it.copy(
+                            status = DownloadJobStatus.RUNNING,
+                            phase = TransferPhase.TRANSFERRING,
+                            progressPercent = snap.percent,
+                            bytesDownloaded = snap.bytesDownloaded.coerceAtLeast(it.bytesDownloaded),
+                            totalBytes = snap.totalBytes.coerceAtLeast(it.totalBytes),
+                            bytesPerSec = lastSpeed,
+                            etaSeconds = snap.etaSeconds,
+                            statusLine = snap.phaseLine
+                        )
+                    }
+                    DownloadForegroundService.updateNotification(context, force = isCritical)
+                }
+            }
+            if (result.isFailure) {
+                if (_jobs.value.firstOrNull { it.id == job.id }?.status in setOf(DownloadJobStatus.CANCELLED, DownloadJobStatus.PAUSED)) return
+                throw result.exceptionOrNull() ?: IllegalStateException("Torrent download failed.")
+            }
+
+            updateJob(job.id) {
+                it.copy(
+                    status = DownloadJobStatus.RUNNING,
+                    phase = TransferPhase.COPYING,
+                    progressPercent = 99f,
+                    bytesPerSec = 0L,
+                    statusLine = "Exporting media to Library…"
+                )
+            }
+
+            val exportedFiles = MediaStorage.exportStagingFiles(context, stagingDir, job.subfolderName)
+            if (exportedFiles.isEmpty()) {
+                error("Torrent finished, but no supported audio or video files were found in the selection.")
+            }
+
+            val primary = exportedFiles.first()
+            val queuedUploads = mutableListOf<DownloadJob>()
+            exportedFiles.forEach { exported ->
+                val itemId = "local_${exported.fileName}"
+                if (!job.targetFolderId.isNullOrBlank()) {
+                    prefs.setItemFolder(itemId, job.targetFolderId)
+                }
+                if ((prefs.getAutoUploadToSavedMessages() || !job.cloudChannelTitle.isNullOrBlank()) && TdLibManager.authState.value is TelegramAuthState.Ready) {
+                    val directStageSource = stagingDir.walkTopDown()
+                        .firstOrNull { it.isFile && it.length() == exported.sizeBytes }
+                    val tempUploadFile = (directStageSource?.let {
+                        MediaStorage.stageFileForUpload(context, it, exported.fileName)
+                    }) ?: MediaStorage.materializeToTempFile(context, exported)
+                    if (tempUploadFile != null) {
+                        queuedUploads += DownloadJob(
+                            id = "up_${System.currentTimeMillis()}_${exported.fileName.hashCode()}",
+                            source = DownloadJobSource.TELEGRAM_UPLOAD,
+                            title = exported.fileName.substringBeforeLast('.'),
+                            urlOrRef = exported.displayPath,
+                            isVideo = exported.mimeType.startsWith("video/"),
+                            targetFolderId = job.targetFolderId,
+                            subfolderName = job.subfolderName,
+                            cloudChannelTitle = prefs.getCloudChannelTitle(),
+                            localFilePath = tempUploadFile.absolutePath,
+                            contentUri = exported.contentUri.toString(),
+                            displayPath = exported.displayPath,
+                            mimeType = exported.mimeType,
+                            fileName = exported.fileName,
+                            totalBytes = exported.sizeBytes,
+                            phase = TransferPhase.QUEUED,
+                            statusLine = "Queued for ${prefs.getCloudChannelTitle()}..."
+                        )
+                    }
+                }
+            }
+
+            if (queuedUploads.isNotEmpty()) {
+                _jobs.update { queuedUploads + it }
+                pumpQueue(context)
+            }
+
+            val totalExportedBytes = exportedFiles.sumOf { it.sizeBytes }
+            updateJob(job.id, persist = true) {
+                it.copy(
+                    status = DownloadJobStatus.COMPLETED,
+                    phase = TransferPhase.DONE,
+                    progressPercent = 100f,
+                    totalBytes = totalExportedBytes,
+                    bytesDownloaded = totalExportedBytes,
+                    bytesPerSec = 0L,
+                    etaSeconds = 0L,
+                    contentUri = primary.contentUri.toString(),
+                    localFilePath = primary.localFile?.absolutePath,
+                    displayPath = primary.displayPath,
+                    mimeType = primary.mimeType,
+                    fileName = primary.fileName,
+                    completedAt = System.currentTimeMillis(),
+                    statusLine = if (exportedFiles.size > 1) {
+                        "Saved ${exportedFiles.size} media files"
+                    } else {
+                        "Saved to ${primary.displayPath}"
+                    }
+                )
+            }
+            _events.value = if (exportedFiles.size > 1) {
+                "Imported ${exportedFiles.size} files from torrent"
+            } else {
+                "Saved ${primary.fileName}"
+            }
+        } catch (t: Throwable) {
+            if (_jobs.value.firstOrNull { it.id == job.id }?.status in setOf(DownloadJobStatus.CANCELLED, DownloadJobStatus.PAUSED)) return
+            updateJob(job.id, persist = true) {
+                it.copy(
+                    status = DownloadJobStatus.FAILED,
+                    phase = TransferPhase.FAILED,
+                    bytesPerSec = 0L,
+                    errorMessage = t.message?.takeIf { m -> m.isNotBlank() } ?: "Torrent download failed.",
+                    statusLine = "Failed"
                 )
             }
         } finally {

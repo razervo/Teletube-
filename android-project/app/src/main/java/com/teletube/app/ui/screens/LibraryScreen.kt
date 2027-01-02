@@ -1,9 +1,12 @@
 package com.teletube.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,13 +21,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AudioFile
@@ -69,11 +76,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -83,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import com.teletube.app.model.DeleteScope
 import com.teletube.app.model.FolderSortMode
 import com.teletube.app.model.LibraryEntry
+import com.teletube.app.model.LibraryMediaFilter
 import com.teletube.app.model.LibraryViewMode
 import com.teletube.app.model.MediaFolder
 import com.teletube.app.ui.MainUiState
@@ -136,7 +146,9 @@ fun LibraryScreen(
     onSyncLibrary: () -> Unit = {},
     onAddLocalFile: () -> Unit = {},
     onAddLocalFolder: () -> Unit = {},
-    onUploadLocalFileToCloud: () -> Unit = {}
+    onUploadLocalFileToCloud: () -> Unit = {},
+    onMediaFilterChanged: (LibraryMediaFilter) -> Unit = {},
+    onNavigateBack: () -> Boolean = { false }
 ) {
     var showAddMenu by remember { mutableStateOf(false) }
     var createDialogMode by remember { mutableStateOf<String?>(null) }
@@ -154,6 +166,49 @@ fun LibraryScreen(
     var playlistSheetItem by remember { mutableStateOf<LibraryEntry.MediaFile?>(null) }
     var renameDialogItem by remember { mutableStateOf<LibraryEntry.MediaFile?>(null) }
     var deleteDialogItem by remember { mutableStateOf<LibraryEntry.MediaFile?>(null) }
+
+    val hasAnyModalOpen = detailsItem != null ||
+        moveSheetItem != null ||
+        playlistSheetItem != null ||
+        renameDialogItem != null ||
+        deleteDialogItem != null ||
+        renameFolderTarget != null ||
+        createDialogMode != null ||
+        bulkMoveTargets != null ||
+        bulkPlaylistTargets != null ||
+        bulkDeleteTargets != null ||
+        showAddMenu
+
+    val canStepBackInLibrary = hasAnyModalOpen ||
+        selectionMode ||
+        showSearch ||
+        (uiState.libraryViewMode == LibraryViewMode.FOLDERS && uiState.currentFolderId != null) ||
+        (uiState.libraryViewMode == LibraryViewMode.PLAYLISTS && uiState.activePlaylistId != null)
+
+    BackHandler(enabled = canStepBackInLibrary) {
+        when {
+            showAddMenu -> showAddMenu = false
+            detailsItem != null -> detailsItem = null
+            moveSheetItem != null -> moveSheetItem = null
+            playlistSheetItem != null -> playlistSheetItem = null
+            renameDialogItem != null -> renameDialogItem = null
+            deleteDialogItem != null -> deleteDialogItem = null
+            renameFolderTarget != null -> renameFolderTarget = null
+            createDialogMode != null -> createDialogMode = null
+            bulkMoveTargets != null -> bulkMoveTargets = null
+            bulkPlaylistTargets != null -> bulkPlaylistTargets = null
+            bulkDeleteTargets != null -> bulkDeleteTargets = null
+            selectionMode -> {
+                selectionMode = false
+                selectedItemIds = emptySet()
+            }
+            showSearch -> {
+                showSearch = false
+                onSearchChanged("")
+            }
+            else -> onNavigateBack()
+        }
+    }
 
     val onBg = MaterialTheme.colorScheme.onBackground
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -261,14 +316,18 @@ fun LibraryScreen(
         val deviceOnlyCount = uiState.allItems.count { !it.isCloudOnly && it.telegramRecord == null }
         val cloudOnlyCount = uiState.allItems.count { it.isCloudOnly && it.telegramRecord != null }
         val syncedCount = uiState.allItems.count { !it.isCloudOnly && it.telegramRecord != null }
+        val totalStorageBytes = uiState.allItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val totalLabel = if (totalStorageBytes > 0L) " · ${formatFileBytes(totalStorageBytes)}" else ""
         Text(
             text = if (uiState.isLibrarySyncing) {
                 "Syncing local files & Telegram Cloud…"
             } else {
-                "$deviceOnlyCount device · $cloudOnlyCount cloud · $syncedCount synced"
+                "${uiState.allItems.size} files$totalLabel · $deviceOnlyCount device · $cloudOnlyCount cloud · $syncedCount synced"
             },
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum")),
             color = muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
         )
 
@@ -323,12 +382,49 @@ fun LibraryScreen(
         }
 
         HorizontalDivider(color = onBg.copy(alpha = 0.08f))
-        Spacer(Modifier.height(10.dp))
+
+        if (uiState.libraryViewMode == LibraryViewMode.FOLDERS) {
+            Spacer(Modifier.height(8.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(LibraryMediaFilter.entries, key = { "lmf_${it.name}" }) { filter ->
+                    val active = uiState.libraryMediaFilter == filter
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) accent.copy(alpha = 0.16f) else Color.Transparent)
+                            .border(
+                                1.dp,
+                                if (active) accent.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { onMediaFilterChanged(filter) }
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = filter.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) onBg else muted,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
 
         if (uiState.libraryViewMode == LibraryViewMode.FOLDERS) {
             Box(modifier = Modifier.weight(1f)) {
                 FoldersSection(
                     uiState = uiState,
+                    onResetMediaFilter = {
+                        onMediaFilterChanged(LibraryMediaFilter.ALL)
+                        onSearchChanged("")
+                    },
                     selectionMode = selectionMode,
                     selectedItemIds = selectedItemIds,
                     onToggleSelectItem = { itemId ->
@@ -621,6 +717,7 @@ fun LibraryScreen(
 @Composable
 private fun FoldersSection(
     uiState: MainUiState,
+    onResetMediaFilter: () -> Unit = {},
     selectionMode: Boolean,
     selectedItemIds: Set<String>,
     onToggleSelectItem: (String) -> Unit,
@@ -651,6 +748,11 @@ private fun FoldersSection(
     val accent = MaterialTheme.colorScheme.secondary
     var sortMenuOpen by remember { mutableStateOf(false) }
 
+    val folderListState = rememberSaveable(
+        uiState.currentFolderId ?: "root",
+        saver = LazyListState.Saver
+    ) { LazyListState() }
+
     val breadcrumbs = remember(uiState.currentFolderId, uiState.folders) {
         buildBreadcrumbs(uiState.currentFolderId, uiState.folders)
     }
@@ -663,8 +765,17 @@ private fun FoldersSection(
         it.parentId == uiState.currentFolderId && (query.isBlank() || it.name.lowercase().contains(query))
     }
     val manualOrder = currentFolder?.manualItemOrder ?: uiState.rootManualOrder
-    val rawItems = uiState.allItems.filter {
-        it.folderId == uiState.currentFolderId && (query.isBlank() || it.name.lowercase().contains(query))
+    val rawItems = uiState.allItems.filter { item ->
+        val matchesFolder = item.folderId == uiState.currentFolderId
+        val matchesQuery = query.isBlank() || item.name.lowercase().contains(query)
+        val matchesMediaFilter = when (uiState.libraryMediaFilter) {
+            LibraryMediaFilter.ALL -> true
+            LibraryMediaFilter.AUDIO -> !item.isVideo
+            LibraryMediaFilter.VIDEO -> item.isVideo
+            LibraryMediaFilter.CLOUD -> item.telegramRecord != null
+            LibraryMediaFilter.OFFLINE -> !item.isCloudOnly
+        }
+        matchesFolder && matchesQuery && matchesMediaFilter
     }
     val itemsInFolder = when (activeSortMode) {
         FolderSortMode.MANUAL -> rawItems.sortedBy { item ->
@@ -674,6 +785,9 @@ private fun FoldersSection(
         FolderSortMode.NEWEST -> rawItems.sortedByDescending { it.lastModified }
         FolderSortMode.NAME -> rawItems.sortedBy { it.name.lowercase() }
         FolderSortMode.SIZE -> rawItems.sortedByDescending { it.sizeBytes }
+        FolderSortMode.FORMAT -> rawItems.sortedWith(
+            compareBy<LibraryEntry.MediaFile> { it.extension.lowercase() }.thenBy { it.name.lowercase() }
+        )
     }
 
     Row(
@@ -682,7 +796,21 @@ private fun FoldersSection(
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        if (uiState.currentFolderId != null) {
+            IconButton(
+                onClick = { onOpenFolder(currentFolder?.parentId) },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(Icons.Outlined.ArrowBack, contentDescription = "Up to parent folder", tint = onBg, modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.width(2.dp))
+        }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 text = "Root",
                 style = MaterialTheme.typography.bodySmall,
@@ -705,7 +833,7 @@ private fun FoldersSection(
         }
         IconButton(
             onClick = { onOpenFolderInFiles(uiState.currentFolderId) },
-            modifier = Modifier.size(34.dp)
+            modifier = Modifier.size(36.dp)
         ) {
             Icon(Icons.Outlined.FolderOpen, contentDescription = "Open current folder in Files", tint = muted, modifier = Modifier.size(17.dp))
         }
@@ -754,6 +882,7 @@ private fun FoldersSection(
     )
 
     LazyColumn(
+        state = folderListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = if (selectionMode) 156.dp else 112.dp)
     ) {
@@ -831,14 +960,29 @@ private fun FoldersSection(
         }
 
         if (itemsInFolder.isEmpty() && childFolders.isEmpty()) {
-            item {
-                Box(
+            item(key = "folder_empty_state") {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 56.dp),
-                    contentAlignment = Alignment.Center
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("This folder is empty. Downloads and synced items appear here.", style = MaterialTheme.typography.bodySmall, color = muted)
+                    val hasFilter = uiState.libraryMediaFilter != LibraryMediaFilter.ALL || query.isNotBlank()
+                    Text(
+                        text = if (hasFilter) {
+                            "No ${uiState.libraryMediaFilter.label.lowercase()} files match in this folder."
+                        } else {
+                            "This folder is empty. Downloads and synced items appear here."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted
+                    )
+                    if (hasFilter) {
+                        TextButton(onClick = onResetMediaFilter) {
+                            Text("Reset filter", color = accent)
+                        }
+                    }
                 }
             }
         }
@@ -1068,7 +1212,10 @@ private fun PlaylistsSection(
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val active = uiState.playlists.firstOrNull { it.id == uiState.activePlaylistId }
 
+    val playlistListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+
     if (active != null) {
+        val activePlaylistListState = rememberSaveable(active.id, saver = LazyListState.Saver) { LazyListState() }
         val itemMap = uiState.allItems.associateBy { it.id }
         val tracks = active.trackIds.mapNotNull { itemMap[it] }
         val dragState = rememberDragReorderState(
@@ -1082,13 +1229,24 @@ private fun PlaylistsSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "← ${active.name}",
-                style = MaterialTheme.typography.titleMedium,
-                color = onBg,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable { onOpenPlaylist(null) }
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onOpenPlaylist(null) }
+                    .padding(vertical = 4.dp)
+            ) {
+                Icon(Icons.Outlined.ArrowBack, contentDescription = "Back to playlists", tint = onBg, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = active.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = onBg,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (tracks.isNotEmpty()) {
                 TextButton(onClick = { onPlay(tracks.first(), tracks) }) {
                     Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(18.dp))
@@ -1098,6 +1256,7 @@ private fun PlaylistsSection(
         }
 
         LazyColumn(
+            state = activePlaylistListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 112.dp)
         ) {
@@ -1159,6 +1318,7 @@ private fun PlaylistsSection(
     }
 
     LazyColumn(
+        state = playlistListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 112.dp)
     ) {

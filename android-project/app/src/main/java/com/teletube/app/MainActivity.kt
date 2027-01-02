@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.util.Rational
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -52,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -126,6 +128,15 @@ class MainActivity : ComponentActivity() {
 
             var currentTab by remember { mutableStateOf(AppDestination.SEARCH) }
             var searchSegment by remember { mutableStateOf(SearchSegment.DISCOVER) }
+            val tabHistory = remember { mutableStateListOf<AppDestination>() }
+            val navigateToTab: (AppDestination) -> Unit = { target ->
+                if (currentTab != target) {
+                    tabHistory.removeAll { it == currentTab }
+                    tabHistory.add(currentTab)
+                    if (tabHistory.size > 8) tabHistory.removeAt(0)
+                    currentTab = target
+                }
+            }
             val snackbarHostState = remember { SnackbarHostState() }
             val haptic = LocalHapticFeedback.current
             val addLocalFileLauncher = rememberLauncherForActivityResult(
@@ -142,6 +153,15 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.OpenDocumentTree()
             ) { uri ->
                 if (uri != null) viewModel.importLocalFolderToLibrary(uri, uploadToCloud = false)
+            }
+            val openTorrentFileLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    viewModel.openTorrentFromUri(uri)
+                    navigateToTab(AppDestination.SEARCH)
+                    searchSegment = SearchSegment.DISCOVER
+                }
             }
 
             LaunchedEffect(currentTab) {
@@ -197,6 +217,27 @@ class MainActivity : ComponentActivity() {
                     )
                 } else {
                     val hideChrome = playbackState.inPipMode || playbackState.isFullscreenVideo
+                    val canNavigateBack = !hideChrome && (
+                        (currentTab == AppDestination.SEARCH && searchSegment == SearchSegment.DOWNLOADS) ||
+                            tabHistory.isNotEmpty() ||
+                            currentTab != AppDestination.SEARCH
+                        )
+                    BackHandler(enabled = canNavigateBack) {
+                        when {
+                            currentTab == AppDestination.SEARCH && searchSegment == SearchSegment.DOWNLOADS -> {
+                                searchSegment = SearchSegment.DISCOVER
+                            }
+                            tabHistory.isNotEmpty() -> {
+                                currentTab = tabHistory.removeAt(tabHistory.lastIndex)
+                            }
+                            currentTab != AppDestination.SEARCH -> {
+                                currentTab = AppDestination.SEARCH
+                            }
+                        }
+                    }
+                    BackHandler(enabled = playbackState.isFullscreenVideo) {
+                        viewModel.setVideoFullscreen(false)
+                    }
                     Scaffold(
                         snackbarHost = { if (!hideChrome) SnackbarHost(snackbarHostState) },
                         containerColor = MaterialTheme.colorScheme.background,
@@ -213,7 +254,7 @@ class MainActivity : ComponentActivity() {
                                             onTogglePlay = { viewModel.playerController.togglePlayPause() },
                                             onNext = { viewModel.playerController.skipNext() },
                                             onPrev = { viewModel.playerController.skipPrevious() },
-                                            onOpenPlayer = { currentTab = AppDestination.PLAYER }
+                                            onOpenPlayer = { navigateToTab(AppDestination.PLAYER) }
                                         )
                                     }
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
@@ -249,7 +290,7 @@ class MainActivity : ComponentActivity() {
                                                     ) {
                                                         if (currentTab != dest) {
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            currentTab = dest
+                                                            navigateToTab(dest)
                                                         }
                                                     }
                                                     .padding(vertical = 6.dp),
@@ -410,7 +451,7 @@ class MainActivity : ComponentActivity() {
                                                     searchSegment = SearchSegment.DOWNLOADS
                                                 },
                                                 onOpenDownloadsTab = { searchSegment = SearchSegment.DOWNLOADS },
-                                                onNavigateToPlayer = { currentTab = AppDestination.PLAYER },
+                                                onNavigateToPlayer = { navigateToTab(AppDestination.PLAYER) },
                                                 onSelectAllSearchResults = viewModel::selectAllSearchResults,
                                                 onClearSearchSelection = viewModel::clearAllSearchSelections,
                                                 onQuickDownloadYoutube = { res -> viewModel.quickDownloadYoutubeResult(res) },
@@ -424,6 +465,28 @@ class MainActivity : ComponentActivity() {
                                                 },
                                                 onQueueCatalogTrackToPlaylist = { track, plId ->
                                                     viewModel.enqueueSingleCatalogTrack(track, targetPlaylistId = plId)
+                                                },
+                                                onSearchFormatFilterSelected = viewModel::onSearchFormatFilterSelected,
+                                                onRemoveRecentSearch = viewModel::removeRecentSearch,
+                                                onClearRecentSearches = viewModel::clearRecentSearches,
+                                                onSubmitSuggestionQuery = { q ->
+                                                    viewModel.onQueryChanged(q)
+                                                    viewModel.submitOmnibox()
+                                                },
+                                                onPickTorrentFile = {
+                                                    openTorrentFileLauncher.launch(
+                                                        arrayOf("application/x-bittorrent", "application/octet-stream", "*/*")
+                                                    )
+                                                },
+                                                onInspectTorrent = viewModel::inspectTorrentResult,
+                                                onInspectMagnet = viewModel::inspectMagnetLink,
+                                                onRetryTorrentInspection = viewModel::retryTorrentInspection,
+                                                onToggleTorrentFile = viewModel::toggleTorrentFileSelection,
+                                                onSelectTorrentFilesFilter = viewModel::selectTorrentFilesByFilter,
+                                                onDismissTorrentInspection = viewModel::dismissTorrentInspection,
+                                                onConfirmTorrentDownload = { folderId, uploadToCloud ->
+                                                    viewModel.confirmTorrentDownload(folderId, uploadToCloud)
+                                                    searchSegment = SearchSegment.DOWNLOADS
                                                 }
                                             )
                                         } else {
@@ -441,7 +504,7 @@ class MainActivity : ComponentActivity() {
                                                 onClearCompleted = viewModel::clearCompletedJobs,
                                                 onPlayJob = { job ->
                                                     viewModel.playDownloadedJob(job)
-                                                    currentTab = AppDestination.PLAYER
+                                                    navigateToTab(AppDestination.PLAYER)
                                                 },
                                                 onOpenFile = viewModel::openDownloadedFile,
                                                 onOpenFolder = viewModel::openDownloadsFolder,
@@ -485,11 +548,13 @@ class MainActivity : ComponentActivity() {
                                     onRenameItem = viewModel::renameMediaItem,
                                     onDeleteItemWithScope = viewModel::deleteMediaItemWithScope,
                                     onDeleteItemsWithScope = viewModel::deleteMediaItemsWithScope,
-                                    onNavigateToPlayer = { currentTab = AppDestination.PLAYER },
+                                    onNavigateToPlayer = { navigateToTab(AppDestination.PLAYER) },
                                     onSyncLibrary = { viewModel.syncLibraryAndCloud(silent = false) },
                                     onAddLocalFile = { addLocalFileLauncher.launch(arrayOf("audio/*", "video/*")) },
                                     onAddLocalFolder = { addLocalFolderLauncher.launch(null) },
-                                    onUploadLocalFileToCloud = { uploadLocalFileLauncher.launch(arrayOf("audio/*", "video/*")) }
+                                    onUploadLocalFileToCloud = { uploadLocalFileLauncher.launch(arrayOf("audio/*", "video/*")) },
+                                    onMediaFilterChanged = viewModel::setLibraryMediaFilter,
+                                    onNavigateBack = viewModel::navigateBackInLibrary
                                 )
                                 AppDestination.PLAYER -> PlayerTabScreen(
                                     player = viewModel.playerController.player,
@@ -641,8 +706,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleSharedUrl(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_VIEW) {
+            val data = intent.data ?: return
+            if (data.scheme.equals("magnet", ignoreCase = true)) {
+                val magnet = data.toString()
+                viewModel.onQueryChanged(magnet)
+                viewModel.inspectMagnetLink(magnet)
+                return
+            }
+            val pathOrMime = "${intent.type.orEmpty()} ${data.toString()}".lowercase()
+            if (pathOrMime.contains("bittorrent") || pathOrMime.endsWith(".torrent") || pathOrMime.contains(".torrent")) {
+                viewModel.openTorrentFromUri(data)
+                return
+            }
+        }
+        if (intent.action != Intent.ACTION_SEND) return
         val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
+        val magnetMatch = Regex("magnet:\\?\\S+", RegexOption.IGNORE_CASE).find(shared)?.value
+        if (magnetMatch != null) {
+            viewModel.onQueryChanged(magnetMatch)
+            viewModel.inspectMagnetLink(magnetMatch)
+            return
+        }
         val match = Regex("https?://\\S+").find(shared)?.value ?: return
         viewModel.onQueryChanged(match)
         viewModel.openFormatPreview(match)

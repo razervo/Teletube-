@@ -379,6 +379,7 @@ private fun ActiveDownloadCard(
         job.phase == TransferPhase.COPYING -> "SAVING"
         job.phase == TransferPhase.VERIFYING -> "VERIFYING"
         isUpload -> "UPLOADING"
+        job.source == DownloadJobSource.TORRENT_MAGNET -> "TORRENT"
         else -> "DOWNLOADING"
     }
 
@@ -571,6 +572,7 @@ private fun HistoryDownloadCard(
                     Text(
                         text = listOfNotNull(
                             job.status.label,
+                            if (job.source == DownloadJobSource.TORRENT_MAGNET) "Torrent" else null,
                             job.artistName,
                             job.albumName,
                             job.totalBytes.takeIf { it > 0L }?.let { formatFileBytes(it) }

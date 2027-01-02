@@ -13,8 +13,10 @@ import com.teletube.app.engine.DownloadEngine
 import com.teletube.app.engine.DownloadQueueManager
 import com.teletube.app.engine.MusicCatalogResolver
 import com.teletube.app.engine.TdLibManager
+import com.teletube.app.engine.TorrentEngine
 import com.teletube.app.model.AppUpdateInfo
 import com.teletube.app.model.AppUpdateState
+import com.teletube.app.model.BatchMediaTypeFilter
 import com.teletube.app.model.CatalogArtist
 import com.teletube.app.model.CatalogRelease
 import com.teletube.app.model.CatalogSearchResult
@@ -29,6 +31,7 @@ import com.teletube.app.model.EngineState
 import com.teletube.app.model.EngineUpdateState
 import com.teletube.app.model.FolderSortMode
 import com.teletube.app.model.LibraryEntry
+import com.teletube.app.model.LibraryMediaFilter
 import com.teletube.app.model.LibraryViewMode
 import com.teletube.app.model.LocalRetentionPolicy
 import com.teletube.app.model.MediaCategory
@@ -38,6 +41,7 @@ import com.teletube.app.model.MediaPreview
 import com.teletube.app.model.MediaSourceType
 import com.teletube.app.model.OutputPreset
 import com.teletube.app.model.PlaybackUiState
+import com.teletube.app.model.SearchFormatFilter
 import com.teletube.app.model.SearchResult
 import com.teletube.app.model.SpotifyTrack
 import com.teletube.app.model.TelegramAccountRecord
@@ -48,6 +52,8 @@ import com.teletube.app.model.TelegramMediaFilter
 import com.teletube.app.model.TelegramMediaResult
 import com.teletube.app.model.TelegramSearchState
 import com.teletube.app.model.ThemePreference
+import com.teletube.app.model.TorrentInspectionState
+import com.teletube.app.model.TorrentSearchResult
 import com.teletube.app.model.TransferTelemetry
 import com.teletube.app.model.UnifiedSearchEntry
 import com.teletube.app.model.UnifiedSearchFilter
@@ -74,11 +80,17 @@ data class MainUiState(
     // Unified Omnibox (Direct search + auto-detect links)
     val query: String = "",
     val searchFilter: UnifiedSearchFilter = UnifiedSearchFilter.ALL,
+    val searchFormatFilter: SearchFormatFilter = SearchFormatFilter.ALL,
+    val recentSearches: List<String> = emptyList(),
     val isSearching: Boolean = false,
     val savedResults: List<LibraryEntry.MediaFile> = emptyList(),
     val telegramResults: List<TelegramMediaResult> = emptyList(),
     val telegramSearchState: TelegramSearchState = TelegramSearchState(),
     val webResults: List<SearchResult> = emptyList(),
+    val torrentResults: List<TorrentSearchResult> = emptyList(),
+    val isTorrentSearching: Boolean = false,
+    val torrentSearchError: String? = null,
+    val torrentInspection: TorrentInspectionState? = null,
     val catalogResult: CatalogSearchResult = CatalogSearchResult(),
     val isCatalogLoading: Boolean = false,
     val rankedResults: List<UnifiedSearchEntry> = emptyList(),
@@ -105,6 +117,7 @@ data class MainUiState(
     val defaultPreset: OutputPreset = OutputPreset.AUDIO_MP3_320,
     // Library Organizer
     val libraryViewMode: LibraryViewMode = LibraryViewMode.FOLDERS,
+    val libraryMediaFilter: LibraryMediaFilter = LibraryMediaFilter.ALL,
     val currentFolderId: String? = null,
     val activePlaylistId: String? = null,
     val librarySearchQuery: String = "",
@@ -136,12 +149,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = TeleTubePreferences(application)
     val playerController = TeleTubePlayerController(application)
     private var searchJob: Job? = null
+    private var torrentInspectJob: Job? = null
+    private var lastInspectedTorrentSource: TorrentSearchResult? = null
     private var pendingEngineRetry: (() -> Unit)? = null
     private var lastAutoEngineRepairMs: Long = 0L
     private var lastResumeUpdateCheckMs: Long = 0L
 
     private val _uiState = MutableStateFlow(
         MainUiState(
+            recentSearches = prefs.getRecentSearches(),
+            libraryMediaFilter = prefs.getLibraryMediaFilter(),
             defaultPreset = prefs.getDefaultPreset(),
             autoUploadToSavedMessages = prefs.getAutoUploadToSavedMessages(),
             retentionPolicy = prefs.getRetentionPolicy(),
@@ -373,10 +390,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val rootOrder: List<String>
     )
 
-    // --- Unified Auto-Detect & 3-Tier Telegram + Web Search ---
+    // --- Unified Auto-Detect & 4-Tier Music Catalog + Telegram + YouTube + Torrent Search ---
 
     fun onSearchFilterSelected(filter: UnifiedSearchFilter) {
         _uiState.update { it.copy(searchFilter = filter) }
+    }
+
+    fun onSearchFormatFilterSelected(filter: SearchFormatFilter) {
+        _uiState.update { it.copy(searchFormatFilter = filter) }
+    }
+
+    fun removeRecentSearch(query: String) {
+        prefs.removeRecentSearch(query)
+        _uiState.update { it.copy(recentSearches = prefs.getRecentSearches()) }
+    }
+
+    fun clearRecentSearches() {
+        prefs.clearRecentSearches()
+        _uiState.update { it.copy(recentSearches = emptyList()) }
+    }
+
+    fun submitQueryFromSuggestion(query: String) {
+        onQueryChanged(query)
+        submitOmnibox()
     }
 
     fun onQueryChanged(value: String) {
@@ -400,10 +436,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     telegramResults = emptyList(),
                     telegramSearchState = TelegramSearchState(),
                     webResults = emptyList(),
+                    torrentResults = emptyList(),
+                    isTorrentSearching = false,
+                    torrentSearchError = null,
                     catalogResult = CatalogSearchResult(),
                     isCatalogLoading = false,
                     rankedResults = emptyList()
                 )
+            }
+            return
+        }
+        if (TorrentEngine.isMagnetUri(trimmed) || TorrentEngine.isTorrentUrl(trimmed)) {
+            searchJob = viewModelScope.launch {
+                delay(180L)
+                inspectMagnetLink(trimmed)
             }
             return
         }
@@ -432,7 +478,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = _uiState.value.query.trim()
         if (trimmed.isBlank()) return
         searchJob?.cancel()
-        if (extractTelegramHandleFromInput(trimmed) != null) {
+        if (!TorrentEngine.isMagnetUri(trimmed)) {
+            prefs.addRecentSearch(trimmed)
+            _uiState.update { it.copy(recentSearches = prefs.getRecentSearches()) }
+        }
+        if (TorrentEngine.isMagnetUri(trimmed) || TorrentEngine.isTorrentUrl(trimmed)) {
+            inspectMagnetLink(trimmed)
+        } else if (extractTelegramHandleFromInput(trimmed) != null) {
             viewModelScope.launch { runUnifiedSearch(trimmed) }
         } else {
             val detectedUrl = DownloadEngine.extractWebMediaUrl(trimmed)
@@ -449,10 +501,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 isSearching = true,
                 isCatalogLoading = false,
+                isTorrentSearching = false,
                 savedResults = emptyList(),
                 catalogResult = CatalogSearchResult(),
                 telegramResults = emptyList(),
                 telegramSearchState = TelegramSearchState(),
+                torrentResults = emptyList(),
+                torrentSearchError = null,
                 errorMessage = null,
                 engineOutdatedPrompt = null
             )
@@ -524,7 +579,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cur.copy(
                     telegramSearchState = resultState,
                     telegramResults = resultState.results,
-                    rankedResults = buildRankedFeed(trimmed, cur.catalogResult, cur.savedResults, resultState.results, cur.webResults)
+                    rankedResults = buildRankedFeed(trimmed, cur.catalogResult, cur.savedResults, resultState.results, cur.webResults, cur.torrentResults)
                 )
             }
             hydrateTelegramThumbnails(trimmed, resultState.results)
@@ -559,7 +614,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 st.copy(
                     telegramSearchState = resultState,
                     telegramResults = resultState.results,
-                    rankedResults = buildRankedFeed(trimmed, st.catalogResult, st.savedResults, resultState.results, st.webResults),
+                    rankedResults = buildRankedFeed(trimmed, st.catalogResult, st.savedResults, resultState.results, st.webResults, st.torrentResults),
                     toastMessage = if (addedCount > 0) "Loaded $addedCount more Telegram match${if (addedCount == 1) "" else "es"}"
                     else "No additional Telegram matches found"
                 )
@@ -581,9 +636,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cur.copy(
                 isSearching = true,
                 isCatalogLoading = true,
+                isTorrentSearching = true,
+                torrentSearchError = null,
+                torrentResults = emptyList(),
                 savedResults = localMatches,
                 catalogResult = CatalogSearchResult(),
-                rankedResults = buildRankedFeed(mediaKeywordQuery, CatalogSearchResult(), localMatches, emptyList(), emptyList()),
+                rankedResults = buildRankedFeed(mediaKeywordQuery, CatalogSearchResult(), localMatches, emptyList(), emptyList(), emptyList()),
                 telegramSearchState = TelegramSearchState(
                     isLoading = true,
                     statusNote = tgHandle?.let { "Opening Telegram channel @$it…" }
@@ -600,7 +658,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     cur.copy(
                         catalogResult = catalogRes,
                         isCatalogLoading = false,
-                        rankedResults = buildRankedFeed(mediaKeywordQuery, catalogRes, cur.savedResults, cur.telegramResults, cur.webResults)
+                        rankedResults = buildRankedFeed(mediaKeywordQuery, catalogRes, cur.savedResults, cur.telegramResults, cur.webResults, cur.torrentResults)
                     )
                 }
             }
@@ -619,7 +677,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     cur.copy(
                         telegramSearchState = resultState,
                         telegramResults = resultState.results,
-                        rankedResults = buildRankedFeed(mediaKeywordQuery, cur.catalogResult, cur.savedResults, resultState.results, cur.webResults)
+                        rankedResults = buildRankedFeed(mediaKeywordQuery, cur.catalogResult, cur.savedResults, resultState.results, cur.webResults, cur.torrentResults)
                     )
                 }
                 hydrateTelegramThumbnails(trimmedQuery, resultState.results)
@@ -634,7 +692,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { cur ->
                             cur.copy(
                                 webResults = list,
-                                rankedResults = buildRankedFeed(mediaKeywordQuery, cur.catalogResult, cur.savedResults, cur.telegramResults, list),
+                                rankedResults = buildRankedFeed(mediaKeywordQuery, cur.catalogResult, cur.savedResults, cur.telegramResults, list, cur.torrentResults),
                                 engineOutdatedPrompt = null,
                                 errorMessage = null
                             )
@@ -658,10 +716,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     } else {
-                        // Only show error banner if NO other search lane found matches
                         val cur = _uiState.value
                         val hasOtherResults = cur.savedResults.isNotEmpty() ||
                             cur.telegramResults.isNotEmpty() ||
+                            cur.torrentResults.isNotEmpty() ||
                             cur.catalogResult.artists.isNotEmpty() ||
                             cur.catalogResult.albums.isNotEmpty() ||
                             cur.catalogResult.tracks.isNotEmpty()
@@ -672,18 +730,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
 
+        val torrentDeferred = viewModelScope.launch {
+            TorrentEngine.searchTorrents(mediaKeywordQuery, limit = 20)
+                .onSuccess { torrents ->
+                    if (_uiState.value.query.trim().equals(trimmedQuery, ignoreCase = true)) {
+                        _uiState.update { cur ->
+                            cur.copy(
+                                torrentResults = torrents,
+                                isTorrentSearching = false,
+                                torrentSearchError = null,
+                                rankedResults = buildRankedFeed(mediaKeywordQuery, cur.catalogResult, cur.savedResults, cur.telegramResults, cur.webResults, torrents)
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    if (_uiState.value.query.trim().equals(trimmedQuery, ignoreCase = true)) {
+                        _uiState.update { cur ->
+                            cur.copy(
+                                isTorrentSearching = false,
+                                torrentSearchError = err.message ?: "Torrent index unavailable"
+                            )
+                        }
+                    }
+                }
+        }
+
         catalogDeferred.join()
         tgDeferred.join()
         webDeferred.join()
+        torrentDeferred.join()
         if (_uiState.value.query.trim().equals(trimmedQuery, ignoreCase = true)) {
             _uiState.update { cur ->
                 val hasAny = cur.rankedResults.isNotEmpty() ||
                     cur.catalogResult.artists.isNotEmpty() ||
                     cur.catalogResult.albums.isNotEmpty() ||
-                    cur.catalogResult.tracks.isNotEmpty()
+                    cur.catalogResult.tracks.isNotEmpty() ||
+                    cur.torrentResults.isNotEmpty()
                 cur.copy(
                     isSearching = false,
                     isCatalogLoading = false,
+                    isTorrentSearching = false,
                     errorMessage = if (hasAny) null else cur.errorMessage
                 )
             }
@@ -704,7 +791,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     cur.copy(
                         telegramResults = updatedTg,
-                        rankedResults = buildRankedFeed(query, cur.catalogResult, cur.savedResults, updatedTg, cur.webResults)
+                        rankedResults = buildRankedFeed(query, cur.catalogResult, cur.savedResults, updatedTg, cur.webResults, cur.torrentResults)
                     )
                 }
             }
@@ -716,7 +803,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         catalog: CatalogSearchResult,
         saved: List<LibraryEntry.MediaFile>,
         telegram: List<TelegramMediaResult>,
-        youtube: List<SearchResult>
+        youtube: List<SearchResult>,
+        torrents: List<TorrentSearchResult> = emptyList()
     ): List<UnifiedSearchEntry> {
         val merged = mutableListOf<UnifiedSearchEntry>()
         catalog.artists.forEach { artist ->
@@ -744,7 +832,227 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val base = DownloadEngine.scoreYoutubeCandidate(query, yt)
             merged += UnifiedSearchEntry.YoutubeItem("web_${yt.id}", base, yt)
         }
+        torrents.forEach { tor ->
+            val base = scoreMatch(query, tor.title, "${tor.categoryHint} ${tor.indexer}")
+            val seedBonus = (tor.seeders.coerceAtMost(40)) / 4
+            merged += UnifiedSearchEntry.TorrentItem("tor_${tor.id}", base + seedBonus, tor)
+        }
         return merged.distinctBy { it.key }.sortedByDescending { it.score }
+    }
+
+    // --- Torrent File-List Inspection & Selective aria2c Download ---
+
+    fun inspectTorrentResult(result: TorrentSearchResult) {
+        torrentInspectJob?.cancel()
+        lastInspectedTorrentSource = result
+        _uiState.update {
+            it.copy(
+                torrentInspection = TorrentInspectionState(
+                    title = result.title,
+                    infoHash = result.infoHash,
+                    magnetOrPath = result.magnetUri,
+                    totalSizeBytes = result.totalSizeBytes,
+                    files = result.preloadedFiles,
+                    isLoading = result.preloadedFiles.isEmpty(),
+                    errorMessage = null
+                )
+            )
+        }
+        if (result.preloadedFiles.isNotEmpty()) return
+        torrentInspectJob = viewModelScope.launch {
+            TorrentEngine.inspectSearchResult(getApplication(), result)
+                .onSuccess { inspected ->
+                    _uiState.update { cur ->
+                        if (cur.torrentInspection?.infoHash == result.infoHash || cur.torrentInspection?.magnetOrPath == result.magnetUri) {
+                            cur.copy(torrentInspection = inspected.copy(isLoading = false, errorMessage = null))
+                        } else cur
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            torrentInspection = cur.torrentInspection?.copy(
+                                isLoading = false,
+                                errorMessage = err.message ?: "Unable to fetch torrent file list."
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    fun inspectMagnetLink(magnetOrUrl: String) {
+        val clean = magnetOrUrl.trim()
+        if (clean.isBlank()) return
+        torrentInspectJob?.cancel()
+        lastInspectedTorrentSource = null
+        val hash = TorrentEngine.extractInfoHash(clean)
+        val title = TorrentEngine.extractMagnetTitle(clean)
+        _uiState.update {
+            it.copy(
+                torrentInspection = TorrentInspectionState(
+                    title = title,
+                    infoHash = hash,
+                    magnetOrPath = clean,
+                    isLoading = true,
+                    errorMessage = null
+                )
+            )
+        }
+        torrentInspectJob = viewModelScope.launch {
+            TorrentEngine.inspectMagnetWithAria2(getApplication(), clean, fallbackTitle = title)
+                .onSuccess { inspected ->
+                    _uiState.update { cur ->
+                        cur.copy(torrentInspection = inspected.copy(isLoading = false, errorMessage = null))
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            torrentInspection = cur.torrentInspection?.copy(
+                                isLoading = false,
+                                errorMessage = err.message ?: "Failed to inspect magnet link."
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    fun openTorrentFromUri(uri: Uri) {
+        torrentInspectJob?.cancel()
+        lastInspectedTorrentSource = null
+        _uiState.update {
+            it.copy(
+                torrentInspection = TorrentInspectionState(
+                    title = "Reading .torrent file…",
+                    infoHash = "",
+                    magnetOrPath = uri.toString(),
+                    isLocalTorrentFile = true,
+                    isLoading = true
+                )
+            )
+        }
+        torrentInspectJob = viewModelScope.launch {
+            TorrentEngine.inspectLocalTorrentUri(getApplication(), uri)
+                .onSuccess { inspected ->
+                    _uiState.update { cur ->
+                        cur.copy(torrentInspection = inspected.copy(isLoading = false, errorMessage = null))
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            torrentInspection = cur.torrentInspection?.copy(
+                                isLoading = false,
+                                errorMessage = err.message ?: "Could not parse .torrent file."
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    fun retryTorrentInspection() {
+        val src = lastInspectedTorrentSource
+        if (src != null) {
+            inspectTorrentResult(src)
+            return
+        }
+        val cur = _uiState.value.torrentInspection ?: return
+        if (!cur.isLocalTorrentFile) {
+            inspectMagnetLink(cur.magnetOrPath)
+        }
+    }
+
+    fun toggleTorrentFileSelection(fileIndex: Int) {
+        _uiState.update { cur ->
+            val ins = cur.torrentInspection ?: return@update cur
+            val updated = ins.files.map { f ->
+                if (f.index == fileIndex) f.copy(selected = !f.selected) else f
+            }
+            cur.copy(torrentInspection = ins.copy(files = updated))
+        }
+    }
+
+    fun selectTorrentFilesByFilter(filter: BatchMediaTypeFilter) {
+        _uiState.update { cur ->
+            val ins = cur.torrentInspection ?: return@update cur
+            val videoExts = setOf("mp4", "mkv", "webm", "mov", "avi")
+            val audioExts = setOf("mp3", "m4a", "flac", "opus", "ogg", "wav", "aac")
+            val updated = when (filter) {
+                BatchMediaTypeFilter.ALL -> {
+                    val allAlreadySelected = ins.files.all { it.selected }
+                    ins.files.map { it.copy(selected = !allAlreadySelected) }
+                }
+                BatchMediaTypeFilter.AUDIO -> ins.files.map { it.copy(selected = it.extension.lowercase() in audioExts) }
+                BatchMediaTypeFilter.VIDEO -> ins.files.map { it.copy(selected = it.extension.lowercase() in videoExts) }
+            }
+            cur.copy(torrentInspection = ins.copy(files = updated))
+        }
+    }
+
+    fun dismissTorrentInspection() {
+        torrentInspectJob?.cancel()
+        lastInspectedTorrentSource = null
+        _uiState.update { it.copy(torrentInspection = null) }
+    }
+
+    fun confirmTorrentDownload(
+        targetFolderId: String? = _uiState.value.currentFolderId,
+        uploadToCloud: Boolean = false
+    ) {
+        val ins = _uiState.value.torrentInspection ?: return
+        val chosenFiles = ins.files.filter { it.selected }
+        if (ins.files.isNotEmpty() && chosenFiles.isEmpty()) {
+            _uiState.update { it.copy(toastMessage = "Select at least one file inside this torrent.") }
+            return
+        }
+        val selectedIndicesCsv = if (ins.files.isNotEmpty() && chosenFiles.size < ins.files.size) {
+            chosenFiles.joinToString(",") { it.index.toString() }
+        } else null
+
+        val hasVideo = if (chosenFiles.isNotEmpty()) {
+            chosenFiles.any { it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov", "avi") }
+        } else false
+        val totalSelectedBytes = chosenFiles.sumOf { it.sizeBytes }.takeIf { it > 0L } ?: ins.totalSizeBytes
+
+        val safeTitle = MediaStorage.sanitizeFolderName(ins.title)
+        val effectiveFolderId = if (chosenFiles.size > 1) {
+            val existing = _uiState.value.folders.firstOrNull {
+                it.parentId == targetFolderId && it.name.equals(safeTitle, ignoreCase = true)
+            }
+            existing?.id ?: createFolder(safeTitle, targetFolderId)
+        } else {
+            targetFolderId
+        }
+        val subfolder = if (chosenFiles.size > 1) {
+            buildList {
+                buildFolderPathTrail(targetFolderId, _uiState.value.folders)?.let(::add)
+                add(safeTitle)
+            }.joinToString("/")
+        } else {
+            buildFolderPathTrail(targetFolderId, _uiState.value.folders)
+        }
+
+        val job = DownloadJob(
+            id = "tor_${UUID.randomUUID()}",
+            source = DownloadJobSource.TORRENT_MAGNET,
+            title = ins.title,
+            urlOrRef = ins.magnetOrPath,
+            isVideo = hasVideo,
+            preset = _uiState.value.defaultPreset,
+            targetFolderId = effectiveFolderId,
+            subfolderName = subfolder,
+            totalBytes = totalSelectedBytes,
+            cloudChannelTitle = if (uploadToCloud) prefs.getCloudChannelTitle() else null,
+            selectedFileIndices = selectedIndicesCsv,
+            statusLine = "Connecting to torrent peers…"
+        )
+        DownloadQueueManager.enqueue(getApplication(), job)
+        dismissTorrentInspection()
+        val countLabel = if (chosenFiles.isNotEmpty()) "${chosenFiles.size} file${if (chosenFiles.size == 1) "" else "s"}" else "torrent"
+        _uiState.update { it.copy(toastMessage = "Queued $countLabel via built-in aria2c") }
     }
 
     // --- Artist Discography & Nested Album/Single Batch Queue ---
@@ -1917,12 +2225,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(libraryViewMode = mode) }
     }
 
+    fun setLibraryMediaFilter(filter: LibraryMediaFilter) {
+        prefs.setLibraryMediaFilter(filter)
+        _uiState.update { it.copy(libraryMediaFilter = filter) }
+    }
+
     fun openFolder(folderId: String?) {
         _uiState.update { it.copy(currentFolderId = folderId) }
     }
 
     fun openPlaylist(playlistId: String?) {
         _uiState.update { it.copy(activePlaylistId = playlistId) }
+    }
+
+    fun navigateBackInLibrary(): Boolean {
+        val state = _uiState.value
+        if (state.libraryViewMode == LibraryViewMode.PLAYLISTS && state.activePlaylistId != null) {
+            _uiState.update { it.copy(activePlaylistId = null) }
+            return true
+        }
+        if (state.libraryViewMode == LibraryViewMode.FOLDERS && state.currentFolderId != null) {
+            val current = state.folders.firstOrNull { it.id == state.currentFolderId }
+            _uiState.update { it.copy(currentFolderId = current?.parentId) }
+            return true
+        }
+        return false
     }
 
     fun onLibrarySearchChanged(query: String) {

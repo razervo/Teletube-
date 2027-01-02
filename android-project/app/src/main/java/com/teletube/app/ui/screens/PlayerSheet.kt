@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.media.AudioManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -12,6 +13,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -60,6 +62,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlaylistAdd
+import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.QueuePlayNext
 import androidx.compose.material.icons.outlined.Radio
 import androidx.compose.material.icons.outlined.Refresh
@@ -143,6 +146,7 @@ import kotlin.math.roundToInt
 private enum class AudioStageTab(val label: String) {
     ARTWORK("Art"),
     LYRICS("Lyrics"),
+    QUEUE("Queue"),
     EQ("EQ")
 }
 
@@ -210,14 +214,15 @@ fun MiniPlayerBar(
             }
             .clickable { onOpenPlayer() },
         color = surface,
-        tonalElevation = 4.dp
+        border = BorderStroke(0.5.dp, onSurface.copy(alpha = 0.08f)),
+        tonalElevation = 2.dp
     ) {
         Column(
             modifier = Modifier.background(
                 Brush.horizontalGradient(
                     colors = listOf(
-                        accent.copy(alpha = 0.28f),
-                        surface.copy(alpha = 0.96f)
+                        accent.copy(alpha = 0.24f),
+                        surface.copy(alpha = 0.98f)
                     )
                 )
             )
@@ -225,7 +230,7 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ArtworkThumb(
@@ -233,7 +238,7 @@ fun MiniPlayerBar(
                     thumbnailUrl = state.artworkUrl ?: item.thumbnailUrl,
                     miniThumbnailBase64 = item.miniThumbnailBase64,
                     isVideo = item.isVideo,
-                    size = 40.dp,
+                    size = 42.dp,
                     cornerRadius = 9.dp
                 )
                 Spacer(Modifier.width(12.dp))
@@ -246,38 +251,50 @@ fun MiniPlayerBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val posClock = if (state.durationMs > 0L) {
+                        "${formatClockMs(state.positionMs)} / ${formatClockMs(state.durationMs)}"
+                    } else null
+                    val sourceLabel = when {
+                        state.isBuffering -> "Buffering…"
+                        state.isOnlinePreview -> "Online preview"
+                        state.streamingFromCloud -> "Telegram stream"
+                        state.isPlaying -> "Playing offline"
+                        else -> "Paused"
+                    }
                     Text(
-                        text = when {
-                            state.isBuffering -> "Buffering..."
-                            state.isOnlinePreview -> "Online preview"
-                            state.streamingFromCloud -> "Telegram stream"
-                            state.isPlaying -> "Playing offline"
-                            else -> "Paused"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
+                        text = listOfNotNull(sourceLabel, posClock).joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall.merge(TextStyle(fontFeatureSettings = "tnum")),
                         color = muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onTogglePlay()
-                }) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTogglePlay()
+                    },
+                    modifier = Modifier.size(44.dp)
+                ) {
                     Icon(
                         if (state.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                         contentDescription = "Play or pause",
-                        tint = onSurface
+                        tint = onSurface,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
-                IconButton(onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onNext()
-                }) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onNext()
+                    },
+                    modifier = Modifier.size(44.dp)
+                ) {
                     Icon(
                         Icons.Outlined.SkipNext,
                         contentDescription = "Next",
-                        tint = muted
+                        tint = muted,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -372,6 +389,17 @@ fun PlayerTabScreen(
         if (item == null || !item.isVideo) {
             audioOnlyMode = false
             isVideoTouchLocked = false
+        }
+    }
+
+    val hasOpenModal = showPlaylistSheet || showMoveSheet || showRenameDialog || showDeleteDialog
+    BackHandler(enabled = hasOpenModal || audioStageTab != AudioStageTab.ARTWORK) {
+        when {
+            showPlaylistSheet -> showPlaylistSheet = false
+            showMoveSheet -> showMoveSheet = false
+            showRenameDialog -> showRenameDialog = false
+            showDeleteDialog -> showDeleteDialog = false
+            audioStageTab != AudioStageTab.ARTWORK -> audioStageTab = AudioStageTab.ARTWORK
         }
     }
 
@@ -881,6 +909,7 @@ fun PlayerTabScreen(
                             val tabIcon = when (tab) {
                                 AudioStageTab.ARTWORK -> Icons.Outlined.PlayArrow
                                 AudioStageTab.LYRICS -> Icons.Outlined.Lyrics
+                                AudioStageTab.QUEUE -> Icons.Outlined.QueueMusic
                                 AudioStageTab.EQ -> Icons.Outlined.GraphicEq
                             }
                             Row(
@@ -892,7 +921,7 @@ fun PlayerTabScreen(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         audioStageTab = tab
                                     }
-                                    .padding(vertical = 7.dp),
+                                    .padding(vertical = 8.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -907,7 +936,8 @@ fun PlayerTabScreen(
                                     text = tab.label,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) onBg else muted
+                                    color = if (selected) onBg else muted,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -924,12 +954,21 @@ fun PlayerTabScreen(
                             AudioStageTab.ARTWORK -> {
                                 val artUrl = state.artworkUrl ?: item.thumbnailUrl
                                 var artSwipeX by remember(item.id) { mutableFloatStateOf(0f) }
+                                val artworkScale by animateFloatAsState(
+                                    targetValue = if (state.isPlaying) 1f else 0.94f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    ),
+                                    label = "artwork_play_scale"
+                                )
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 10.dp)
                                         .aspectRatio(1f)
-                                        .shadow(18.dp, RoundedCornerShape(22.dp))
+                                        .scale(artworkScale)
+                                        .shadow(16.dp, RoundedCornerShape(22.dp))
                                         .clip(RoundedCornerShape(22.dp))
                                         .pointerInput(item.id) {
                                             detectHorizontalDragGestures(
@@ -995,6 +1034,24 @@ fun PlayerTabScreen(
                                     onRetry = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onRetryLyrics()
+                                    }
+                                )
+                            }
+                            AudioStageTab.QUEUE -> {
+                                QueueStagePanel(
+                                    state = state,
+                                    onPlayItem = { q -> onPlayItem(q, state.queue) },
+                                    onPlayNext = { q ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onPlayNextInQueue(q)
+                                    },
+                                    onRemoveFromQueue = { idx ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRemoveFromQueue(idx)
+                                    },
+                                    onToggleAutoRadio = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleAutoRadio()
                                     }
                                 )
                             }
@@ -1952,6 +2009,138 @@ private fun EqualizerStagePanel(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueStagePanel(
+    state: PlaybackUiState,
+    onPlayItem: (LibraryEntry.MediaFile) -> Unit,
+    onPlayNext: (LibraryEntry.MediaFile) -> Unit,
+    onRemoveFromQueue: (Int) -> Unit,
+    onToggleAutoRadio: () -> Unit
+) {
+    val onBg = MaterialTheme.colorScheme.onBackground
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val secondary = MaterialTheme.colorScheme.secondary
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp)
+            .aspectRatio(1f)
+            .shadow(14.dp, RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+            .padding(16.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Up Next (${state.queue.size})",
+                    style = MaterialTheme.typography.titleSmall.merge(TextStyle(fontFeatureSettings = "tnum")),
+                    fontWeight = FontWeight.Bold,
+                    color = onBg,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onToggleAutoRadio,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Radio,
+                        contentDescription = "Auto Radio",
+                        tint = if (state.autoRadioEnabled) secondary else muted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (state.autoRadioEnabled) "Auto Radio" else "Radio Off",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.autoRadioEnabled) secondary else muted,
+                        fontWeight = if (state.autoRadioEnabled) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (state.queue.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Queue is empty. Play a track or folder to queue items.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    itemsIndexed(state.queue, key = { idx, q -> "stage_${q.id}_$idx" }) { idx, q ->
+                        val isCurrent = idx == state.currentIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isCurrent) secondary.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable { onPlayItem(q) }
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ArtworkThumb(
+                                title = q.name.substringBeforeLast('.'),
+                                thumbnailUrl = q.thumbnailUrl,
+                                miniThumbnailBase64 = q.miniThumbnailBase64,
+                                isVideo = q.isVideo,
+                                size = 36.dp,
+                                cornerRadius = 8.dp
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = q.name.substringBeforeLast('.'),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isCurrent) secondary else onBg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = listOfNotNull(
+                                        q.sourceChannelTitle ?: if (q.isCloudOnly) "Telegram" else "Offline",
+                                        q.extension.uppercase()
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!isCurrent && idx != state.currentIndex + 1) {
+                                IconButton(
+                                    onClick = { onPlayNext(q) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Outlined.QueuePlayNext, "Play next", modifier = Modifier.size(16.dp), tint = secondary)
+                                }
+                            }
+                            if (!isCurrent) {
+                                IconButton(
+                                    onClick = { onRemoveFromQueue(idx) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Close, "Remove", modifier = Modifier.size(15.dp), tint = muted)
+                                }
+                            }
+                        }
                     }
                 }
             }
